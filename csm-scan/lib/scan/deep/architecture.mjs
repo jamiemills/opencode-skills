@@ -450,11 +450,11 @@ function joinParenLines(content) {
   return out;
 }
 
-// `from package import names`: a name that is a submodule depends on that
-// submodule only. The package itself is a dependency only when some name is
-// not a submodule (or there are no names), so importing siblings does not
-// fabricate edges to, and cycles through, `__init__.py`.
-function resolvePythonImport(base, baseTarget, names, repoPath) {
+// `from package import names`. When the importer lives inside that package and
+// every name is a submodule, the dependency is on the submodules only: an edge
+// to the package's `__init__.py` would fabricate self-loops and cycles through
+// it. An importer outside the package keeps the package edge.
+function resolvePythonImport(base, baseTarget, names, importer, repoPath) {
   const out = [];
   let needsBase = names.length === 0;
   for (const name of names) {
@@ -464,11 +464,15 @@ function resolvePythonImport(base, baseTarget, names, repoPath) {
   }
   const baseIsPackage =
     baseTarget && (baseTarget.endsWith("/") || basenameOf(baseTarget) === "__init__.py");
-  if (baseTarget && (needsBase || !baseIsPackage)) out.unshift(toRel(repoPath, baseTarget));
+  const fabricated =
+    !needsBase &&
+    baseIsPackage &&
+    toPosix(join(repoPath, importer)).startsWith(`${toPosix(base)}/`);
+  if (baseTarget && !fabricated) out.unshift(toRel(repoPath, baseTarget));
   return out;
 }
 
-function resolvePythonAbsolute(modulePath, names, topPackages, repoPath) {
+function resolvePythonAbsolute(modulePath, names, topPackages, repoPath, importer = "") {
   const segs = String(modulePath || "")
     .split(".")
     .filter(Boolean);
@@ -478,7 +482,7 @@ function resolvePythonAbsolute(modulePath, names, topPackages, repoPath) {
   const pkgRootAbs = join(repoPath, pkgRel);
   const sub = segs.slice(1).join("/");
   const base = sub ? join(pkgRootAbs, sub) : pkgRootAbs;
-  return resolvePythonImport(base, probePython(base), names, repoPath);
+  return resolvePythonImport(base, probePython(base), names, importer, repoPath);
 }
 
 // The package in directory `base` itself (`from . import x`).
@@ -493,7 +497,7 @@ function resolvePythonRelative(file, dots, module, names, repoPath) {
   for (let i = 1; i < dots; i++) base = dirname(base);
   if (module) base = join(base, module.replace(/\./g, "/"));
   const baseTarget = module ? probePython(base) : probePythonPackage(base);
-  return resolvePythonImport(base, baseTarget, names, repoPath);
+  return resolvePythonImport(base, baseTarget, names, file, repoPath);
 }
 
 function resolveJsRelative(file, imp, repoPath) {
@@ -894,7 +898,13 @@ function parseImports(filePath, ecosystem, ctx) {
         let m = line.match(/^\s*from\s+([\w.]+)\s+import\s+(.+)$/);
         if (m) {
           const names = splitNames(m[2].replace(/[()]/g, ""));
-          for (const t of resolvePythonAbsolute(m[1], names, ctx.topPackages, ctx.repoPath))
+          for (const t of resolvePythonAbsolute(
+            m[1],
+            names,
+            ctx.topPackages,
+            ctx.repoPath,
+            filePath,
+          ))
             if (t !== filePath) add(t, "from-import");
           continue;
         }

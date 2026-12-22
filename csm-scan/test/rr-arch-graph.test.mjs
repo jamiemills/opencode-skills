@@ -77,6 +77,7 @@ test("G1-05: submodule imports fabricate no __init__ self-loop or cycle", async 
     "pkg/a.py": "from . import b\n",
     "pkg/b.py": "from pkg import c\n",
     "pkg/c.py": "from . import VERSION\n",
+    "cli.py": "from pkg import b\n",
   };
   await withFixture("rr-pyinit", files, async (dir) => {
     const facts = await analyzeGraphFacts(dir, {});
@@ -87,6 +88,8 @@ test("G1-05: submodule imports fabricate no __init__ self-loop or cycle", async 
     assert.deepEqual(deps(graph, "pkg/b.py"), ["pkg/c.py"]);
     // A name that is not a submodule still depends on the package itself.
     assert.deepEqual(deps(graph, "pkg/c.py"), ["pkg/__init__.py"]);
+    // An importer outside the package still depends on the package.
+    assert.deepEqual(deps(graph, "cli.py"), ["pkg/__init__.py", "pkg/b.py"]);
   });
 });
 
