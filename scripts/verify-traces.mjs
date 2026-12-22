@@ -9,18 +9,73 @@
 // The gate's own failure audit action is EXCLUDED from matching so recording a
 // failure cannot satisfy the invariant (no self-healing).
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
 
 import { repoLogPath } from "./lib/repo-state.mjs";
 import { resolveTraceLogPath } from "./lib/trace-config.mjs";
+import { isUtc } from "./lib/utc.mjs";
 
 export const VERIFY_SCHEMA = "csm-trace-verification/1";
 export const AUDIT_ACTIONS = Object.freeze(["trace-verification-failed"]);
-export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+// The log is streamed, and nothing rotates it automatically, so its total size
+// is not capped by default: a cap would fail every run once the log outgrew it.
+export const DEFAULT_MAX_BYTES = Number.POSITIVE_INFINITY;
+// Memory bound: the writer keeps lines to 512 KiB, so a far longer one is
+// corruption. It is counted as malformed without being buffered.
+const MAX_LINE_CHARS = 16 * 1024 * 1024;
+const REQUIRED_FIELDS = ["runId", "actor", "action", "target", "justification", "outcome"];
 // How many rotated generations (`.1`..`.N`) the verifier reads alongside the
 // active log, oldest first, so rotation never hides retained evidence.
 export const DEFAULT_READ_GENERATIONS = 5;
+
+// Yield the file's non-empty lines; an over-long line is yielded as null.
+function* readLines(path) {
+  const fd = openSync(path, "r");
+  try {
+    const chunk = Buffer.alloc(1024 * 1024);
+    const decoder = new StringDecoder("utf8");
+    let pending = "";
+    let overlong = false;
+    for (;;) {
+      const bytes = readSync(fd, chunk, 0, chunk.length, null);
+      if (bytes === 0) break;
+      const parts = decoder.write(chunk.subarray(0, bytes)).split("\n");
+      for (let index = 0; index < parts.length; index += 1) {
+        if (!overlong) pending += parts[index];
+        if (pending.length > MAX_LINE_CHARS) {
+          overlong = true;
+          pending = "";
+        }
+        if (index === parts.length - 1) continue;
+        if (overlong) yield null;
+        else if (pending.length > 0) yield pending;
+        pending = "";
+        overlong = false;
+      }
+    }
+    pending += decoder.end();
+    if (overlong) yield null;
+    else if (pending.length > 0) yield pending;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function parseRecord(line) {
+  if (line === null) return null;
+  try {
+    const record = JSON.parse(line);
+    return record === null || typeof record !== "object" || Array.isArray(record) ? null : record;
+  } catch {
+    return null;
+  }
+}
+
+const isCompleteTrace = (record) =>
+  isUtc(record.ts) &&
+  REQUIRED_FIELDS.every((field) => typeof record[field] === "string" && record[field].length > 0);
 
 export async function resolveVerificationPath({ root = process.cwd(), env = process.env } = {}) {
   const configured = await resolveTraceLogPath({ root, env });
@@ -69,67 +124,73 @@ export function verifyTraces({
     file,
     reason: "log-unreadable",
   });
-  let size = 0;
-  const parts = [];
-  for (const candidate of present.toReversed()) {
-    let candidateSize = 0;
-    try {
-      candidateSize = statSync(candidate).size;
-    } catch {
-      return unreadable();
-    }
-    size += candidateSize;
-    if (size > maxBytes)
-      return {
-        schema: VERIFY_SCHEMA,
-        ok: false,
-        matched: 0,
-        malformed: 0,
-        file,
-        reason: "log-too-large",
-      };
-    try {
-      parts.push(readFileSync(candidate, "utf8"));
-    } catch {
-      return unreadable();
-    }
+  const failed = (reason) => ({
+    schema: VERIFY_SCHEMA,
+    ok: false,
+    matched: 0,
+    malformed: 0,
+    file,
+    reason,
+  });
+  const oldestFirst = present.toReversed();
+  try {
+    let size = 0;
+    for (const candidate of oldestFirst) size += statSync(candidate).size;
+    if (size > maxBytes) return failed("log-too-large");
+  } catch {
+    return unreadable();
   }
-  const text = parts.join("\n");
   let matched = 0;
   let malformed = 0;
   let production = 0;
   let fixture = 0;
+  let torn = 0;
+  let incomplete = 0;
   let firstTs = null;
-  for (const line of text.split("\n")) {
-    if (line.length === 0) continue;
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      malformed += 1;
-      continue;
-    }
-    if (record === null || typeof record !== "object" || Array.isArray(record)) {
-      malformed += 1;
-      continue;
-    }
-    if (AUDIT_ACTIONS.includes(record.action)) continue;
-    if (runId !== null && record.runId !== runId) continue;
-    if (Array.isArray(kinds) && !kinds.includes(record.kind)) continue;
-    if (Array.isArray(actions) && !actions.includes(record.action)) continue;
+  // A line that does not parse is held back one line: it is forgiven only when
+  // the next record says the writer found it as a torn tail.
+  let fragment = null;
+  const consider = (record) => {
+    if (AUDIT_ACTIONS.includes(record.action)) return;
+    if (runId !== null && record.runId !== runId) return;
+    if (Array.isArray(kinds) && !kinds.includes(record.kind)) return;
+    if (Array.isArray(actions) && !actions.includes(record.action)) return;
     const label = record.label ?? "production";
     if (label !== "production" && label !== "fixture") {
       malformed += 1;
-      continue;
+      return;
+    }
+    if (!isCompleteTrace(record)) {
+      incomplete += 1;
+      return;
     }
     matched += 1;
     if (label === "fixture") fixture += 1;
     else production += 1;
-    if (typeof record.ts === "string" && (firstTs === null || record.ts < firstTs))
-      firstTs = record.ts;
+    if (firstTs === null || record.ts < firstTs) firstTs = record.ts;
+  };
+  try {
+    for (const candidate of oldestFirst) {
+      for (const line of readLines(candidate)) {
+        const record = parseRecord(line);
+        if (fragment !== null) {
+          if (record?.tornTailBefore === true && fragment.startsWith("{")) torn += 1;
+          else malformed += 1;
+          fragment = null;
+        }
+        if (record !== null) consider(record);
+        else if (line === null) malformed += 1;
+        else fragment = line;
+      }
+    }
+  } catch {
+    return unreadable();
   }
+  if (fragment !== null) malformed += 1;
+  const notes = { ...(torn > 0 && { torn }), ...(incomplete > 0 && { incomplete }) };
   if (malformed > 0)
     return {
+      ...notes,
       schema: VERIFY_SCHEMA,
       ok: false,
       matched,
@@ -140,6 +201,7 @@ export function verifyTraces({
     };
   if (matched < expectAtLeast)
     return {
+      ...notes,
       schema: VERIFY_SCHEMA,
       ok: false,
       matched,
@@ -150,6 +212,7 @@ export function verifyTraces({
     };
   if (requireProduction && production < expectAtLeast)
     return {
+      ...notes,
       schema: VERIFY_SCHEMA,
       ok: false,
       matched,
@@ -161,6 +224,7 @@ export function verifyTraces({
       firstTs,
     };
   return {
+    ...notes,
     schema: VERIFY_SCHEMA,
     ok: true,
     matched,
@@ -173,20 +237,29 @@ export function verifyTraces({
   };
 }
 
+const SWITCHES = Object.freeze({ json: "json", "require-production": "requireProduction" });
+const VALUE_FLAGS = new Set(["file", "run-id", "expect-at-least", "kind", "action"]);
+
+// Strict on purpose: an ignored typo (`--runid`) would leave the run filter
+// unset and let any record satisfy the check.
 function parseArgs(argv) {
   const flags = {};
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
-    if (!token.startsWith("--")) continue;
+    if (!token.startsWith("--")) throw new TypeError(`unexpected argument: ${token}`);
     const name = token.slice(2);
-    if (name === "json" || name === "require-production") {
-      flags[name === "json" ? "json" : "requireProduction"] = true;
+    const key = Object.hasOwn(SWITCHES, name) ? SWITCHES[name] : name;
+    if (!Object.hasOwn(SWITCHES, name) && !VALUE_FLAGS.has(name))
+      throw new TypeError(`unknown flag --${name}`);
+    if (Object.hasOwn(flags, key)) throw new TypeError(`--${name} given more than once`);
+    if (Object.hasOwn(SWITCHES, name)) {
+      flags[key] = true;
       continue;
     }
     const value = argv[index + 1];
-    if (value === undefined || value.startsWith("--"))
+    if (value === undefined || value === "" || value.startsWith("--"))
       throw new TypeError(`--${name} needs a value`);
-    flags[name] = value;
+    flags[key] = value;
     index += 1;
   }
   return flags;

@@ -1,7 +1,16 @@
 "use strict";
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -100,6 +109,86 @@ test("--expect-at-least 2 fails with one matching record", () => {
   const { dir, file } = fixture([record()]);
   try {
     assert.equal(verifyTraces({ file, runId: "run-a", expectAtLeast: 2 }).ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// D-15: a mistyped flag must not silently widen the check to "any record".
+test("the CLI rejects unknown flags, positionals and empty values", async () => {
+  const { dir, file } = fixture([record()]);
+  try {
+    for (const extra of [
+      ["--runid", "does-not-exist"],
+      ["does-not-exist"],
+      ["--run-id=does-not-exist"],
+      ["--run-id", ""],
+      ["--expect-at-least", ""],
+      ["--run-id", "run-a", "--run-id", "run-b"],
+    ]) {
+      await assert.rejects(
+        () => runVerifyTracesCli({ argv: ["--file", file, ...extra], write: () => {} }),
+        TypeError,
+        extra.join(" "),
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a record lacking the trace schema fields is not a trace", () => {
+  const { dir, file } = fixture([
+    '{"runId":"z"}',
+    record({ runId: "z", ts: "yesterday" }),
+    record({ runId: "z", outcome: "" }),
+  ]);
+  try {
+    const result = verifyTraces({ file, runId: "z" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "no-trace-for-run");
+    assert.equal(result.incomplete, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// D-16: nothing rotates the shared log, so size alone must never fail a run.
+test("a log past 64 MiB is still verified", () => {
+  const { dir, file } = fixture();
+  try {
+    const bulk = `${record({ runId: "other", justification: "é".repeat(512 * 1024) })}\n`;
+    const fd = openSync(file, "w");
+    for (let index = 0; index < 65; index += 1) writeSync(fd, bulk);
+    writeSync(fd, `${record({ runId: "wanted" })}\n`);
+    closeSync(fd);
+    assert.ok(statSync(file).size > 64 * 1024 * 1024);
+    const result = verifyTraces({ file, runId: "wanted" });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.matched, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an over-long line is malformed without being buffered whole", () => {
+  const { dir, file } = fixture([record(), "x".repeat(17 * 1024 * 1024), record()]);
+  try {
+    const result = verifyTraces({ file, runId: "run-a" });
+    assert.equal(result.reason, "malformed-record");
+    assert.equal(result.malformed, 1);
+    assert.equal(result.matched, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unflagged malformed line and a trailing fragment still fail", () => {
+  const { dir, file } = fixture([record(), '{"torn', record()]);
+  try {
+    assert.equal(verifyTraces({ file, runId: "run-a" }).reason, "malformed-record");
+    writeFileSync(file, `${record()}\n{"torn`);
+    assert.equal(verifyTraces({ file, runId: "run-a" }).reason, "malformed-record");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

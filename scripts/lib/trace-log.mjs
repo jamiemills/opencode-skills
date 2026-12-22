@@ -3,9 +3,10 @@
 // one JSON object per line with the durable schema fields
 // ts/runId/actor/action/target/justification/outcome, plus a `kind` marker
 // ("action" for traces, "decision" for decisions). Timestamps are always UTC
-// (ISO-8601 ending in Z); a non-UTC caller-supplied ts is refused. Every string
-// field is redacted for credential-shaped values before it is written, so a
-// secret can never reach disk. Records are durable evidence, not telemetry.
+// (ISO-8601 ending in Z); a non-UTC caller-supplied ts is refused. Every record
+// is redacted for credential-shaped values before it is written. Redaction is
+// pattern-based, so it is a safety net and not a licence to trace secrets.
+// Records are durable evidence, not telemetry.
 //
 // The default target is the ONE shared per-repo log resolved from the MAIN
 // worktree root and the configured override
@@ -25,8 +26,10 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
+  readSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -50,26 +53,69 @@ export const DEFAULT_ROTATION_GENERATIONS = 5;
 const MAX_LINE_BYTES = 512 * 1024;
 const TRUNCATION_MARKER = (removed) => `\u2026[truncated:${removed}]`;
 
-// Credential-shaped values: `Bearer <token>` and `*_KEY`/`*_TOKEN`/`*_SECRET`
-// assignments (mirrors the artifact diagnostic redaction). The value is always
-// replaced, never persisted.
-const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
-const CREDENTIAL_RE =
-  /\b([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD))(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}"']+)/gi;
+// Credential-shaped values: authorization headers, `Bearer <token>`, secret
+// `name=value` / `"name": "value"` pairs, secret CLI flags, URL userinfo, and
+// values held under a secret-named field. The value is always replaced, never
+// persisted. Each pattern may only start at a token boundary, which keeps
+// matching linear on long inputs.
 const REDACTED = "[REDACTED]";
+const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+const AUTH_HEADER_RE =
+  /(?<![A-Za-z0-9])((?:Proxy-)?Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:Basic|Bearer|Token|ApiKey)\s+)([^\s,;"'\\]+)/gi;
+// A quoted (possibly JSON-escaped) value, else a bare run.
+const VALUE = String.raw`(\\"[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?:\\?["'])?[^\s,;&}"']+)`;
+const SEPARATOR = String.raw`((?:\\?["'])?\s*[:=]\s*)`;
+const START = String.raw`(?<![A-Za-z0-9_.-])`;
+// "key" counts only as a whole word or after a separator or a known qualifier,
+// so "monkey: banana" is left alone.
+const ASSIGNMENT_RE = new RegExp(
+  `${START}([A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|[_-]PWD|(?:[_.-]|API|ACCESS|PRIVATE|SECRET|AUTH|CLIENT|SSH|SIGNING|ENCRYPTION|ACCOUNT|MASTER)KEY)|KEY)${SEPARATOR}${VALUE}`,
+  "gi",
+);
+const CAMEL_KEY_RE = new RegExp(`${START}([A-Za-z0-9_.-]*[a-z0-9]Key)${SEPARATOR}${VALUE}`, "g");
+const FLAG_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9-])(--[A-Za-z0-9-]*(?:token|secret|password|passwd|passphrase|api-?key|access-key|private-key|client-key))([ \t]+)(?!-)${VALUE}`,
+  "gi",
+);
+const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*:)[^\s/?#"']+@/gi;
+const URL_TOKEN_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"']{16,}@/gi;
+const SECRET_FIELD_RE =
+  /(?:token|secret|password|passwd|passphrase|authorization|cookie|(?:api|access|private|secret|auth|client|ssh|signing|encryption|account|master)[_.-]?key)$|(?:^|[_.-])pwd$/i;
+
+function redactValue(value) {
+  for (const quote of ['\\"', '"', "'"]) {
+    if (value.length >= quote.length * 2 && value.startsWith(quote) && value.endsWith(quote))
+      return `${quote}${REDACTED}${quote}`;
+  }
+  return REDACTED;
+}
+
+const replacePair = (_match, name, separator, value) => `${name}${separator}${redactValue(value)}`;
 
 function redactString(value) {
   return value
+    .replace(AUTH_HEADER_RE, (_match, prefix) => `${prefix}${REDACTED}`)
     .replace(BEARER_RE, `Bearer ${REDACTED}`)
-    .replace(CREDENTIAL_RE, (_match, key, separator) => `${key}${separator}${REDACTED}`);
+    .replace(FLAG_RE, replacePair)
+    .replace(ASSIGNMENT_RE, replacePair)
+    .replace(CAMEL_KEY_RE, replacePair)
+    .replace(URL_PASSWORD_RE, `$1${REDACTED}@`)
+    .replace(URL_TOKEN_RE, `$1${REDACTED}@`);
 }
 
-function redact(value) {
-  if (typeof value === "string") return redactString(value);
-  if (Array.isArray(value)) return value.map(redact);
+// `secret` is set once a field name marks its whole value as a credential.
+// Booleans and null stay: they carry no secret.
+function redact(value, secret = false) {
+  if (typeof value === "string") {
+    if (!secret) return redactString(value);
+    return value.length > 0 ? REDACTED : value;
+  }
+  if (secret && typeof value === "number") return REDACTED;
+  if (Array.isArray(value)) return value.map((item) => redact(item, secret));
   if (value && typeof value === "object") {
     const out = {};
-    for (const [key, inner] of Object.entries(value)) out[key] = redact(inner);
+    for (const [key, inner] of Object.entries(value))
+      out[key] = redact(inner, secret || SECRET_FIELD_RE.test(key));
     return out;
   }
   return value;
@@ -143,13 +189,26 @@ function fitLine(record) {
   return line;
 }
 
+// True when the log ends mid-line, as a crashed or short writer leaves it.
+function hasTornTail(fd) {
+  const { size } = fstatSync(fd);
+  if (size === 0) return false;
+  const last = Buffer.alloc(1);
+  return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+}
+
 // Exactly one append write per record. A short write is a hard error: a torn
-// line must surface, never be silently retried into an interleaving.
-function writeLine(target, line) {
+// line must surface, never be silently retried into an interleaving. After a
+// torn tail the same write first closes the fragment's line, so this record is
+// not glued onto it, and flags the record so the verifier can tell that
+// fragment apart from other corruption.
+function writeLine(target, record) {
   mkdirSync(dirname(target), { recursive: true });
-  const buffer = Buffer.from(line, "utf8");
-  const fd = openSync(target, "a", 0o644);
+  const fd = openSync(target, "a+", 0o644);
   try {
+    const torn = hasTornTail(fd);
+    if (torn) record.tornTailBefore = true;
+    const buffer = Buffer.from(`${torn ? "\n" : ""}${fitLine(record)}`, "utf8");
     const bytesWritten = writeSync(fd, buffer);
     if (bytesWritten !== buffer.length)
       throw new Error(`short write to trace log: wrote ${bytesWritten} of ${buffer.length} bytes`);
@@ -173,13 +232,14 @@ async function writeTrace(entry, { file, now, kind, fixture } = {}) {
   if (!TRACE_LABELS.includes(label))
     throw new TypeError(`trace entry label must be one of: ${TRACE_LABELS.join(", ")}`);
   const record = redact({ ...entry, ts, kind, label });
+  delete record.tornTailBefore; // set only by writeLine
   const target = resolve(
     file ??
       repoLogPath(process.cwd(), {
         configured: await resolveTraceLogPath({ root: process.cwd(), env: process.env }),
       }),
   );
-  writeLine(target, fitLine(record));
+  writeLine(target, record);
   return { file: target, entry: record };
 }
 

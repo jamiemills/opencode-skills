@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { repoCommonDir, repoLogPath } from "../scripts/lib/repo-state.mjs";
 import { appendTrace, recordDecision } from "../scripts/lib/trace-log.mjs";
+import { verifyTraces } from "../scripts/verify-traces.mjs";
 import { isUtc, utcNow } from "../scripts/lib/utc.mjs";
 
 const REQUIRED_FIELDS = ["ts", "runId", "actor", "action", "target", "justification", "outcome"];
@@ -400,5 +401,88 @@ test("concurrent writers append every record as a whole line with no loss", asyn
     for (const token of tokens) assert.ok(seen.has(`run-concurrent-${token}`), token);
   } finally {
     await rm(work, { recursive: true, force: true });
+  }
+});
+
+const fake = (n) => ["FAKE", "value", String(n)].join("");
+
+// D-17: each case is a shape the writer previously persisted verbatim. Fixture
+// values are assembled at runtime so no secret-shaped literal is committed.
+test("secrets in JSON, header, CLI-flag, URL and structured-key shapes are redacted", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    await appendTrace(
+      baseEntry({
+        justification: `{"password": "${fake(1)}", "apiKey":"${fake(2)}"}`,
+        target: `Authorization: Basic ${fake(3)}`,
+        outcome: `--token ${fake(4)} https://u:${fake(5)}@host.invalid/x`,
+        action: `body={\\"client_secret\\":\\"${fake(6)}\\"} monkey: password=${fake(7)}`,
+        extra: {
+          password: fake(8),
+          nested: { apiKey: fake(9), Authorization: `Basic ${fake(10)}` },
+          token: [fake(11)],
+        },
+      }),
+      { file },
+    );
+    const text = await readFile(file, "utf8");
+    for (let n = 1; n <= 11; n += 1)
+      assert.doesNotMatch(text, new RegExp(`${fake(n)}(?![0-9])`), `value ${n} persisted`);
+    assert.ok(text.includes("https://u:[REDACTED]@host.invalid/x"), "URL host survives");
+    JSON.parse(text);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("words that merely end in 'key' are not redacted", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const prose = "monkey: banana, turkey=roast, hotkey: ctrl-c, --token-file path";
+    await appendTrace(baseEntry({ justification: prose, extra: { hasToken: true } }), { file });
+    const [parsed] = (await readLines(file)).map((line) => JSON.parse(line));
+    assert.equal(parsed.justification, prose);
+    assert.equal(parsed.extra.hasToken, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("redaction stays fast on long separator-heavy strings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const hostile = ["a.", "a-", "-", "a://", "Key"].map((s) => s.repeat(60_000)).join(" ");
+    const started = Date.now();
+    await appendTrace(baseEntry({ justification: hostile }), { file });
+    assert.ok(Date.now() - started < 5000, "redaction must not backtrack quadratically");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// D-18: a crashed or short writer leaves a partial last line.
+test("an append after a torn tail keeps the new record on its own line", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const fragment = '{"ts":"2026-01-01T00:00:00Z","runId":"old","act';
+    writeFileSync(file, fragment, "utf8");
+    await appendTrace(baseEntry({ runId: "after-torn" }), { file });
+    await appendTrace(baseEntry({ runId: "later", tornTailBefore: true }), { file });
+    const lines = await readLines(file);
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], fragment, "the fragment is preserved, not rewritten");
+    assert.equal(JSON.parse(lines[1]).runId, "after-torn");
+    assert.equal(JSON.parse(lines[1]).tornTailBefore, true);
+    assert.equal(JSON.parse(lines[2]).tornTailBefore, undefined, "only the writer may set it");
+    const result = verifyTraces({ file, runId: "after-torn" });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.torn, 1, "the fragment stays visible in the result");
+    assert.equal(verifyTraces({ file, runId: "old" }).ok, false, "the fragment is no evidence");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
