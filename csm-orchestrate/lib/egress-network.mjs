@@ -625,6 +625,21 @@ export function createEgressNetworkEnforcer({ docker = "docker", run: runFn = ru
     return { workerId, removed: true };
   }
 
+  // A reader belongs to a teardown when its worker sat on one of the networks
+  // being removed, or is gone. Other invocations share this enforcer, so their
+  // live readers must survive. An unclear daemon answer keeps the reader.
+  async function readerIsStale(workerId, networks) {
+    const inspected = await runFn(docker, [
+      "inspect",
+      "-f",
+      "{{.State.Running}} {{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}",
+      workerId,
+    ]);
+    if (inspected.code !== 0) return /no such/i.test(inspected.stderr);
+    const [running, ...attached] = inspected.stdout.trim().split(/\s+/);
+    return running !== "true" || attached.some((name) => networks.includes(name));
+  }
+
   async function teardown({
     network = null,
     egressNetwork = null,
@@ -633,10 +648,15 @@ export function createEgressNetworkEnforcer({ docker = "docker", run: runFn = ru
   } = {}) {
     // Safety net: a drop reader shares the worker netns and keeps it alive after
     // the worker is removed, so it must be reaped even if the caller forgot
-    // removeDropLogging. This never touches broker/DNS state.
-    for (const reader of dropReaders.values())
+    // removeDropLogging. This never touches broker/DNS state. A teardown that
+    // names nothing is a full shutdown and reaps every reader.
+    const networks = [network, egressNetwork].filter(Boolean);
+    const everything = networks.length === 0 && !brokerId && !brokerName;
+    for (const [workerId, reader] of dropReaders) {
+      if (!everything && !(await readerIsStale(workerId, networks))) continue;
+      dropReaders.delete(workerId);
       await runFn(docker, ["rm", "-f", reader.readerName], { timeoutMs: 30_000 });
-    dropReaders.clear();
+    }
     if (brokerId || brokerName)
       await runFn(docker, ["rm", "-f", brokerId || brokerName], { timeoutMs: 30_000 });
     if (network) {
