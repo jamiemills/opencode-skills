@@ -1369,6 +1369,7 @@ test("X-H-6: near misses of those shapes are accepted", async () => {
     `const max${"Token"}s = options.max${"Token"}s;`,
     `fetch(url, { credential${"s"}: "include" });`,
     `fetch(url, { credential${"s"}: 'same-origin' });`,
+    `fetch(url, { credential${"s"}: "none" });`,
     `{"${TOK}s": []}`,
     `gl${"pat"}-short`,
     `xapp-like naming`,
@@ -1393,3 +1394,22 @@ test("X-H-6: the scan stays linear on long adversarial input", async () => {
   assert.ok(Date.now() - started < 30000, "scan took too long");
   assert.doesNotMatch(result.stderr, /exceeds/);
 });
+
+// Each input repeats a key word so that a pattern which rescans the rest of the
+// file from every occurrence needs tens of seconds; a linear one needs well
+// under a second, so the bound leaves room for a loaded machine.
+for (const [shape, unit] of [
+  ["plural key with a digit-free bare value", `${PASS}s=aaaaaaaa`],
+  ["plural key with no value", `${PASS}s=`],
+  ["plural key with a slashed value", `${TOK}s=x/`],
+  ["folded block header inside its own comment", `${PASS}:>#`],
+]) {
+  test(`X-H-6: the scan stays linear on a repeated ${shape}`, async () => {
+    const content = unit.repeat(Math.floor((1024 * 1024 - 1) / unit.length));
+    const started = Date.now();
+    const result = await scanOutcome("big.txt", content);
+    const elapsed = Date.now() - started;
+    assert.equal(result.code, 0, `${result.stderr}`);
+    assert.ok(elapsed < 10000, `scan took ${elapsed} ms`);
+  });
+}

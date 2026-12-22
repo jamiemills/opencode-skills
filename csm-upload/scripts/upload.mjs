@@ -77,11 +77,13 @@ const NOT_EMPTY = String.raw`(?!(?<q>\\*["'\x60])\k<q>(?:(?!\k<q>)["'\x60]|\\[nr
 // "tokenValue" names the same thing as "token".
 const SINGULAR_KEY = `${SECRET_KEY_WORDS}(?:[_-]?value)?`;
 // Plural names are common in clean text (token counts, fetch's credentials
-// option), so they need a string value or a long mixed one.
+// option), so they need a string value or a long mixed one. The look for a digit
+// is bounded: "=" belongs to the value, so an unbounded one would rescan the
+// rest of a run of "passwords=" from every occurrence.
 const PLURAL_KEY = `(?:api[_-]?key|access[_-]?key|token|secret|password|credential|private[_-]?key)s`;
 const PLURAL_VALUE =
   NOT_EMPTY +
-  String.raw`(?:(?:\\*["'\x60]){1,3}(?!(?:include|omit|same-origin)\\*["'\x60])[^\s"'<>\x60\]]+|(?=[A-Za-z_+/=-]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9_+/=-]{12,})`;
+  String.raw`(?:(?:\\*["'\x60]){1,3}(?!(?:include|omit|same-origin|none)\\*["'\x60])[^\s"'<>\x60\]]+|(?=[A-Za-z_+/=-]{0,64}[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9_+/=-]{12,})`;
 // No unbounded prefix before a key word: these tests are unanchored, so
 // "sessionToken=" already matches and a prefix would only make them quadratic.
 const SECRET_PATTERNS = [
@@ -104,8 +106,9 @@ const SECRET_PATTERNS = [
     "i",
   ),
   // A YAML folded block scalar puts the value on a following indented line.
+  // The comment is bounded so that headers repeated on one line stay linear.
   new RegExp(
-    String.raw`(?:${SINGULAR_KEY}|${PLURAL_KEY})["']?[ \t]*:[ \t]*>[-+0-9]{0,2}[ \t]*(?:#[^\r\n]*)?\r?\n(?:[ \t]*\r?\n){0,100}[ \t]+\S`,
+    String.raw`(?:${SINGULAR_KEY}|${PLURAL_KEY})["']?[ \t]*:[ \t]*>[-+0-9]{0,2}[ \t]*(?:#[^\r\n]{0,512})?\r?\n(?:[ \t]*\r?\n){0,100}[ \t]+\S`,
     "i",
   ),
   // netrc entries separate the field from its value by white space only.
