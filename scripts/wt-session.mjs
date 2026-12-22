@@ -9,6 +9,7 @@
 //
 // Usage:
 //   node scripts/wt-session.mjs create <goal-slug> [--dir <base>] [--root <repo>]
+//       The worktree goes in --dir, else in --managed-root, else in ~/csm-wt.
 //       Creates the worktree and installs locked root/skill tooling by default.
 //       Use --no-setup for a Git-only worktree. Before creating, it auto-sweeps
 //       stale managed resources with the same fail-closed policy as `cleanup`
@@ -26,6 +27,9 @@
 //       Exits non-zero when the merge happened but verification failed, the
 //       stash could not be re-applied, or a requested push did not happen.
 //   node scripts/wt-session.mjs nuke <goal-slug> [--force] [--root <repo>]
+//       A worktree of this slug that is not on wt/<slug> (detached HEAD, bisect,
+//       rebase, another branch) is refused; --force removes it, unsaved work
+//       included.
 //   node scripts/wt-session.mjs prune [--force] [--root <repo>]
 //   node scripts/wt-session.mjs cleanup [--apply] [--root <repo>]
 //   node scripts/wt-session.mjs leftover [--strict] [--root <repo>]
@@ -59,6 +63,7 @@ import path from "node:path";
 import process from "node:process";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   canonicalPath,
   list as listRegistry,
@@ -161,6 +166,9 @@ function gitRaw(repoRoot, args) {
   });
 }
 
+// For file names passed as pathspecs: `p[ab].txt` must not also match `pa.txt`.
+const LITERAL = "--literal-pathspecs";
+
 function gitOk(repoRoot, args) {
   try {
     git(repoRoot, args);
@@ -250,13 +258,12 @@ function resolveRoot(rootArg) {
 }
 
 // The managed worktree root: cleanup only ever considers worktree registry
-// entries that resolve strictly under this directory. `--dir` overrides it when
-// creating, but the default is the single constant cleanup trusts.
+// entries that resolve strictly under this directory. `create` puts worktrees in
+// `--dir`, else in `--managed-root`, else here.
 export const MANAGED_WORKTREE_ROOT = path.join(os.homedir(), "csm-wt");
 
-export function worktreeBase(root, dirArg) {
-  if (dirArg) return path.resolve(dirArg);
-  return MANAGED_WORKTREE_ROOT;
+export function worktreeBase(root, dirArg, managedRoot = MANAGED_WORKTREE_ROOT) {
+  return path.resolve(dirArg || managedRoot);
 }
 
 export function createWorktree(root, slug, base) {
@@ -476,7 +483,7 @@ function guardDirtyMain(root, slug, branch, base, { reconcile = false } = {}) {
       `--reconcile refusing: a staged rename in main would be overwritten (${trackedConflicts.join(", ")}) — commit or unstage it first`,
     );
   const stashMsg = `wt-session reconcile ${slug} ${new Date().toISOString()}`;
-  git(root, ["stash", "push", "-m", stashMsg, "--", ...trackedConflicts]);
+  git(root, [LITERAL, "stash", "push", "-m", stashMsg, "--", ...trackedConflicts]);
   const stash = stashList(root).find((e) => e.subject.endsWith(stashMsg));
   if (!stash) return null;
   console.error(
@@ -510,8 +517,8 @@ function dropStash(root, sha) {
 // `git stash apply` only refuses unstaged changes; it merges into staged ones,
 // and the conflict reset below would then overwrite them.
 function changedSinceStash(root, stash) {
-  if (git(root, ["status", "--porcelain", "--ignored", "-uall", "--", ...stash.paths]) !== "")
-    return true;
+  const status = [LITERAL, "status", "--porcelain", "--ignored", "-uall", "--", ...stash.paths];
+  if (git(root, status) !== "") return true;
   // A stash also records whatever else was staged when it was pushed.
   const others = gitRaw(root, [
     "diff",
@@ -525,7 +532,7 @@ function changedSinceStash(root, stash) {
     .filter((p) => p !== "" && !stash.paths.includes(p));
   return (
     others.length > 0 &&
-    !gitOk(root, ["diff", "--cached", "--quiet", `${stash.sha}^2`, "--", ...others])
+    !gitOk(root, [LITERAL, "diff", "--cached", "--quiet", `${stash.sha}^2`, "--", ...others])
   );
 }
 
@@ -546,14 +553,15 @@ function restoreReconcileStash(root, stash) {
   try {
     git(root, ["stash", "apply", stash.sha]);
   } catch {
-    const conflicted = git(root, ["diff", "--name-only", "--diff-filter=U", "--", ...stash.paths]);
+    const unmerged = ["diff", "--name-only", "--diff-filter=U", "--", ...stash.paths];
+    const conflicted = git(root, [LITERAL, ...unmerged]);
     if (conflicted === "") return keep(changed);
     for (const p of stash.paths) {
       try {
-        git(root, ["checkout", "HEAD", "--", p]);
+        git(root, [LITERAL, "checkout", "HEAD", "--", p]);
       } catch {
         // deleted by the merge: drop the conflicted copy (it is in the stash)
-        gitOk(root, ["rm", "-f", "-q", "--", p]);
+        gitOk(root, [LITERAL, "rm", "-f", "-q", "--", p]);
       }
     }
     return keep("conflict");
@@ -734,18 +742,27 @@ function deleteBranch(root, branch, { force = false } = {}) {
   }
 }
 
-export function removeWorktree(root, slug, { force = false } = {}) {
+// The registered worktree of a slug that no longer has wt/<slug> checked out,
+// found by where `create` could have put it.
+function findDisplacedWorktree(root, slug, bases) {
+  // `../x` must not reach a worktree outside the bases.
+  if (!SLUG_RE.test(slug)) return undefined;
+  const places = bases.filter(Boolean).map((base) => path.join(path.resolve(base), slug));
+  for (const entry of listRegistry(root))
+    if (entry.kind === "worktree" && entry.branch === `wt/${slug}`) places.push(entry.path);
+  return worktreeRecords(root)
+    .slice(1)
+    .find((r) => places.some((place) => samePath(r.dir, place)));
+}
+
+export function removeWorktree(
+  root,
+  slug,
+  { force = false, managedRoot = MANAGED_WORKTREE_ROOT, dir: baseDir = null } = {},
+) {
   const branch = `wt/${slug}`;
-  const lines = git(root, ["worktree", "list", "--porcelain"]).split("\n");
-  const entries = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].startsWith("worktree ")) {
-      entries.push({ dir: lines[i].slice("worktree ".length), branch: null });
-    } else if (lines[i].startsWith("branch ")) {
-      entries[entries.length - 1].branch = lines[i].slice("branch ".length);
-    }
-  }
-  const entry = entries.find((e) => e.branch === `refs/heads/${branch}`);
+  const onBranch = worktreeRecords(root).find((r) => r.branch === `refs/heads/${branch}`);
+  const entry = onBranch ?? findDisplacedWorktree(root, slug, [managedRoot, baseDir]);
   if (!entry) {
     if (slug === "main") throw new Error("refusing to remove the main checkout");
     // The branch may exist without a worktree (removed manually, or a nuke
@@ -772,6 +789,11 @@ export function removeWorktree(root, slug, { force = false } = {}) {
     // clean up the stale registration so `worktree remove` can proceed, then
     // reap a merged, unchecked-out branch if one survives.
     git(root, ["worktree", "prune"]);
+    // A locked registration survives the prune.
+    if (worktreeRecords(root).some((r) => r.dir === entry.dir))
+      throw new Error(
+        `worktree registration ${entry.dir} was not pruned (locked?) — run git worktree unlock first`,
+      );
     let branchDeleted = false;
     if (
       isBranchMergedIntoMain(root, branch) &&
@@ -780,6 +802,12 @@ export function removeWorktree(root, slug, { force = false } = {}) {
     )
       branchDeleted = deleteBranch(root, branch, { force });
     return { dir: entry.dir, branch, pruned: true, branchDeleted };
+  }
+  if (!onBranch && !force) {
+    const where = entry.detached ? "has a detached HEAD" : `is on ${entry.branch}`;
+    throw new Error(
+      `worktree ${entry.dir} ${where}, not ${branch} — finish any rebase or bisect and switch back to ${branch}, or pass --force`,
+    );
   }
   const status = worktreeStatus(entry.dir);
   if (status === null && !force)
@@ -1173,7 +1201,11 @@ async function main() {
       } catch (err) {
         console.error(`warning: stale-resource sweep failed (${err.message}) — continuing`);
       }
-      const { dir, branch } = createWorktree(root, args.slug, worktreeBase(root, args.dir));
+      const { dir, branch } = createWorktree(
+        root,
+        args.slug,
+        worktreeBase(root, args.dir, managedRoot),
+      );
       registerTemp({ kind: "worktree", path: dir, branch, runId: RUN_ID }, root);
       appendSessionTrace(
         root,
@@ -1236,22 +1268,43 @@ async function main() {
       if (!args.slug) throw new Error("usage: wt-session nuke <goal-slug> [--force]");
       let nuked;
       try {
-        nuked = removeWorktree(root, args.slug, { force: args.force });
+        nuked = removeWorktree(root, args.slug, {
+          force: args.force,
+          managedRoot,
+          dir: args.dir,
+        });
       } catch (err) {
         appendSessionTrace(root, "nuke-refuse", `wt/${args.slug}`, err.message, "refused");
         throw err;
       }
       const { dir, branch, pruned, branchDeleted } = nuked;
-      unregisterTemp(dir || path.join(worktreeBase(root, args.dir), args.slug), root);
-      appendSessionTrace(
-        root,
-        "nuke-worktree",
-        dir || path.join(worktreeBase(root, args.dir), args.slug),
-        `nuke worktree ${branch}`,
-        pruned ? "pruned" : "removed",
-      );
-      console.log(pruned ? `pruned stale worktree registration ${dir}` : `removed worktree ${dir}`);
-      console.log(branchDeleted ? `deleted branch ${branch}` : `branch ${branch} kept`);
+      const kept = branchDeleted ? `deleted branch ${branch}` : `branch ${branch} kept`;
+      if (dir === null) {
+        // Only the branch was there: no worktree was removed, so none is claimed.
+        const expected = path.join(worktreeBase(root, args.dir, managedRoot), args.slug);
+        if (!fs.existsSync(expected)) unregisterTemp(expected, root);
+        appendSessionTrace(
+          root,
+          "nuke-branch",
+          branch,
+          "no registered worktree for this slug",
+          branchDeleted ? "branch-deleted" : "branch-kept",
+        );
+        console.log(`no registered worktree for ${args.slug}; nothing removed from disk`);
+      } else {
+        unregisterTemp(dir, root);
+        appendSessionTrace(
+          root,
+          "nuke-worktree",
+          dir,
+          `nuke worktree ${branch}`,
+          pruned ? "pruned" : "removed",
+        );
+        console.log(
+          pruned ? `pruned stale worktree registration ${dir}` : `removed worktree ${dir}`,
+        );
+      }
+      console.log(kept);
     } else if (args.action === "cleanup") {
       const result = cleanup(root, { apply: args.apply, managedRoot });
       for (const r of result.removed)
@@ -1286,9 +1339,17 @@ async function main() {
   await flushTraces();
 }
 
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)
-) {
+// Both sides are resolved: run through a symlink, a plain path comparison would
+// skip main() and exit 0 having done nothing.
+function isDirectInvocation() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
   await main();
 }

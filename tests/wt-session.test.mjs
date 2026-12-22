@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import * as wt from "../scripts/wt-session.mjs";
+import { list as listRegistry } from "../scripts/lib/temp-registry.mjs";
 import {
   createWorktree,
   pruneWorktrees,
@@ -462,7 +463,11 @@ const WT_SESSION = fileURLToPath(new URL("../scripts/wt-session.mjs", import.met
 // Every CLI run is pinned to a throwaway repo and managed root, with the host's
 // trace configuration isolated.
 function cli(root, managedRoot, args, { env = {}, cwd = root } = {}) {
-  const childEnv = { ...process.env, XDG_CONFIG_HOME: path.join(managedRoot, ".xdg") };
+  const childEnv = {
+    ...process.env,
+    HOME: path.join(managedRoot, ".home"),
+    XDG_CONFIG_HOME: path.join(managedRoot, ".xdg"),
+  };
   delete childEnv.CSM_TRACE_LOG;
   return spawnSync(
     process.execPath,
@@ -909,5 +914,153 @@ test(
     const before = tips();
     assert.throws(() => mergeWorktree(root, "d"), /diverged/);
     assert.deepEqual(tips(), before);
+  }),
+);
+
+// G104 D-11: a managed worktree that is not on wt/<slug> still exists, so nuke
+// must neither claim nor record that it removed it.
+const detachModes = {
+  "a detached HEAD": (dir) => git(dir, ["checkout", "-q", "--detach"]),
+  "a bisect": (dir) => {
+    git(dir, ["bisect", "start", "HEAD", "HEAD~1"]);
+    git(dir, ["checkout", "-q", "--detach"]);
+  },
+  "a rebase stop": (dir) =>
+    execFileSync("git", ["-C", dir, "rebase", "-i", "HEAD~1"], {
+      env: { ...process.env, GIT_SEQUENCE_EDITOR: "perl -pi -e 's/^pick/edit/'" },
+      stdio: "ignore",
+    }),
+  "another branch": (dir) => git(dir, ["checkout", "-q", "-b", "elsewhere"]),
+};
+
+const registryCount = (root) => listRegistry(root).length;
+
+function landedWorktree(root, base, slug) {
+  fs.writeFileSync(path.join(root, ".git", "info", "exclude"), ".agents/\n.home/\n.xdg/\n");
+  assert.equal(create(root, base, slug).status, 0);
+  const dir = path.join(base, slug);
+  commitFile(dir, `${slug}.txt`, "1", slug);
+  mergeWorktree(root, slug);
+  return dir;
+}
+
+for (const [mode, detach] of Object.entries(detachModes)) {
+  test(
+    `G104 D-11: nuke refuses a managed worktree on ${mode}`,
+    withRepo((root, base) => {
+      const dir = landedWorktree(root, base, "held");
+      detach(dir);
+      fs.writeFileSync(path.join(dir, "uncommitted.txt"), "keep");
+      const entries = registryCount(root);
+      const run = cli(root, base, ["nuke", "held"]);
+      assert.notEqual(run.status, 0, run.stdout);
+      assert.doesNotMatch(run.stdout, /removed|deleted|pruned/);
+      assert.ok(fs.existsSync(path.join(dir, "uncommitted.txt")));
+      assert.ok(git(root, ["show-ref", "--verify", "refs/heads/wt/held"]));
+      assert.equal(registryCount(root), entries, "still registered");
+      assert.match(traceText(root), /"action":"nuke-refuse"/);
+      assert.doesNotMatch(traceText(root), /"action":"nuke-(worktree|branch)"/);
+
+      const forced = cli(root, base, ["nuke", "held", "--force"]);
+      assert.equal(forced.status, 0, forced.stderr);
+      assert.ok(!fs.existsSync(dir), "--force really removes the directory");
+      assert.ok(forced.stdout.includes(`removed worktree ${dir}`), forced.stdout);
+      assert.ok(!listWorktrees(root).includes(dir));
+      assert.equal(registryCount(root), 0);
+    }),
+  );
+}
+
+test(
+  "G104 D-11: deleting a leftover branch is not reported as removing a worktree",
+  withRepo((root, base) => {
+    const dir = landedWorktree(root, base, "gone");
+    git(root, ["worktree", "remove", dir]);
+    const run = cli(root, base, ["nuke", "gone"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stdout, /removed worktree/);
+    assert.match(run.stdout, /deleted branch wt\/gone/);
+    assert.doesNotMatch(traceText(root), /"action":"nuke-worktree"/);
+    assert.match(traceText(root), /"action":"nuke-branch"/);
+  }),
+);
+
+test(
+  "G104 D-11: a locked registration without a directory is not reported as pruned",
+  withRepo((root, base) => {
+    const dir = landedWorktree(root, base, "locked");
+    git(root, ["worktree", "lock", dir]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const run = cli(root, base, ["nuke", "locked"]);
+    assert.notEqual(run.status, 0, run.stdout);
+    assert.doesNotMatch(run.stdout, /pruned|removed/);
+  }),
+);
+
+test(
+  "G104 X-L-3: create puts the worktree under --managed-root; --dir still wins",
+  withRepo((root, base) => {
+    const run = cli(root, base, ["create", "iso", "--no-setup"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(run.stdout.includes(`created worktree: ${path.join(base, "iso")}\n`), run.stdout);
+    assert.ok(!fs.existsSync(path.join(base, ".home", "csm-wt")), "nothing under $HOME");
+
+    const other = path.join(base, "other");
+    const explicit = cli(root, base, ["create", "expl", "--dir", other, "--no-setup"]);
+    assert.ok(explicit.stdout.includes(path.join(other, "expl")), explicit.stdout);
+    assert.equal(wt.worktreeBase(root), wt.MANAGED_WORKTREE_ROOT);
+  }),
+);
+
+test(
+  "G104 X-D-2: wt-session runs through a symlinked checkout",
+  withRepo((root, base) => {
+    const link = path.join(base, "link");
+    fs.symlinkSync(path.dirname(path.dirname(WT_SESSION)), link);
+    const run = spawnSync(
+      process.execPath,
+      [path.join(link, "scripts", "wt-session.mjs"), "bogus", "--root", root],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /usage: wt-session/);
+  }),
+);
+
+// G104 X-D-4: `p[ab].txt` as a glob also matches pa.txt.
+for (const [kind, foreign] of [
+  ["clean", "one\ntwo\nTHREE-foreign\n"],
+  ["conflicting", "foreign\ntwo\nthree\n"],
+]) {
+  test(
+    `G104 X-D-4: a ${kind} --reconcile never touches a file the glob of a name matches`,
+    withRepo((root, base) => {
+      commitFile(root, "p[ab].txt", "one\ntwo\nthree\n", "bracket");
+      commitFile(root, "pa.txt", "1\n", "pa");
+      const { dir } = createWorktree(root, "glob", base);
+      commitFile(dir, "p[ab].txt", "ONE\ntwo\nthree\n", "wt");
+      fs.writeFileSync(path.join(root, "p[ab].txt"), foreign);
+      fs.writeFileSync(path.join(root, "pa.txt"), "unrelated\n");
+      const run = cli(root, base, ["merge", "glob", "--reconcile"]);
+      assert.equal(run.status === 0, kind === "clean", run.stderr);
+      assert.equal(fs.readFileSync(path.join(root, "pa.txt"), "utf8"), "unrelated\n");
+      const stashed =
+        kind === "clean" ? "" : git(root, ["stash", "show", "--name-only", "stash@{0}"]);
+      assert.equal(stashed, kind === "clean" ? "" : "p[ab].txt");
+    }),
+  );
+}
+
+test(
+  "G104 D-11: a slug cannot walk out of the managed root to a detached worktree",
+  withRepo((root, base) => {
+    const outside = path.join(base, "outside");
+    git(root, ["worktree", "add", "--detach", outside, "HEAD"]);
+    const managedRoot = path.join(base, "managed");
+    assert.throws(
+      () => removeWorktree(root, "../outside", { force: true, managedRoot }),
+      /no worktree/,
+    );
+    assert.ok(fs.existsSync(outside));
   }),
 );
