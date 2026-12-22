@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createCsmBrowseAdapter, sessionIdFor } from "../csm-orchestrate/index.mjs";
 import {
@@ -6,7 +10,9 @@ import {
   executeSkill,
 } from "../csm-orchestrate/lib/skill-executor-handlers.mjs";
 import { SESSIONS_ROOT } from "../csm-browse/lib/constants.mjs";
-import { digest } from "../lib/schema-runtime/index.mjs";
+import { createArtifactResolver } from "../lib/artifact-resolver/index.mjs";
+import { digest, loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
+import { persistJsonEvidence } from "./orchestrate-browse-live-harness.mjs";
 
 const context = { runId: "run-browse-adapter", owner: "csm-browse", attempt: 1 };
 const request = {
@@ -228,4 +234,56 @@ test("browse evidence source-digest divergence fails closed", async () => {
   );
   assert.equal(result.status, "failed", JSON.stringify(result));
   assert.match(result.failure?.message ?? "", /not resolver-validated/);
+});
+
+// The real resolver: a stub cannot show what a binding has to return.
+async function captureThroughResolver(t, wrap) {
+  const dir = await mkdtemp(join(tmpdir(), "csm-browse-resolver-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = await realpath(dir);
+  await mkdir(join(root, "artifacts"));
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+  await writeFile(join(root, "artifacts", "capture.png"), bytes);
+  const fileDigest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  const body = {
+    ...nativeEvidence(fileDigest),
+    digest: fileDigest,
+    bytes: bytes.length,
+  };
+  delete body.descriptorDigest;
+  const raw = { ...body, descriptorDigest: digest(body) };
+  const native = wrap
+    ? await persistJsonEvidence({ root, path: "artifacts/capture.json", native: raw })
+    : raw;
+  const adapter = createCsmBrowseAdapter({
+    ensureSession: async ({ sid }) => state(sid),
+    cleanupSession: async () => {},
+    capture: async () => native,
+    artifactResolver: createArtifactResolver({
+      root,
+      schemaRegistry: await loadSchemaRegistry(),
+    }),
+  });
+  return executeSkill(
+    "csm-browse",
+    { input: { operation: "capture", binaryAcknowledged: true }, context, request },
+    {
+      handlers: createExecutorHandlers({ csmBrowseAdapter: adapter }),
+      descriptor: { effects: ["browser-session", "workspace-write"] },
+    },
+  );
+}
+
+test("G107/browse-adapter-raw-file: a raw file descriptor is refused and says why", async (t) => {
+  const result = await captureThroughResolver(t, false);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(result.failure.code, "invalid-artifact");
+  assert.match(result.failure.message, /unsupported-format/);
+  assert.match(result.failure.message, /binding must return[^.]*JSON artifact wrapper/);
+});
+
+test("G107/browse-adapter-raw-file: a wrapped capture completes", async (t) => {
+  const result = await captureThroughResolver(t, true);
+  assert.equal(result.status, "completed", JSON.stringify(result));
+  assert.equal(result.evidence[0].source.path, "artifacts/capture.json");
 });
