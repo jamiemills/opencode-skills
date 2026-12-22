@@ -81,3 +81,22 @@ test("renderGit escapes repo-controlled fields through the render context", () =
     "repo-controlled fields pass through the privacy hook",
   );
 });
+
+// G110/render-git-unverified: "not a repository" is a finding; a scanner that
+// could not find out must not report it.
+test("renderGit says the facts are unverified when git could not answer", () => {
+  const markdown = renderGit("repo", { isGit: false, overview: "unverified" });
+  assert.ok(markdown.includes("## Git Practices"));
+  assert.ok(!markdown.includes("No git repository detected"));
+  assert.ok(markdown.includes("_Git facts are unverified:"));
+});
+
+test("renderGit keeps the unverified facts of a repository git could not read", () => {
+  const markdown = renderGit("repo", {
+    isGit: true,
+    overview: "unverified",
+    contributorCount: "unverified",
+  });
+  assert.ok(markdown.includes("- **Overview**: unverified"));
+  assert.ok(markdown.includes("- **Contributors**: unverified"));
+});

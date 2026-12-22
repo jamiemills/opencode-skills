@@ -3,7 +3,12 @@ import { DEFAULT_RENDER_CONTEXT } from "./base.mjs";
 export function renderGit(_repoName, findings, context = DEFAULT_RENDER_CONTEXT) {
   if (!findings) return "";
   if (!findings.isGit) {
-    return ["## Git Practices", "", "_No git repository detected._", ""].join("\n");
+    // A git that could not answer is no evidence that there is no repository.
+    const statement =
+      findings.overview === "unverified"
+        ? "_Git facts are unverified: the scanner could not determine whether this is a git repository._"
+        : "_No git repository detected._";
+    return ["## Git Practices", "", statement, ""].join("\n");
   }
 
   const { escapeField } = context;
