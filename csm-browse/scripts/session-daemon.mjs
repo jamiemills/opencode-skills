@@ -44,6 +44,22 @@ const withTimeout = (promise, ms, label) => {
   });
 };
 
+// process.exit() abandons queued daemon.log appends, so wait for them first.
+// The timer is deliberately ref'd and bounded: a stuck disk must neither let
+// the loop drain early nor hang shutdown.
+const LOG_FLUSH_MS = 2000;
+async function exitAfterLogFlush(code) {
+  let timer = null;
+  await Promise.race([
+    appendQueue,
+    new Promise((resolve) => {
+      timer = globalThis.setTimeout(resolve, LOG_FLUSH_MS);
+    }),
+  ]);
+  globalThis.clearTimeout(timer);
+  process.exit(code);
+}
+
 const pidFile = join(sDir, "daemon.pid");
 const readyMarker = join(sDir, "daemon.ready");
 
@@ -321,9 +337,7 @@ const cleanup = async (reason) => {
   // the pid+ready markers forever, so backstop them with a hard bound.
   forceExitTimer = globalThis.setTimeout(() => {
     console.error(`Cleanup timed out, force exiting (${reason})`);
-    try {
-      process.exit(0);
-    } catch {}
+    exitAfterLogFlush(0).catch(() => {});
   }, 3000);
   if (forceExitTimer.unref) forceExitTimer.unref();
 
@@ -336,7 +350,7 @@ const cleanup = async (reason) => {
 
   if (forceExitTimer) globalThis.clearTimeout(forceExitTimer);
   console.log(`Daemon exiting: ${reason}`);
-  process.exit(0);
+  await exitAfterLogFlush(0);
 };
 
 const onSignal = (sig) => {
@@ -423,7 +437,7 @@ try {
         await withTimeout(client.close(), 2000, "CDP close").catch(() => {});
       } catch {}
     }
-    process.exit(1);
+    await exitAfterLogFlush(1);
   }
   // shuttingDown: cleanup() owns the exit path — do not race it with exit(1).
 }
