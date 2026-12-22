@@ -4,6 +4,14 @@ name: macOS portability smoke
 # ci.yml cannot see. It is a separate workflow, and not a job of CI, because a
 # job that GitHub cancels for lack of a hosted macOS runner fails the whole run
 # it belongs to, even with continue-on-error. Nothing here is a required check.
+#
+# Runners: GitHub-hosted by default. The self-hosted Mac ([self-hosted, macOS,
+# ARM64]) instead, for one run started by hand with runner = mac
+# (gh workflow run macos-portability.yml -f runner=mac), or for every push while
+# the repository variable CI_RUNNER is mac (gh variable set CI_RUNNER --body mac;
+# gh variable delete CI_RUNNER to go back). This repository is public, so the Mac
+# only ever runs what the repository owner pushed or started: a pull request, and
+# a push by anyone else (Dependabot included), stays on a GitHub-hosted runner.
 
 on:
   push:
@@ -11,6 +19,13 @@ on:
     branches-ignore:
       - "wt/**"
   pull_request:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Where to run: GitHub-hosted runners, or the self-hosted Mac"
+        type: choice
+        options: [github, mac]
+        default: github
 
 permissions:
   contents: read
@@ -18,7 +33,7 @@ permissions:
 jobs:
   macos-portability:
     name: macOS portability smoke
-    runs-on: macos-15
+    runs-on: ${{ github.event_name != 'pull_request' && github.actor == github.repository_owner && (inputs.runner || vars.CI_RUNNER) == 'mac' && fromJSON('["self-hosted","macOS","ARM64"]') || 'macos-15' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -29,6 +44,16 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
+      - name: Keep Corepack and the pnpm store inside the job (self-hosted)
+        # The Mac's home directory is its owner's: without this, Corepack would
+        # change the owner's default pnpm and the install would write to the
+        # owner's pnpm store. GitHub's runners are thrown away after the job.
+        if: runner.environment == 'self-hosted'
+        run: |
+          {
+            echo "COREPACK_HOME=$RUNNER_TEMP/corepack"
+            echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store"
+          } >> "$GITHUB_ENV"
       - name: Enable pnpm
         run: corepack enable
       - name: Install pinned pnpm through Corepack

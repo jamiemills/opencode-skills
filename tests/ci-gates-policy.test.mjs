@@ -129,7 +129,32 @@ test("J-05c: an informational macOS workflow runs the portability smoke subset",
   assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
   const job = jobBlock(workflow, "macos-portability");
   assert.ok(job, "macos-portability.yml must define the macos-portability job");
-  assert.match(job, /runs-on: macos-\d+/);
+  // GitHub-hosted unless the Mac is asked for, and the Mac only for what the
+  // repository owner pushed or started: this repository is public, so neither a
+  // pull request nor anyone else's push may reach it.
+  assert.match(
+    workflow,
+    /^ {2}workflow_dispatch:\n {4}inputs:\n {6}runner:\n(?: {8}.*\n)*? {8}options: \[github, mac\]\n {8}default: github\n/m,
+  );
+  const runsOn = job.match(/^ {4}runs-on: (.*)$/m)?.[1];
+  assert.equal(
+    runsOn,
+    "${{ github.event_name != 'pull_request' && github.actor == github.repository_owner && " +
+      "(inputs.runner || vars.CI_RUNNER) == 'mac' && " +
+      `fromJSON('["self-hosted","macOS","ARM64"]') || 'macos-15' }}`,
+  );
+  // On the Mac nothing may land in its owner's home directory.
+  const isolate = job.match(
+    /- name: Keep Corepack and the pnpm store inside the job[^]*?(?=\n {6}- name:)/,
+  )?.[0];
+  assert.ok(isolate, "the self-hosted isolation step must exist");
+  assert.match(isolate, /if: runner\.environment == 'self-hosted'/);
+  assert.match(isolate, /COREPACK_HOME=\$RUNNER_TEMP\/corepack/);
+  assert.match(isolate, /npm_config_store_dir=\$RUNNER_TEMP\/pnpm-store/);
+  assert.ok(
+    job.indexOf("Keep Corepack and the pnpm store") < job.indexOf("run: corepack enable"),
+    "isolation must come before Corepack runs",
+  );
   assert.match(job, /permissions:\n\s+contents: read/);
   assert.match(job, /timeout-minutes: \d+/);
   assert.doesNotMatch(job, /continue-on-error/, "a failure must show on this workflow");
