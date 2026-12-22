@@ -302,3 +302,45 @@ jobs:
   assert.equal(release.oidc, false);
   assert.equal(release.skipExisting, false);
 });
+
+test("X-G2b-3: an indicator on its own line keeps the sibling keys of a list item", async () => {
+  const f = await scanFiles({
+    ".github/workflows/a.yml": `on: push
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - name:
+          |
+          uses: evil/x@v1
+        uses: a/b@v1
+      - - name:
+            >-
+            uses: evil/y@v1
+          uses: c/d@v1
+      - "run" : |
+          uses: evil/z@v1
+      - uses: e/f@v1
+`,
+  });
+  assert.deepEqual(
+    github(f).workflows[0].pins.map((pin) => pin.action),
+    ["a/b", "c/d", "e/f"],
+  );
+});
+
+test("X-G2b-3: skip-existing inside a block scalar is not a publishing fact", async () => {
+  const f = await scanFiles({
+    ".github/workflows/release.yml": `name: release
+on: push
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: |
+          skip-existing: true
+      - uses: pypa/gh-action-pypi-publish@v1
+`,
+  });
+  assert.equal(github(f).workflows[0].releasePipeline.skipExisting, false);
+});

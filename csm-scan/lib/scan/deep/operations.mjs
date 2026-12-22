@@ -146,6 +146,7 @@ export function normalizeYamlIndent(content) {
   const out = [];
   const stack = [];
   let block = null;
+  let previousKey = 0;
   const open = (indent, dash) => {
     while (stack.length > 0) {
       const top = stack[stack.length - 1];
@@ -187,9 +188,15 @@ export function normalizeYamlIndent(content) {
       keyIndent = indent + item[0].length;
       level = open(keyIndent, false);
     }
+    // The key's column, past every list dash (`- - key:`).
+    const column = indent + /^(?:-[ \t]+)*/.exec(text)[0].length;
     if (/(?:^|:|-)[ \t]+[|>][0-9+-]*[ \t]*(?:#.*)?$/.test(text)) {
-      block = { indent: keyIndent, level, body: null };
+      block = { indent: column, level, body: null };
+    } else if (/^[|>][0-9+-]*[ \t]*(?:#.*)?$/.test(text)) {
+      // An indicator alone on its line: its block belongs to the key above.
+      block = { indent: previousKey, level, body: null };
     }
+    previousKey = column;
   }
   return out.join("\n");
 }
@@ -568,12 +575,10 @@ function extractJobs(content) {
   return splitJobBlocks(subtree).map(parseJobBlock).filter(Boolean);
 }
 
-// Collect every `uses:` ref line (with its trailing version comment). Both the
-// `- uses: ...` step-item form and the `uses:` property form are matched.
 // A line that opens a block scalar: `key: |`, `- >2-`, or the indicator alone.
 // The groups are the list dashes and the key, which give the parent's column.
 const BLOCK_HEADER_RE =
-  /^([ \t]*(?:-[ \t]+)*)((?:"(?:[^"\\]|\\.)*"|'[^']*'|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*):[ \t]+)?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$/;
+  /^([ \t]*(?:-[ \t]+)*)((?:"(?:[^"\\]|\\.)*"|'[^']*'|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*)[ \t]*:[ \t]+)?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$/;
 
 // The YAML without the bodies of block scalars, whose text is data, not keys.
 function withoutBlockScalars(content) {
@@ -594,11 +599,14 @@ function withoutBlockScalars(content) {
       else if (lead.includes("-")) parent = lead.lastIndexOf("-");
       else parent = previous;
     }
-    previous = indent;
+    // A lone indicator on the next line belongs to the key after the dashes.
+    previous = /^[ \t]*(?:-[ \t]+)*/.exec(line)[0].length;
   }
   return out.join("\n");
 }
 
+// Collect every `uses:` ref line (with its trailing version comment). Both the
+// `- uses: ...` step-item form and the `uses:` property form are matched.
 function collectUsesRefs(content) {
   const refs = [];
   const yaml = withoutBlockScalars(content);
@@ -686,14 +694,15 @@ function detectReleasePipeline(file, content) {
     /publish|release/i.test(name) ||
     /gh-action-pypi-publish|action-gh-release|release-drafter\/release-drafter/.test(usesRefs);
   if (!releaseish) return null;
+  const yaml = withoutBlockScalars(src);
   const permissions = extractWorkflowPermissions(src);
   const idTokenWrite =
     (permissions &&
       (permissions["id-token"] === "write" || permissions["id-token"] === "write-all")) ||
-    /^ {2,6}id-token:[ \t]*write(?:-all)?[ \t]*$/m.test(withoutBlockScalars(src));
+    /^ {2,6}id-token:[ \t]*write(?:-all)?[ \t]*$/m.test(yaml);
   const oidc = idTokenWrite || /gh-action-pypi-publish/.test(usesRefs);
   const skipExisting =
-    /gh-action-pypi-publish/.test(usesRefs) && /skip-existing:[ \t]*true/.test(src);
+    /gh-action-pypi-publish/.test(usesRefs) && /skip-existing:[ \t]*true/.test(yaml);
   return { declared: true, oidc, skipExisting, tripleMatch: detectTripleMatch(src) };
 }
 
