@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,8 @@ test("pack, payload audit, capable install, offline boundary, malicious refusal,
   let pack = null;
   try {
     pack = await packBootstrap();
-    const work = await mkdtemp("/tmp/csm-integration-");
+    // The engine refuses a symlinked destination chain, and macOS /tmp is one.
+    const work = await realpath(await mkdtemp("/tmp/csm-integration-"));
     await chmod(work, 0o700);
     dirs.push(work);
     const reportSchema = await loadReportSchema();
