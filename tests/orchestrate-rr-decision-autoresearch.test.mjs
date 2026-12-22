@@ -4,14 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { loadCapabilities } from "../csm-orchestrate/lib/capabilities.mjs";
 import { createCsmAutoresearchAdapter } from "../csm-orchestrate/lib/csm-autoresearch-adapter.mjs";
+import { orchestrate } from "../csm-orchestrate/lib/index.mjs";
+import { createInProcessExecutorAdapter } from "../csm-orchestrate/lib/skill-executor-adapter.mjs";
 import {
   createExecutorDescriptors,
   createExecutorHandlers,
   executeSkill,
 } from "../csm-orchestrate/lib/skill-executor-handlers.mjs";
+import { createSkillExecutorRegistry } from "../csm-orchestrate/lib/skill-executor-registry.mjs";
 import { sharedRunId } from "../csm-autoresearch/lib/artifacts/index.mjs";
 import { hash } from "../csm-autoresearch/lib/ledger/index.mjs";
+import { createSqliteStore } from "../lib/orchestration-store/index.mjs";
+import { loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
 
 const limits = { timeoutMs: 1000, maxOutputBytes: 10000, maxWorkspaceBytes: 10000 };
 
@@ -132,7 +138,7 @@ test("I-03 a blocked report is not reported as completed or passing", async () =
       candidates: [candidate("a")],
     });
     assert.equal(result.output.report.status, "blocked");
-    assert.equal(result.status, "incomplete");
+    assert.equal(result.status, "failed");
     assert.equal(result.receipt.status, "blocked");
     assert.equal(result.failure.code, "autoresearch-blocked");
     for (const gate of [...result.technical, ...result.functional]) {
@@ -158,8 +164,113 @@ test("I-03 a blocked run survives executor normalisation without becoming comple
       { context: context(native), input: { contract: contractFor(native), artifactRoot } },
       { handlers, descriptor },
     );
-    assert.equal(result.status, "incomplete");
+    assert.equal(result.status, "failed");
     assert.equal(result.failure.code, "autoresearch-blocked");
+  });
+});
+
+// A blocked verdict (here a policy violation) must never be retried: the
+// invocation adapter rewrites an "incomplete" child to a retryable class.
+async function orchestrateBlocked(artifactRoot) {
+  const runId = "run-rr-blocked-dispatch";
+  const provider = providerWith(() => ({
+    status: "policy_violation",
+    valid: false,
+    metrics: {},
+    diagnostics: ["nothing ran"],
+  }));
+  const autoresearch = createCsmAutoresearchAdapter({ providers: { registered: provider } });
+  const handlers = createExecutorHandlers({ csmAutoresearchAdapter: autoresearch });
+  const descriptor = createExecutorDescriptors({
+    handlers,
+    csmAutoresearchAdapter: autoresearch,
+  }).find((item) => item.skill === "csm-autoresearch");
+  const registry = await createSkillExecutorRegistry({ descriptors: [descriptor] });
+  const bindings = { "csm-autoresearch": descriptor };
+  const capabilities = await loadCapabilities();
+  const schemaRegistry = await loadSchemaRegistry();
+  const store = createSqliteStore({ mode: "memory", now: () => new Date().toISOString() });
+  const artifactResolver = { resolve: async () => ({ status: "unresolved" }) };
+  const inProcess = createInProcessExecutorAdapter({
+    registry,
+    bindings,
+    capabilities,
+    cursorStore: store,
+    schemaRegistry,
+    artifactResolver,
+    inputForRequest: async (request) => {
+      const contract = contractFor(request.childRunId);
+      contract.sharedRunId = request.childRunId;
+      return { contract, artifactRoot, candidates: [] };
+    },
+  });
+  const responses = [];
+  await orchestrate({
+    approach: {
+      schema: "csm-approach/1",
+      schemaRevision: 1,
+      status: "agreed",
+      runId,
+      ideaSlug: "rr-blocked",
+      phases: [
+        {
+          phaseId: "P1",
+          title: "Evaluate",
+          goal: "run autoresearch",
+          deliverables: ["report"],
+          scope: ["evaluation"],
+          outOfScope: ["deployment"],
+          constraints: ["offline"],
+          acceptanceHints: ["report"],
+          context: [],
+          dependencies: [],
+        },
+      ],
+    },
+    runId,
+    capabilities,
+    signals: { capabilities: ["csm-autoresearch"], inputs: ["run contract"] },
+    executorRegistry: registry,
+    executorBindings: bindings,
+    executorAdapter: {
+      async invoke(request, options) {
+        const response = await inProcess.invoke(request, options);
+        responses.push(response);
+        return response;
+      },
+    },
+    cursorStore: store,
+    schemaRegistry,
+    childArtifactResolver: artifactResolver,
+    artifactResolver,
+    approvals: async ({ phase, node, childRunId }) => ({
+      schema: "csm-orchestrate-approval/1",
+      approvalId: `approval-${childRunId}`,
+      binding: {
+        parentRunId: runId,
+        childRunId,
+        phaseId: phase.phaseId,
+        edgeId: `edge-${node.nodeId}`,
+      },
+      scope: node.approvalScope,
+      approvedDigest: node.capabilityDigest,
+      approvedAt: "2026-01-01T00:00:00.000Z",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      status: "approved",
+    }),
+  });
+  return { provider, responses };
+}
+
+test("I-03 a blocked run is dispatched once and keeps its failure code", async () => {
+  await withRoot(async (artifactRoot) => {
+    const { provider, responses } = await orchestrateBlocked(artifactRoot);
+    assert.equal(responses.length, 1);
+    assert.equal(provider.requests.length, 1);
+    const [response] = responses;
+    assert.equal(response.status, "failed");
+    assert.equal(response.failure.class, "policy");
+    assert.equal(response.failure.code, "autoresearch-blocked");
   });
 });
 

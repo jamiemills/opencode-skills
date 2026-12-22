@@ -341,12 +341,13 @@ function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promo
       artifactRoot,
     );
     const evidenceRefs = artifacts.map((artifact) => artifact.evidenceId);
-    // A blocked report means no verdict was reached. "incomplete" (not
-    // "blocked") keeps the ledger and report attached for audit.
+    // A blocked report means no verdict was reached. It is "failed": "blocked"
+    // would drop the ledger and report kept for audit, and "incomplete" is
+    // retried, which would re-run a policy violation.
     const blocked = result.report.status === "blocked";
     const verdict = blocked ? "fail" : "pass";
     return {
-      status: blocked ? "incomplete" : "completed",
+      status: blocked ? "failed" : "completed",
       ...(blocked
         ? {
             failure: failure(
