@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   milestonesFromExecutionGraph,
   normalizeSkillProgress,
@@ -372,4 +377,25 @@ test("milestonesFromExecutionGraph falls back to tasks and throws when too few",
     () => milestonesFromExecutionGraph({}, { status: "bogus" }),
     /invalid milestone status/,
   );
+});
+
+// C-02: the CLI guard must hold however the script path is spelled, otherwise
+// `finalize` silently exits 0 on any record.
+test("CLI runs when invoked through a symlinked or URL-special path", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "csm-progress-cli-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = fileURLToPath(new URL("..", import.meta.url));
+  const record = join(dir, "open.json");
+  writeFileSync(record, JSON.stringify(validRecord()));
+  const link = join(dir, "link#100%");
+  symlinkSync(repo, link);
+  for (const root of [repo, link]) {
+    const result = spawnSync(
+      process.execPath,
+      [join(root, "lib", "progress-tracker.mjs"), "finalize", record],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 1, `finalize via ${root} must reject an open record`);
+    assert.match(result.stderr, /\S/);
+  }
 });
