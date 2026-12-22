@@ -18,6 +18,44 @@ const PRESETS = {
 // belt-and-braces second layer.
 const VALID_OUT_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
+// Width and height from a PNG or JPEG header (the preset formats), or null.
+function imageSize(buf) {
+  let width = 0,
+    height = 0;
+  if (buf.length >= 24 && buf.toString("latin1", 0, 8) === "\x89PNG\r\n\x1a\n") {
+    width = buf.readUInt32BE(16);
+    height = buf.readUInt32BE(20);
+  } else if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    // Walk the JPEG segments to the start-of-frame (SOF) marker.
+    let at = 2;
+    while (at + 4 <= buf.length && buf[at] === 0xff) {
+      const marker = buf[at + 1];
+      if (marker === 0xff) {
+        at += 1; // fill byte
+        continue;
+      }
+      // Markers without a length: TEM and RSTn.
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        at += 2;
+        continue;
+      }
+      if (marker === 0xd9 || marker === 0xda) break;
+      const length = buf.readUInt16BE(at + 2);
+      if (length < 2) break;
+      const isFrame = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
+      if (isFrame) {
+        if (length >= 7 && at + 9 <= buf.length) {
+          height = buf.readUInt16BE(at + 5);
+          width = buf.readUInt16BE(at + 7);
+        }
+        break;
+      }
+      at += 2 + length;
+    }
+  }
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
 async function captureOne(client, sessionId, params) {
   const result = await client.send("Page.captureScreenshot", params, sessionId);
   return Buffer.from(result.data, "base64");
@@ -250,15 +288,10 @@ export async function run({ args, state }) {
         } catch {}
       }
 
-      // Read output dimensions
-      let width = 0,
-        height = 0;
+      // Read output dimensions; they are left out if they cannot be read.
+      let size = null;
       try {
-        const outBuf = await import("fs").then((m) => m.promises.readFile(outPath));
-        if (cfg.format === "png" && outBuf.length > 24) {
-          width = outBuf.readUInt32BE(16);
-          height = outBuf.readUInt32BE(20);
-        }
+        size = imageSize(await import("fs").then((m) => m.promises.readFile(outPath)));
       } catch {}
 
       const output = {
@@ -268,8 +301,7 @@ export async function run({ args, state }) {
         preset,
         stitched: true,
         tiles,
-        width,
-        height,
+        ...size,
       };
       // Short of the page either because of the height cap or because the page
       // would not scroll any further.
@@ -288,11 +320,13 @@ export async function run({ args, state }) {
       const outPath = join(artifactsDir, outName);
       await secureWrite(outPath, buf);
 
-      const output = { path: outPath, bytes: buf.length, format: cfg.ext, preset };
-      if (buf.length > 24 && cfg.format === "png") {
-        output.width = buf.readUInt32BE(16);
-        output.height = buf.readUInt32BE(20);
-      }
+      const output = {
+        path: outPath,
+        bytes: buf.length,
+        format: cfg.ext,
+        preset,
+        ...imageSize(buf),
+      };
 
       process.stdout.write(JSON.stringify(output) + "\n");
     }

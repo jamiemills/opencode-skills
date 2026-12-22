@@ -23,7 +23,7 @@ const fakeFfmpeg = [
   "const fs = require('node:fs');",
   "const args = process.argv.slice(2);",
   "const out = args[args.length - 1];",
-  "try { fs.writeFileSync(out, 'FAKE-FRAME-DATA'); } catch {}",
+  "try { fs.writeFileSync(out, Buffer.from(process.env.FAKE_FRAME_HEX || '', 'hex').length ? Buffer.from(process.env.FAKE_FRAME_HEX, 'hex') : 'FAKE-FRAME-DATA'); } catch {}",
   "process.stdin.resume();",
   "process.stdin.on('data', () => {});",
   "process.stdin.on('end', () => process.exit(0));",
@@ -190,5 +190,65 @@ test("capture rejects an output name that escapes the artifacts dir", async () =
     assert.match(r.stderr, /Invalid output name/);
   } finally {
     await fake.stop();
+  }
+});
+
+// SOI, an APP0 segment, a fill byte, then SOF0 (or SOF2) giving 100 x 2700.
+const jpeg = (sof) =>
+  Buffer.from(
+    `ffd8ffe000104a46494600010100000100010000ffff${sof}000b080a8c006401012200ffd9`,
+    "hex",
+  );
+
+async function captureSize(sid, args, image) {
+  const fake = await startFakeCdp({
+    responses: {
+      "Target.getTargets": () => ({
+        targetInfos: [{ type: "page", targetId: "p1", url: "http://x/" }],
+      }),
+      "Target.attachToTarget": () => ({ sessionId: "s1" }),
+      "Runtime.evaluate": (params) => {
+        const expr = params.expression || "";
+        if (expr.includes("h=Math.max")) return { result: { value: 0 } };
+        if (expr.includes("document.body.scrollHeight"))
+          return { result: { value: JSON.stringify({ h: 40, wh: 50 }) } };
+        return { result: { value: null } };
+      },
+      "Page.captureScreenshot": () => ({ data: image.toString("base64") }),
+    },
+  });
+  process.env.FAKE_FRAME_HEX = image.toString("hex");
+  try {
+    const state = await makeState(sid);
+    state.wsUrl = fake.url;
+    const r = await spawnCapture({ args, state });
+    assert.equal(r.code, 0, r.stderr);
+    const out = parseOutput(r.stdout);
+    return Object.fromEntries(
+      Object.entries(out).filter(([key]) => key === "width" || key === "height"),
+    );
+  } finally {
+    delete process.env.FAKE_FRAME_HEX;
+    await fake.stop();
+  }
+}
+
+test("X-H-1 a stitched or single JPEG capture reports the image size", async () => {
+  const size = { width: 100, height: 2700 };
+  assert.deepEqual(await captureSize("cap-jpg-stitch", ["a"], jpeg("ffc0")), size);
+  assert.deepEqual(await captureSize("cap-jpg-small", ["--small", "a"], jpeg("ffc2")), size);
+  assert.deepEqual(await captureSize("cap-jpg-one", ["--viewport", "a"], jpeg("ffc0")), size);
+});
+
+test("X-H-1 an unreadable size is left out, not reported as 0", async () => {
+  const truncated = jpeg("ffc0").subarray(0, 26);
+  const garbage = Buffer.from("FAKE-FRAME-DATA-NOT-AN-IMAGE-AT-ALL");
+  for (const [sid, image] of [
+    ["cap-cut", truncated],
+    ["cap-bad-bytes", garbage],
+  ]) {
+    assert.deepEqual(await captureSize(sid, ["a"], image), {}, sid);
+    assert.deepEqual(await captureSize(`${sid}-png`, ["--full", "a"], image), {}, sid);
+    assert.deepEqual(await captureSize(`${sid}-one`, ["--viewport", "a"], image), {}, sid);
   }
 });
