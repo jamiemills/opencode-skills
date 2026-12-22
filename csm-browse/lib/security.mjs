@@ -427,44 +427,71 @@ function redactProse(value) {
 // Credential headers quoted in prose. redactPairs stops at the first space, so
 // on its own it removes only the scheme word and leaves the credential behind.
 // Group 1 is a quote around the whole header, group 3 the separator (with the
-// closing quote of a quoted or JSON-escaped name), group 4 the rest of the line.
-const AUTHORIZATION_RE =
-  /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\s*[:=]\s*)([^\r\n]*)/gi;
-const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*:\s*)[^\r\n"'=]*=[^\r\n"']*/gi;
+// closing quote of a quoted or JSON-escaped name).
+const AUTHORIZATION_RE = /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\s*[:=]\s*)/gi;
+// The "=" part is optional so that a failed run is consumed once, not rescanned
+// from every "cookie:" inside it. The run stops before a header whose separator
+// crosses a line break, because that one can still match.
+const COOKIE_HEADER_RE =
+  /\b((?:set-)?cookie\s*:\s*)(?:(?!\bcookie[^\S\r\n]*(?::[^\S\r\n]*)?[\r\n])[^\r\n"'=])*(=[^\r\n"']*)?/gi;
 const SCHEME_CREDENTIAL_RE = /\b(bearer|basic)(\s+)([A-Za-z0-9._~+/-]{8,}=*)/gi;
 // Distinguishes a credential from the next English word ("basic authentication").
 const CREDENTIAL_SHAPE_RE = /[0-9_~+/=]|[a-z][A-Z]|\.[A-Za-z]/;
 
+// Where the quoted value that starts at `start` closes, or -1 when nothing
+// proves where it ends. A quote that may open a parameter (`response="`) or
+// that has more text glued to it is not proof.
+function closingQuote(line, start, quote) {
+  let end = line.indexOf(quote, start);
+  // An escaped quote belongs to the value.
+  while (end > start && line[end - 1] === "\\") end = line.indexOf(quote, end + quote.length);
+  if (end < 0) return -1;
+  let last = end - 1;
+  while (last >= start && /\s/.test(line[last])) last -= 1;
+  if (last >= start && line[last] === "=") return -1;
+  const next = line[end + quote.length];
+  return next === undefined || /[\s,;}\])>&|]/.test(next) ? end : -1;
+}
+
 // Any scheme can carry a credential, so the whole header value is removed: to
 // the closing quote when the value or header is visibly quoted, otherwise to the
-// end of the line. A quote that may open a parameter (`response="`) or that has
-// more text glued to it does not prove where the value ends.
-function redactHeaderValue(whole, outer, name, separator, rest) {
-  const opening = /^\\*["'`]/.exec(rest)?.[0] ?? "";
-  const quote = opening || (/^\\*["'`]/.test(separator) ? "" : outer);
-  let tail = "";
-  if (quote) {
-    let end = rest.indexOf(quote, opening.length);
-    // An escaped quote belongs to the value.
-    while (end > 0 && rest[end - 1] === "\\") end = rest.indexOf(quote, end + quote.length);
-    if (
-      end >= 0 &&
-      !/=\s*$/.test(rest.slice(opening.length, end)) &&
-      /^(?:$|[\s,;}\])>&|])/.test(rest.slice(end + quote.length))
-    ) {
-      // The rest of the line may hold another Authorization header.
-      tail = rest.slice(end).replace(AUTHORIZATION_RE, redactHeaderValue);
+// end of the line. Page text reaches this, and a line can hold any number of
+// headers, so it is a single forward scan: no recursion, no rescanning.
+function redactAuthorizationHeaders(value) {
+  const header = new RegExp(AUTHORIZATION_RE);
+  const openingQuote = /\\*["'`]/y;
+  const lineBreak = /[\r\n]/g;
+  let out = "";
+  let copied = 0;
+  let lineEnd = -1;
+  let line = "";
+  for (let match = header.exec(value); match; match = header.exec(value)) {
+    const [, outer, , separator] = match;
+    const start = header.lastIndex;
+    if (start > lineEnd) {
+      lineBreak.lastIndex = start;
+      lineEnd = lineBreak.exec(value)?.index ?? value.length;
+      line = value.slice(0, lineEnd);
     }
+    openingQuote.lastIndex = start;
+    const opening = openingQuote.exec(line)?.[0] ?? "";
+    const quote = opening || (/^\\*["'`]/.test(separator) ? "" : outer);
+    const end = quote ? closingQuote(line, start + opening.length, quote) : -1;
+    out += `${value.slice(copied, start)}${opening}[REDACTED]`;
+    // The rest of the line may hold another Authorization header.
+    copied = end < 0 ? lineEnd : end;
+    header.lastIndex = copied;
   }
-  return `${outer}${name}${separator}${opening}[REDACTED]${tail}`;
+  return out + value.slice(copied);
 }
 
 function redactAuthSchemes(value) {
   // A string that is nothing but a scheme and a value is a credential.
   const bare = /^\s*(bearer|basic)\s+[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(value);
-  return value
-    .replace(AUTHORIZATION_RE, redactHeaderValue)
-    .replace(COOKIE_HEADER_RE, "$1[REDACTED]")
+  return redactAuthorizationHeaders(value)
+    .replace(COOKIE_HEADER_RE, (whole, prefix, pairs) =>
+      pairs === undefined ? whole : `${prefix}[REDACTED]`,
+    )
     .replace(SCHEME_CREDENTIAL_RE, (whole, scheme, space, credential) =>
       bare || CREDENTIAL_SHAPE_RE.test(credential) ? `${scheme}${space}[REDACTED]` : whole,
     );

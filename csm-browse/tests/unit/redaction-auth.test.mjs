@@ -78,6 +78,35 @@ test("H-08 a quoted Authorization value ends at its closing quote", () => {
   );
 });
 
+test("H-08 thousands of quoted headers on one line are redacted without recursion", () => {
+  // Page console text reaches this unguarded in the daemon: a throw ends it.
+  for (const unit of [
+    `'authorization: Custom ${secret}' `,
+    `{"authorization":"Custom ${secret}"},`,
+    `x {\\"authorization\\":\\"Custom ${secret}\\"} `,
+  ]) {
+    const line = unit.repeat(20000);
+    const out = redactTelemetry(`text ${line}`);
+    assert.ok(!out.includes(secret), "leaked");
+    assert.equal(out.match(/REDACTED/g).length, 20000);
+  }
+});
+
+test("H-08 a line full of cookie: without a pair is scanned once", () => {
+  const run = "cookie: ".repeat(40000);
+  const started = performance.now();
+  assert.match(redactTelemetry(`x ${run}`), /^x cookie:/);
+  assert.ok(performance.now() - started < 5000, "quadratic rescan");
+  for (const line of [
+    `cookie: a cookie: sid=${secret}`,
+    `cookie: xcookie: sid=${secret}`,
+    `cookie: ${secret},set-cookie: =`,
+    `cookie: a cookie:\nsid=${secret}`,
+  ]) {
+    assert.ok(!redactTelemetry(line).includes(secret));
+  }
+});
+
 test("H-08 ordinary prose is left alone", () => {
   for (const line of ["Basic authentication is required", "the bearer presented nothing"]) {
     assert.equal(redactTelemetry(line), line);
