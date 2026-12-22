@@ -55,13 +55,24 @@ function limits(input = {}) {
     throw new RangeError("invalid maxCost");
   return merged;
 }
+// Only a slash that starts a path is redacted: one inside a word ("a/b", "1/2")
+// is ordinary text, and hiding it would merge proposals that differ after it.
+const PATH_PATTERNS = [
+  // Drive-letter and UNC paths first, so their prefix goes with them.
+  /(?<![\p{L}\p{N}])[A-Za-z]:(?!\/\/)[\\/][^\s,;]*/gu,
+  /(?<![\p{L}\p{N}\\])\\\\[\p{L}\p{N}_.$-]+\\[^\s,;]+/gu,
+  /(?<![\p{L}\p{N}:/])\/\/[\p{L}\p{N}_.$-]+\/[^\s,;]+/gu,
+  // Well-known absolute roots, whatever punctuation precedes them.
+  /(?:(?<![\p{L}\p{N}])|(?<=(?:^|\s)-[A-Za-z]{1,2}))\/(?:Users|home|private|var|tmp|etc|opt|root|usr|Volumes|mnt|srv)\/[^\s,;]*/gu,
+  // Any other absolute path: the slash does not continue a word or a relative path.
+  /(?:(?<![\p{L}\p{N}\p{M}_.\-)\]}%</\\])|(?<=(?:^|\s)-[A-Za-z]{1,2}|file:\/\/))\/(?!\/)[^\s,;]+/gu,
+];
 function redact(value) {
-  return String(value ?? "")
-    .replace(
-      /(bearer\s+|api[_-]?key\s*[:=]\s*|secret\s*[:=]\s*|password\s*[:=]\s*)[^\s,;]+/gi,
-      "$1[REDACTED]",
-    )
-    .replace(/(?:[A-Za-z]:)?\/[^\s,;]+/g, "[PATH_REDACTED]");
+  const text = String(value ?? "").replace(
+    /(bearer\s+|api[_-]?key\s*[:=]\s*|secret\s*[:=]\s*|password\s*[:=]\s*)[^\s,;]+/gi,
+    "$1[REDACTED]",
+  );
+  return PATH_PATTERNS.reduce((out, pattern) => out.replace(pattern, "[PATH_REDACTED]"), text);
 }
 function provenance(request, adapterId, extra = {}) {
   return {

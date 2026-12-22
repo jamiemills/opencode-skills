@@ -54,3 +54,42 @@ test("proposal ceiling, screening hooks, and live refusal are fail-closed", asyn
     BudgetError,
   );
 });
+
+const propose = async (contents) => {
+  const proposer = createProposer({ transport: () => contents.map((content) => ({ content })) });
+  const { proposals } = await proposer.propose({ id: "q", content: "c", maxProposals: 50 });
+  return proposals.map((item) => item.content);
+};
+
+test("I-32 only absolute paths are redacted, so proposals stay distinct", async () => {
+  const relative = [
+    "use a/b split",
+    "use a/c split",
+    "use ratio 1/2",
+    "use ratio 1/3",
+    "divide (a+b)/2",
+    "divide (a+b)/3",
+    "edit ./src/x.mjs",
+    "edit ../src/y.mjs",
+    "see https://example.com/one",
+  ];
+  assert.deepEqual(await propose(relative), relative);
+  const redacted = "[PATH_REDACTED]";
+  for (const [input, expected] of [
+    ["read /Users/jane/key", `read ${redacted}`],
+    ["read /home/jane/key", `read ${redacted}`],
+    ["path=/data/x", `path=${redacted}`],
+    ["(see:/opt/x/y", `(see:${redacted}`],
+    ['"/srv/a/b"', `"${redacted}`],
+    ["log-/Users/jane/key", `log-${redacted}`],
+    ["a)/home/jane/key", `a)${redacted}`],
+    ["file:///Users/jane/key", `file://${redacted}`],
+    ["gcc -I/home/jane/include", `gcc -I${redacted}`],
+    ["open C:\\Users\\jane\\key", `open ${redacted}`],
+    ["open C:/Users/jane/key", `open ${redacted}`],
+    ["open \\\\host\\share\\key", `open ${redacted}`],
+    ["open //host/share/key", `open ${redacted}`],
+    ["~/notes/key", `~${redacted}`],
+  ])
+    assert.deepEqual(await propose([input]), [expected], input);
+});
