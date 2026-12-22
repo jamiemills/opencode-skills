@@ -143,6 +143,57 @@ test("B-22: a worker re-accepted from durable state reads what the latest run fo
   assert.equal(stream.row().state, "failed");
 });
 
+test("B-22: a node that failed before its first cursor reads completed after the resume", async () => {
+  const stream = workerStream("run-g1-b22-precursor");
+  const base = hostFixture({ ideaSlug: "exp" });
+  const input = {
+    name: "plan",
+    kind: "artifact",
+    artifactId: "artifact-plan",
+    sourceOwner: "csm-plan",
+    sourceRunId: "run-external-plan",
+    sourceArtifactId: "artifact-plan",
+    schema: "csm-plan/2",
+    schemaRevision: 2,
+    path: "external-plan.json",
+    resolution: "fixture",
+    digest: `sha256:${"e".repeat(64)}`,
+  };
+  let missing = true;
+  const resolver = {
+    async resolve(path, expected) {
+      if (path !== input.path) return base.artifactResolver.resolve(path, expected);
+      return missing
+        ? { status: "missing", code: "missing" }
+        : {
+            status: "resolved",
+            owner: expected.expectedOwner,
+            fileDigest: expected.expectedFileDigest,
+            value: {
+              artifactId: expected.expectedArtifactId,
+              sourceRunId: expected.expectedSourceRunId,
+            },
+          };
+    },
+  };
+  const extra = {
+    inputArtifactRefs: [input],
+    childArtifactResolver: resolver,
+    artifactResolver: resolver,
+  };
+  const store = newStore();
+  const blocked = await stream.run(base, store, extra);
+  assert.equal(blocked.reason, "invalid-upstream-handoff");
+  assert.equal(stream.row().state, "failed");
+  await stream.run(base, store, extra);
+  assert.equal(stream.row().state, "failed");
+  missing = false;
+  const resumed = await stream.run(base, store, extra);
+  assert.equal(resumed.outcome.status, "REQUIRES_REVIEW", resumed.reason);
+  assert.equal(base.calls, 1);
+  assert.equal(stream.row().state, "completed");
+});
+
 test("B-22: a node resumed on its retry child keeps one worker row", async () => {
   const runId = "run-g1-b22-retry";
   const stream = workerStream(runId);
@@ -362,6 +413,34 @@ test("J-06: host dispatch with required attestation is refused without an opt-ou
   assert.equal(optedOut.outcome.status, "REQUIRES_REVIEW", optedOut.reason);
   assert.equal(host.calls, 1);
 });
+
+for (const [name, scope] of [
+  ["a null entry", { scope: [null] }],
+  ["a null scope", { scope: null }],
+  ["no scope", {}],
+  ["an undefined entry", { scope: [undefined] }],
+  ["only the weak tier", { scope: ["trusted-in-process"] }],
+]) {
+  test(`J-06: an opt-out with ${name} does not waive required attestation`, async () => {
+    const runId = "run-g1-j06-scope";
+    const caps = structuredClone(capabilities);
+    const build = caps.skills.find((item) => item.skill === "csm-build");
+    build.execution = { ...build.execution, attestation: "required" };
+    caps.contentDigest = digest(caps.skills);
+    const host = hostFixture({ ideaSlug: "exp" });
+    const hostIsolationOptOut = {
+      status: "approved",
+      approvalId: "approval-opt-out",
+      ...scope,
+      binding: { runId, skill: "csm-build" },
+    };
+    const result = await orchestrate(
+      options(runId, host, newStore(), { capabilities: caps, hostIsolationOptOut }),
+    );
+    assert.equal(result.reason, "isolation-unavailable");
+    assert.equal(host.calls, 0);
+  });
+}
 
 test("X-A-2: a node that succeeds on resume does not stay blocked", async () => {
   for (const [runId, extra] of [

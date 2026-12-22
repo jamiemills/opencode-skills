@@ -37,6 +37,7 @@ import {
   collectEffectiveIsolation,
   declaredIsolation,
   effectiveIsolationFloor,
+  HOST_ISOLATION_OPT_OUT_SCOPE,
   isKnownIsolation,
   preflightSkillRoutes,
   isolationRouting,
@@ -350,6 +351,15 @@ async function runOrchestrationInternal({
   // Replayed workers are surfaced as visible observational events; a verified
   // terminal child result is still preferred over re-execution by the resume
   // classifier, so reconciliation never triggers duplicate side effects.
+  // A run can end before a node writes its cursor (a missing upstream input),
+  // so a terminal receipt of this run id also marks an earlier run. Read before
+  // this run publishes its own.
+  let earlierRun = false;
+  try {
+    earlierRun = ((await cursorStore.loadTerminalRecords?.(runId)) ?? []).length > 0;
+  } catch {
+    // An unreadable history leaves the cursor as the only sign.
+  }
   if (typeof cursorStore.reconcileStaleWorkers === "function") {
     try {
       const stale = await cursorStore.reconcileStaleWorkers({ at: new Date(now()).toISOString() });
@@ -606,8 +616,9 @@ async function runOrchestrationInternal({
           runId,
           skill: node.skill,
           // A weak tier names no requirement a scope could waive: only the
-          // explicit host-isolation scope counts.
-          required: weak ? null : declared,
+          // explicit host-isolation scope counts. Never null, which a
+          // malformed scope would match.
+          required: weak ? HOST_ISOLATION_OPT_OUT_SCOPE : declared,
         })
       )
         return { action: "invoke", enabled: true, optedOut: true };
@@ -829,6 +840,7 @@ async function runOrchestrationInternal({
         const firstChildRunId = childRunIdForNode(runId, phase.phaseId, node.nodeId, index);
         const childRunId = savedCursor?.childRunId ?? firstChildRunId;
         const taskId = `task-${slug(node.nodeId)}`;
+        const resumed = Boolean(savedCursor) || earlierRun;
         // The first child's id, also when the cursor now names a retry child: a
         // node keeps one worker row across retries and resumes.
         const workerId = `worker-${slug(firstChildRunId)}`;
@@ -837,12 +849,12 @@ async function runOrchestrationInternal({
           workerId,
           childRunId,
           attempt: savedCursor?.attempt || 1,
-          payload: savedCursor ? { idempotencyKey: resumeKey } : {},
+          payload: resumed ? { idempotencyKey: resumeKey } : {},
         };
         workerIdentities.set(node.nodeId, identity);
         // Lets a finished worker row move again when a resume dispatches the
         // node or accepts its durable result.
-        if (savedCursor)
+        if (resumed)
           emitTelemetry({
             eventType: "worker.replayed",
             phaseId: phase.phaseId,
