@@ -61,6 +61,9 @@ export const M = [
   "test/expansion-dimension-registration.test.mjs",
   "test/scan-cli.test.mjs",
   "test/write.test.mjs",
+  "test/rr-shared-command.test.mjs",
+  "test/rr-shared-files.test.mjs",
+  "test/rr-shared-parsing.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
