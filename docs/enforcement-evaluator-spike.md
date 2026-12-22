@@ -29,22 +29,22 @@ difference is what makes a verdict binding.
 
 ### 2.1 csm-deep-research — challenger and judge (advisory, rendered binding by prose)
 
-- `csm-deep-research/SKILL.md:36` separates the four roles that "must never merge":
+- `csm-deep-research/SKILL.md` ("Progress Tracker") separates the four roles that "must never merge":
   synthesizer, challenger, judge, verifier.
 - The challenger is dispatched as an independent read-only agent that "returns
-  text, never writes files" (`csm-deep-research/SKILL.md:241`); the judge is a
+  text, never writes files" (section "5. CHALLENGE"); the judge is a
   second independent agent scoring a stable rubric with reasoning-before-verdict
-  (`csm-deep-research/SKILL.md:249`, `:251`).
+  (section "6. JUDGE").
 - Independence is real and process-level: the challenger never sees the
-  synthesizer's reasoning (`:243`), and the separation is called "the defense"
-  (`:109`).
+  synthesizer's reasoning ("5. CHALLENGE"), and the separation is called "the defense"
+  ("Core Rules").
 
 **What makes it binding:** the verdicts are _recorded verbatim_, a judge fail
-"routes the run to REMEDIATE" (`:257`), and VERIFY re-checks that flagged
-dimensions were actually addressed (`:267`). But the routing is prose the primary
+"routes the run to REMEDIATE" ("6. JUDGE"), and VERIFY re-checks that flagged
+dimensions were actually addressed ("6. JUDGE"). But the routing is prose the primary
 executes; nothing mechanical prevents the primary from declaring the work done.
 Even here the one gate that is explicitly not delegated — the verifier — is
-"primary-personal, never delegated" (`:36`). The bindingness of an independent
+"primary-personal, never delegated" ("Progress Tracker"). The bindingness of an independent
 verdict rests on the primary's compliance.
 
 ### 2.2 csm-orchestrate — independent final review (mechanically forced)
@@ -54,7 +54,8 @@ verdict rests on the primary's compliance.
   — the load-bearing sentence — "The executor still runs `reviewAcceptance`
   authoritatively and **forces REJECTED when the producer gates do not hold**."
 - The executor consumes the review and gates the run
-  (`csm-orchestrate/lib/index.mjs:1725`, `:1741`, `:1859`).
+  (`runOrchestrationInternal` in `csm-orchestrate/lib/index.mjs` calls
+  `reviewAcceptance` and requires an `ACCEPTED` status).
 
 **What makes it binding:** not the reviewer's authority. A deterministic executor
 re-derives the verdict from frozen inputs and _forces_ the outcome. The subagent
@@ -67,11 +68,11 @@ precedent for enforceable independent review.
   limits, and status. Candidates never own their evaluator", and a candidate owns
   no score only when the host supplies `scoreOutput`; otherwise its metrics are
   candidate-reported
-  (`csm-autoresearch/SKILL.md:28-33`).
+  (`csm-autoresearch/SKILL.md`, introduction).
 - "Deterministic hard gates outrank targets, LLM proposals, and LLM judges"
-  (`csm-autoresearch/SKILL.md:70`).
+  (`csm-autoresearch/SKILL.md`, "Core Rules").
 - Status stops the run only when "the declared threshold and all hard gates pass"
-  (`csm-autoresearch/SKILL.md:76`).
+  (`csm-autoresearch/SKILL.md`, "Core Rules").
 
 **What makes it binding:** the evaluator is not a model asked to judge — it is a
 process that owns the ledger and status. Candidate self-report cannot override a

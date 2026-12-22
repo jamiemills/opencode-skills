@@ -232,6 +232,31 @@ test("I-19: the evaluator spike quotes the current autoresearch wording", () => 
   has("docs/enforcement-evaluator-spike.md", /Candidates never own their evaluator/, /scoreOutput/);
 });
 
+test("W25: the evaluator spike cites sections, and its quotes are still in the sources", () => {
+  const doc = "docs/enforcement-evaluator-spike.md";
+  lacks(doc, /SKILL\.md:\d/, /index\.mjs:\d/, /\(`:\d/);
+  has(doc, /Core Rules/);
+  const flat = (rel) => read(rel).replace(/\s+/g, " ");
+  const autoresearch = flat("csm-autoresearch/SKILL.md");
+  for (const quote of [
+    "Deterministic hard gates outrank targets, LLM proposals, and LLM judges",
+    "declared threshold and all hard gates pass",
+  ]) {
+    assert.ok(autoresearch.includes(quote), `autoresearch SKILL.md no longer says: ${quote}`);
+    assert.ok(flat(doc).includes(quote), `spike no longer quotes: ${quote}`);
+  }
+});
+
+test("W25: config-inventory names the callers of the skill config adapters", () => {
+  const doc = "docs/config-inventory.md";
+  lacks(doc, /nothing invokes (them|the adapters) yet/i, /csm-make-tests\/SKILL\.md:\d/);
+  has(doc, /`scripts\/run-orchestrator\.mjs` \(`--config`\)/, /`lib\/evals\/orchestration`/);
+  // Ground truth for those sentences.
+  assert.match(read("scripts/run-orchestrator.mjs"), /csm-orchestrate\/lib\/config\.mjs/);
+  for (const skill of ["orchestrate", "plan", "make-tests"])
+    assert.ok(read("lib/evals/orchestration/index.mjs").includes(`csm-${skill}/lib/config.mjs`));
+});
+
 test("X-A-4: the typed decisions runbook cites functions, not lines", () => {
   lacks("docs/typed-decisions-runbook.md", /run-orchestrator\.mjs:\d/);
 });

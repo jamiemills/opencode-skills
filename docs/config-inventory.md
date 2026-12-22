@@ -337,7 +337,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 ### Defaults and magic values
 
 - Ledger/approval writes use durable atomic write mode `0o600` — `csm-make-tests/lib/ledger.mjs:82` (**immutable invariant**).
-- Scratch dir pattern `mktemp -d /tmp/csm-make-tests-XXXXXX`, deleted at OUTPUT — `csm-make-tests/SKILL.md:113` (**skill-owned behavior**; host TMPDIR respected by mktemp).
+- Scratch dir pattern `mktemp -d /tmp/csm-make-tests-XXXXXX`, deleted at OUTPUT — `csm-make-tests/SKILL.md`, "Write Discipline And File Allowlist" (**skill-owned behavior**; host TMPDIR respected by mktemp).
 
 ### CLI flags and options
 
@@ -353,7 +353,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Side effects
 
-- Reads the pinned checkout, optional NORMS.md, cited research; writes tests/fixtures/benchmarks; executes the generated suites, mutation tooling, and benchmarks during verification; temp dir removed before OUTPUT; never touches credentials or `.env` values — `csm-make-tests/SKILL.md:113`. No commits without explicit authorization, no network/browser/publication.
+- Reads the pinned checkout, optional NORMS.md, cited research; writes tests/fixtures/benchmarks; executes the generated suites, mutation tooling, and benchmarks during verification; temp dir removed before OUTPUT; never touches credentials or `.env` values — `csm-make-tests/SKILL.md`, "Write Discipline And File Allowlist". No commits without explicit authorization, no network/browser/publication.
 
 ### Classification
 
@@ -680,8 +680,9 @@ schemas and thin adapters that consume the T002 resolver's `effective` envelope.
 No existing runtime code, skill entrypoint, CLI signature, artifact owner, or
 lifecycle changed: adapters are library modules that callers may adopt. Today
 `lib/evals/orchestration` imports the orchestrate, plan and make-tests adapters,
-and `csm-scan/scripts/scan.mjs` resolves the csm-scan namespace so that
-`maxRetries` takes effect.
+`scripts/run-orchestrator.mjs` (`--config`) calls the orchestrate adapter, and
+`csm-scan/scripts/scan.mjs` resolves the csm-scan namespace so that `maxRetries`
+takes effect.
 
 - **Adapter contract** — each `csm-<skill>/lib/config.mjs` exports `SKILL_NAME`,
   `CONFIG_SCHEMA_ID`, `DEFAULT_CONFIG` (frozen native settings), and
@@ -738,8 +739,9 @@ tests/config-readonly-adapters/*.test.mjs` — 49 pass / 0 fail at
 The three artifact-producing/upload skills now join the suite-config plane on
 the same adapter contract as T003: new library modules beside each skill,
 independently registered immutable schemas, and no change to any existing
-runtime code, entrypoint, CLI signature, artifact owner, or lifecycle. Nothing
-invokes the adapters yet; callers may adopt them.
+runtime code, entrypoint, CLI signature, artifact owner, or lifecycle. Of
+these three, only the make-tests adapter has a caller outside tests:
+`lib/evals/orchestration` imports it. Callers may adopt the other two.
 
 - **Adapter contract** — each `csm-<skill>/lib/config.mjs` exports `SKILL_NAME`,
   `CONFIG_SCHEMA_ID`, a frozen `DEFAULT_CONFIG`, and
@@ -801,8 +803,11 @@ tests/legacy-artifact-compatibility.test.mjs` — 31 pass / 0 fail at
 The four high-risk skills (browser automation, evaluator-driven hill climbing,
 plan execution, orchestration) join the suite-config plane on the same adapter
 contract as T003/T004, with deliberately minimal namespaces: every field is a
-bounded preference that cannot grant authority. Nothing invokes the adapters
-yet; callers may adopt them.
+bounded preference that cannot grant authority.
+`scripts/run-orchestrator.mjs` (`--config`) calls the orchestrate adapter and
+takes `maxParallelism` from it, and `lib/evals/orchestration` imports the same
+adapter. The browse, autoresearch and build adapters have no caller outside
+tests; callers may adopt them.
 
 - **Adapter contract** — each `csm-<skill>/lib/config.mjs` exports `SKILL_NAME`,
   `CONFIG_SCHEMA_ID`, a frozen `DEFAULT_CONFIG`, and
