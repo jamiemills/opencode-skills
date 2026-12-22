@@ -72,7 +72,22 @@ function write(stream, text) {
 
 const emit = (result) => write(process.stdout, `${JSON.stringify(result)}\n`);
 
+// The adapter starts this worker as the leader of its own process group, with an
+// IPC channel. The channel closing means the parent is gone, and with it the
+// timeout: the whole group ends. A handler that never yields delays this.
+function stopWithParent() {
+  if (!process.channel) return;
+  process.once("disconnect", () => {
+    try {
+      process.kill(-process.pid, "SIGKILL");
+    } catch {
+      process.exit(2); // not a group leader
+    }
+  });
+}
+
 async function main() {
+  stopWithParent();
   const args = parseArgs(process.argv.slice(2));
   const invocation = readJsonFile(args.invocation, "invocation");
 
