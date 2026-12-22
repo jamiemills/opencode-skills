@@ -279,7 +279,7 @@ test("T213 kubernetes: literal resources, containers, images, and references", a
   assertCited(topology);
 });
 
-test("T213 kubernetes: block-scalar and anchor documents are diagnostics while valid peers survive", async (t) => {
+test("T213 kubernetes: block scalars parse and anchor documents are diagnostics while valid peers survive", async (t) => {
   const root = await fixture(t, {
     "k8s/mixed.yaml": [
       "apiVersion: v1",
@@ -314,24 +314,21 @@ test("T213 kubernetes: block-scalar and anchor documents are diagnostics while v
   const { topology } = result;
   assert.deepEqual(
     topology.resources.map(({ id }) => id),
-    ["deployment@api"],
+    ["configmap@broken", "deployment@api"],
   );
   assert.deepEqual(
     topology.images.map(({ reference }) => reference),
     ["nginx:1.25"],
   );
   const diagnostics = topology.diagnostics.map(({ doc, status, reason }) => [doc, status, reason]);
-  assert.ok(
-    diagnostics.some(([doc]) => doc === 1),
-    "block-scalar document is recorded",
-  );
+  assert.ok(!diagnostics.some(([doc]) => doc === 1), "block-scalar document parses");
   assert.ok(
     diagnostics.some(([doc]) => doc === 2),
     "anchor document is recorded",
   );
   assert.ok(
     topology.diagnostics.every(({ status }) => ["malformed", "unsupported"].includes(status)),
-    "never expand anchors or block scalars",
+    "never expand anchors",
   );
   assert.equal(result.artifacts[0].status, "parsed", "valid peer document still parses");
 });
@@ -932,7 +929,7 @@ test("T213 privacy: sensitive labels reject the artifact without leaking values"
 
 test("T213 per-artifact atomicity: malformed and unsupported peers never erase valid artifacts", async (t) => {
   const root = await fixture(t, {
-    "bad-compose.yaml": "services:\n  web:\n    image: |\n      nginx\n", // block scalar throws
+    "bad-compose.yaml": "services:\n  web:\n    image: *nginx\n", // alias throws
     "notes.yaml": "not a deployment file\n",
     "compose.yaml": "services:\n  web:\n    image: nginx\n",
   });
@@ -1109,7 +1106,7 @@ test("T213 searchSpace: malformed and capped extraction outcomes fold while peer
   const services = {};
   for (let index = 0; index < 300; index++) services[`svc-${index}`] = { image: "nginx" };
   const root = await fixture(t, {
-    "bad-compose.yaml": "services:\n  web:\n    image: |\n      nginx\n",
+    "bad-compose.yaml": "services:\n  web:\n    image: *nginx\n",
     "huge.yaml": `services:\n${Object.entries(services)
       .map(([name]) => `  ${name}:\n    image: nginx`)
       .join("\n")}\n`,

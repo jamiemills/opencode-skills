@@ -482,3 +482,122 @@ test("G1-19 kubernetes: a qualified backend finds the bare declaration elsewhere
   });
   assert.deepEqual(edges(topology), ["ingress@i->service@api"]);
 });
+
+// --- G1-19: block scalars ---------------------------------------------------
+
+const HEADERS = ["|", "|-", "|+", ">", ">-", ">+", "|2", "|2-", ">+2", "| # note"];
+
+test("G1-19 kubernetes: every block scalar header keeps resources and images", () => {
+  for (const header of HEADERS) {
+    const result = extract("k8s/c.yaml", [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: c",
+      "data:",
+      `  app.conf: ${header}`,
+      "    kind: Secret",
+      "    image: ghost:1",
+      "",
+      '    "unbalanced { [ # \t',
+      "---",
+      "apiVersion: apps/v1",
+      "kind: Deployment",
+      "metadata:",
+      "  name: d",
+      "spec:",
+      "  template:",
+      "    spec:",
+      "      containers:",
+      "        - name: a",
+      `          image: ${header}`,
+      "            nginx:1",
+      "          args:",
+      `            - ${header}`,
+      "              image: ghost:2",
+      "          envFrom:",
+      "            - configMapRef:",
+      "                name: c",
+    ]);
+    assert.equal(result.status, "parsed", header);
+    assert.deepEqual(ids(result), ["configmap@c", "deployment@d"], header);
+    assert.deepEqual(images(result), ["nginx:1"], header);
+    assert.deepEqual(edges(result), ["deployment@d->configmap@c"], header);
+    assert.deepEqual(result.diagnostics, [], header);
+  }
+});
+
+test("G1-19 compose: a block scalar command keeps the whole file", () => {
+  for (const header of HEADERS) {
+    const result = extract("compose.yaml", [
+      "services:",
+      "  a:",
+      "    image: nginx:1",
+      `    command: ${header}`,
+      "      image: ghost:1",
+      "    depends_on:",
+      "      - b",
+      "  b:",
+      "    image: redis:7",
+      "    entrypoint:",
+      "      - sh",
+      `      - ${header}`,
+      "        services:",
+    ]);
+    assert.equal(result.status, "parsed", header);
+    assert.deepEqual(images(result), ["nginx:1", "redis:7"], header);
+    assert.deepEqual(edges(result), ["service@a->service@b"], header);
+  }
+});
+
+test("G1-19 cloudformation: references inside a tagged block scalar are kept", () => {
+  const result = extract("cfn/t.yaml", [
+    "Resources:",
+    "  Q:",
+    "    Type: AWS::SQS::Queue",
+    "  F:",
+    "    Type: AWS::Lambda::Function",
+    "    Properties:",
+    "      Code:",
+    "        ZipFile: |",
+    "          Transform: AWS::Serverless",
+    "      Environment: !Sub |",
+    "        url=${Q}",
+  ]);
+  assert.equal(result.kind, "cloudformation");
+  assert.deepEqual(edges(result), ["function@F->queue@Q"]);
+});
+
+test("G1-19 helm: text inside a block scalar is not a declaration", () => {
+  const result = extract("charts/x/templates/c.yaml", [
+    "apiVersion: v1",
+    "kind: ConfigMap",
+    "metadata:",
+    "  name: c",
+    "data:",
+    "  x: |",
+    "    image: ghost:1",
+    "    {{ .Values.x }}",
+    "kind: Service",
+    "metadata:",
+    "  name: s",
+  ]);
+  assert.deepEqual(ids(result), ["configmap@c", "service@s"]);
+  assert.deepEqual(images(result), []);
+  assert.equal(result.indicators.length, 1);
+});
+
+// --- W18: Helm namespaces --------------------------------------------------
+
+test("W18 helm: a manifest reference reaches the template declaration of its namespace", async (t) => {
+  const configMap = (ns) =>
+    ["apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: cfg", `  namespace: ${ns}`].join(
+      "\n",
+    );
+  const topology = await scanFiles(t, {
+    "charts/x/templates/s.yaml": `${configMap("prod")}\n---\n${configMap("staging")}\nx: {{ .a }}\n`,
+    "k8s/d.yaml": `${namespacedWorkload("prod").slice(0, 14).join("\n")}\n`,
+  });
+  assert.deepEqual(edges(topology), ["deployment@api->configmap@prod/cfg"]);
+  assert.deepEqual(topology.stubs, []);
+});
