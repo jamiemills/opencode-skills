@@ -116,6 +116,7 @@ test-contracts: ## previously-orphaned artifact/JSON contract, config-adapter, r
 	  tests/config-readonly-adapters/*.test.mjs \
 	  tests/config-resolver.test.mjs \
 	  tests/config-security.test.mjs \
+	  tests/consumer-adapters*.test.mjs \
 	  tests/consumer-edge-adapter.test.mjs \
 	  tests/consumer-edge-inventory.test.mjs \
 	  tests/consumer-replay-matrix.test.mjs \
