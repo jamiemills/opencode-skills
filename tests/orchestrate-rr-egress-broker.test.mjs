@@ -348,3 +348,38 @@ test("B-01: the broker's own decide/record path normalises a string port", () =>
   broker.record(broker.decide(target), target);
   assert.equal(ledger.records()[0].targetPort, 443);
 });
+
+// Node answers a CONNECT with a 'connect' event, never 'response', so a forwarded
+// CONNECT would carry the credential and never be ledgered.
+test("B-01: CONNECT is denied before forwarding and still ledgered", async () => {
+  for (const method of ["CONNECT", "connect", "CoNnEcT"]) {
+    const { listener, ledger, forwarded } = setup();
+    const result = await listener.handle({
+      target: { host: "api.example", port: 443, method, path: "/x" },
+    });
+    assert.equal(result.decision, "denied", method);
+    assert.equal(result.reasonCode, "invalid-target", method);
+    assert.equal(forwarded.length, 0, method);
+    assert.equal(ledger.length(), 1, method);
+    assertSchema(ledger.records()[0]);
+  }
+});
+
+test("B-01: the timeout budget holds against a transport that ignores the abort", async () => {
+  const { listener, ledger } = setup({
+    entry: { timeoutMs: 50 },
+    forward: () => new Promise(() => {}),
+  });
+  let guard = null;
+  const result = await Promise.race([
+    listener.handle({ target: { host: "api.example", port: 443 } }),
+    new Promise((resolve) => {
+      guard = setTimeout(() => resolve({ decision: "never settled" }), 2000);
+    }),
+  ]);
+  clearTimeout(guard);
+  assert.equal(result.decision, "denied");
+  assert.equal(result.reasonCode, "timeout-exceeded");
+  assert.equal(ledger.length(), 1);
+  assertSchema(ledger.records()[0]);
+});

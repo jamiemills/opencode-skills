@@ -271,6 +271,9 @@ function normalizeEgressTarget(target) {
   if (port === null || typeof snapshot.host !== "string" || !snapshot.host) return null;
   if (![snapshot.scheme, snapshot.method, snapshot.path, snapshot.origin].every(optionalString))
     return null;
+  // A CONNECT reply is never an HTTP response to the transport, so the exchange
+  // would not settle and the credentialed request would go unrecorded.
+  if (snapshot.method?.toUpperCase() === "CONNECT") return null;
   // Only origin-form paths: an absolute-form request target overrides Host.
   if (typeof snapshot.path === "string" && !snapshot.path.startsWith("/")) return null;
   return { ...snapshot, port };
@@ -1005,17 +1008,23 @@ export function createEgressBrokerListener({
       const controller = new AbortController();
       let timedOut = false;
       let timer = null;
+      // The budget is authoritative: a transport that ignores the abort signal
+      // must not keep the exchange open, and therefore unrecorded.
+      let expired = null;
       if (budgetMs !== null) {
-        timer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, budgetMs);
+        expired = new Promise((_resolve, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(new Error(EGRESS_LIMIT_REASONS.timeoutMs));
+          }, budgetMs);
+        });
       }
       const headers = outboundHeaders(requested, decided.injection, body, requestBytes);
       const startedAt = now();
       let upstream = null;
       try {
-        upstream = await forward({
+        const sent = forward({
           target,
           method: target.method ?? "GET",
           headers,
@@ -1023,6 +1032,7 @@ export function createEgressBrokerListener({
           maxResponseBytes: maxBytes === null ? null : maxBytes - requestBytes,
           signal: controller.signal,
         });
+        upstream = await (expired ? Promise.race([sent, expired]) : sent);
       } catch {
         if (!timedOut)
           return deny(refuse(EGRESS_ERROR_REASONS.forwardError, decided), {
