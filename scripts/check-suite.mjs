@@ -703,12 +703,12 @@ function isSymlink(file) {
 
 const isFinderNoise = (rel) => rel === ".DS_Store" || rel.endsWith("/.DS_Store");
 
-// L-08c: the files a mapped source dir (or single source file) contributes to
+// L-08c: the files the mapped source dirs (or single source files) contribute to
 // the package, matching the packer: git's tracked set, so ignored local files
 // are not drift. Symlinks and untracked unignored files, which the packer
 // refuses, are reported in `issues`. A root without git (or where git cannot
 // list it) has no tracked set, so every file on disk counts.
-function mappedSources(rootDir, src, issues) {
+function mappedSources(rootDir, sources, issues) {
   const abs = (rel) => path.join(rootDir, rel.split("/").join(path.sep));
   const list = (...selection) => {
     // Ambient variables (hooks set them) must not point git at another tree.
@@ -716,19 +716,18 @@ function mappedSources(rootDir, src, issues) {
     delete env.GIT_DIR;
     delete env.GIT_WORK_TREE;
     delete env.GIT_INDEX_FILE;
-    return listTrackedPaths(rootDir, [src], { selection, env });
+    return listTrackedPaths(rootDir, sources, { selection, env });
   };
   const hasGit = fs.existsSync(path.join(rootDir, ".git"));
   let files = hasGit ? list("--cached") : null;
   const untracked = files === null ? [] : (list("--others", "--exclude-standard") ?? []);
   if (files === null) {
-    const stat = fs.statSync(abs(src), { throwIfNoEntry: false });
-    files =
-      stat?.isDirectory() && !isSymlink(abs(src))
-        ? walkRelFiles(abs(src), abs(src), { links: true }).map((rel) => `${src}/${rel}`)
-        : stat
-          ? [src]
-          : [];
+    files = sources.flatMap((src) => {
+      const stat = fs.statSync(abs(src), { throwIfNoEntry: false });
+      if (stat?.isDirectory() && !isSymlink(abs(src)))
+        return walkRelFiles(abs(src), abs(src), { links: true }).map((rel) => `${src}/${rel}`);
+      return stat ? [src] : [];
+    });
   }
   for (const rel of untracked)
     if (!isFinderNoise(rel)) issues.push(`UNTRACKED-SOURCE ${rel} (git add it, then repack)`);
@@ -742,13 +741,17 @@ function mappedSources(rootDir, src, issues) {
 
 // L-08c: a single-file mapping must be in the same source set as a mapped dir.
 // Unlike a dir, an ignored file does not just drop out: the packer refuses any
-// single-file source that git does not track.
-function checkSingleSource(rootDir, src, issues) {
+// single-file source that git does not track. All are listed in one query.
+function checkSingleSources(rootDir, sources, issues) {
+  if (sources.length === 0) return;
   const before = issues.length;
-  const files = mappedSources(rootDir, src, issues);
-  if (files.includes(src) || issues.length > before) return;
-  if (fs.existsSync(path.join(rootDir, src.split("/").join(path.sep))))
-    issues.push(`UNTRACKED-SOURCE ${src} (git add it, then repack)`);
+  const found = new Set(mappedSources(rootDir, sources, issues));
+  const reported = new Set(issues.slice(before).map((issue) => issue.split(" ")[1]));
+  for (const src of sources) {
+    if (found.has(src) || reported.has(src)) continue;
+    if (fs.existsSync(path.join(rootDir, src.split("/").join(path.sep))))
+      issues.push(`UNTRACKED-SOURCE ${src} (git add it, then repack)`);
+  }
 }
 
 // Expands the authoritative pack-bootstrap mapping (single source of truth
@@ -758,25 +761,27 @@ function checkSingleSource(rootDir, src, issues) {
 function buildPayloadSrcMap(rootDir, issues) {
   const map = new Map();
   const manifest = loadSkillManifest(rootDir);
+  const singles = [];
   for (const skill of manifest.skills ?? []) {
-    checkSingleSource(rootDir, `${skill}/SKILL.md`, issues);
+    singles.push(`${skill}/SKILL.md`);
     map.set(`payload/skills/${skill}/SKILL.md`, `${skill}/SKILL.md`);
   }
   for (const item of mapping.supportingFiles) {
     if (item.srcDir) {
       const destDir = toPosix(item.destDir);
       const srcDir = toPosix(item.srcDir);
-      for (const file of mappedSources(rootDir, srcDir, issues)) {
+      for (const file of mappedSources(rootDir, [srcDir], issues)) {
         // A symlink standing where the directory should be has no members.
         if (!file.startsWith(`${srcDir}/`)) continue;
         map.set(`${destDir}/${file.slice(srcDir.length + 1)}`, file);
       }
     } else {
       const src = toPosix(item.src);
-      checkSingleSource(rootDir, src, issues);
+      singles.push(src);
       map.set(toPosix(item.dest), src);
     }
   }
+  checkSingleSources(rootDir, singles, issues);
   return map;
 }
 
@@ -938,7 +943,7 @@ function checkMetadataDrift(rootDir) {
     if (item.srcDir) {
       const srcDir = toPosix(item.srcDir);
       const destDir = toPosix(item.destDir);
-      const files = mappedSources(rootDir, srcDir, issues).filter((file) =>
+      const files = mappedSources(rootDir, [srcDir], issues).filter((file) =>
         file.startsWith(`${srcDir}/`),
       );
       sourcesByDir.set(srcDir, new Set(files.map((file) => file.slice(srcDir.length + 1))));
@@ -949,10 +954,14 @@ function checkMetadataDrift(rootDir) {
           `${destDir}/${rel}`,
         );
     } else {
-      checkSingleSource(rootDir, toPosix(item.src), issues);
       compare(path.join(rootDir, item.src), path.join(outputRoot, item.dest), toPosix(item.dest));
     }
   }
+  checkSingleSources(
+    rootDir,
+    mapping.metadata.filter((item) => !item.srcDir).map((item) => toPosix(item.src)),
+    issues,
+  );
   // Reverse: a committed metadata payload file whose source no longer exists (or
   // is no longer part of the source set) is drift.
   for (const item of mapping.metadata) {
