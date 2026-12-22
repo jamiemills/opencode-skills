@@ -439,14 +439,17 @@ test("T214 tokenizer: per-function scoping has no brace/indent false positives",
     "a brace group is not a function",
   );
 
-  // Semicolon-less arrows never leak a false scope into a later statement.
+  // Semicolon-less arrows are recorded and never leak into a later statement.
   const asi =
     "const f = () => 42\nif (x) {\n  y();\n}\nconst g = () => { if (z) { return 1; } return 0; }\n";
   const asiTokens = tokenize(asi, "javascript").tokens;
   assert.deepEqual(
     countFunctionComplexity(asi, "javascript", asiTokens).functions,
-    [{ functionName: "anonymous", startLine: 5, endLine: 5, complexity: 1 }],
-    "only the g arrow block is scoped",
+    [
+      { functionName: "anonymous", startLine: 1, endLine: 1, complexity: 0 },
+      { functionName: "anonymous", startLine: 5, endLine: 5, complexity: 1 },
+    ],
+    "the f arrow ends at its newline and the g arrow block is scoped",
   );
 
   // Python class bodies are not functions; methods are.

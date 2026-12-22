@@ -6,7 +6,7 @@
 // deterministic normalized tokens (string literals become `STR`, numeric
 // literals `NUM`), and derives a disclosed lexical branch-point approximation
 // from keyword tokens. It also provides disclosed per-function scope tracking
-// (brace/indent nesting) and per-function cyclomatic counting for all five
+// (brace/indent nesting) and per-function branch counting for all five
 // dialects (`detectFunctionScopes`/`countFunctionComplexity`). It never parses
 // semantics and never emits literal content, so it is privacy-safe by
 // construction.
@@ -134,6 +134,8 @@ const CONTROL_KEYWORDS = new Set([
   "throw",
   "do",
   "else",
+  "try",
+  "finally",
   "case",
   "default",
   "await",
@@ -167,22 +169,18 @@ function disclosedFunctionName(value) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-function scope tracking and cyclomatic counting
+// Per-function scope tracking and branch counting
 //
-// The existing file-level branch counts (`countBranchPoints`) stay byte
-// identical. These helpers add a disclosed per-function approximation on top:
-// a function scope is opened by `function`/arrows/methods (javascript,
-// typescript), `fn`/closures (rust), `def` blocks (python, by indentation),
-// and `name() {` / `function name {` (shell). Cyclomatic complexity for a
-// scope is the count of branch-keyword tokens plus boolean operators
-// (`&&`, `||`, `and`, `or`) inside it. Each token is assigned to the deepest
-// enclosing scope so nested functions never double-count.
+// The file-level branch counts (`countBranchPoints`) and these per-function
+// counts share one definition of a branch token. A function scope is opened by
+// `function`/arrows/methods (javascript, typescript), `fn`/block closures
+// (rust), `def` blocks (python, by logical-line indentation), and `name() {` /
+// `function name {` (shell). The complexity of a scope is the count of
+// branch-keyword tokens plus boolean operators (`&&`, `||`, `and`, `or`)
+// inside it, with no base value of 1 (it is not McCabe cyclomatic complexity).
+// Scopes are token ranges, and each token is assigned to the smallest enclosing
+// range so nested functions never double-count.
 // ---------------------------------------------------------------------------
-
-function isBlankOrCommentLine(line) {
-  const stripped = line.trim();
-  return stripped.length === 0 || stripped.startsWith("#");
-}
 
 function leadingWhitespace(line) {
   let index = 0;
@@ -190,92 +188,213 @@ function leadingWhitespace(line) {
   return index;
 }
 
-// Per-line indentation of code lines only (blank and comment-only lines never
-// terminate a python block, so they are omitted from the block-boundary scan).
-function pythonCodeIndents(text) {
-  const lines = String(text).split(/\r?\n/);
-  const indents = new Map();
-  for (let index = 0; index < lines.length; index++) {
-    if (isBlankOrCommentLine(lines[index])) continue;
-    indents.set(index + 1, leadingWhitespace(lines[index]));
-  }
-  return indents;
-}
-
 function previousTokenValue(tokens, index) {
   return index > 0 ? tokens[index - 1].value : undefined;
 }
 
-// Detect function scopes from a token stream. Returns
-// `[{ functionName, startLine, endLine }]` sorted by `startLine`.
-export function detectFunctionScopes(tokens, text, dialect) {
-  const stream = Array.isArray(tokens) ? tokens : [];
-  const source = String(text ?? "");
+const OPEN_BRACKETS = new Set(["(", "[", "{"]);
+const CLOSE_BRACKETS = new Set([")", "]", "}"]);
 
-  // Python: `def` statements plus the following indented block.
-  if (dialect === "python") {
-    const indents = pythonCodeIndents(source);
-    const definitions = new Map();
-    for (let index = 0; index < stream.length; index++) {
+// Indexes of the tokens that start a python logical line: first on their source
+// line, outside every bracket, and not joined by a backslash. `def` and `class`
+// are reserved, so they also reset a bracket depth left open by malformed input.
+function pythonLogicalStarts(stream) {
+  const starts = [];
+  let depth = 0;
+  let previousEnd = 0;
+  for (let index = 0; index < stream.length; index++) {
+    const { value, line, endLine = line } = stream[index];
+    const firstOnLine = line > previousEnd;
+    if (firstOnLine && (value === "def" || value === "class")) depth = 0;
+    if (firstOnLine && depth === 0 && previousTokenValue(stream, index) !== "\\") {
+      starts.push(index);
+    }
+    if (OPEN_BRACKETS.has(value)) depth++;
+    else if (CLOSE_BRACKETS.has(value)) depth = Math.max(0, depth - 1);
+    previousEnd = endLine;
+  }
+  return starts;
+}
+
+function pythonScopes(stream, source) {
+  const lines = source.split(/\r?\n/);
+  const starts = pythonLogicalStarts(stream);
+  const logical = starts.map((start, position) => {
+    const end = (starts[position + 1] ?? stream.length) - 1;
+    return {
+      start,
+      end,
+      indent: leadingWhitespace(lines[stream[start].line - 1] ?? ""),
+      endLine: stream[end].endLine ?? stream[end].line,
+    };
+  });
+  const scopes = [];
+  for (let position = 0; position < logical.length; position++) {
+    const header = logical[position];
+    for (let index = header.start; index <= header.end; index++) {
       if (stream[index].value !== "def") continue;
       const nameToken = stream[index + 1];
-      const functionName =
-        nameToken !== undefined && nameToken.line === stream[index].line
-          ? disclosedFunctionName(nameToken.value)
-          : ANONYMOUS_FUNCTION_LABEL;
-      definitions.set(stream[index].line, functionName);
-    }
-    const lines = source.split(/\r?\n/);
-    const scopes = [];
-    const entries = [...definitions.entries()].toSorted((left, right) => left[0] - right[0]);
-    for (const [defLine, functionName] of entries) {
-      const defIndent = indents.get(defLine) ?? 0;
-      let endLine = defLine;
-      for (let line = defLine + 1; line <= lines.length; line++) {
-        if (!indents.has(line)) continue;
-        if (indents.get(line) > defIndent) endLine = line;
-        else break;
+      let last = header;
+      for (let next = position + 1; next < logical.length; next++) {
+        if (logical[next].indent <= header.indent) break;
+        last = logical[next];
       }
-      scopes.push({ functionName, startLine: defLine, endLine });
+      scopes.push({
+        functionName:
+          nameToken !== undefined && nameToken.line === stream[index].line
+            ? disclosedFunctionName(nameToken.value)
+            : ANONYMOUS_FUNCTION_LABEL,
+        startLine: stream[index].line,
+        endLine: last.endLine,
+        startIndex: header.start,
+        endIndex: last.end,
+      });
+      break;
     }
-    return scopes;
   }
+  return scopes;
+}
+
+// A newline ends a statement (automatic semicolon insertion) only when neither
+// side of the break asks for a continuation.
+const CONTINUES_AFTER = new Set(
+  "=> && || ?? ? : + - * / % ** = == === != !== < > <= >= & | ^ ! ~ . ?. ... ( [ { , += -= *= /= &&= ||= ??= extends typeof new await".split(
+    " ",
+  ),
+);
+const CONTINUES_BEFORE = new Set(
+  ". ?. && || ?? ? : + - * / % ** = == === != !== < > <= >= & | ^ ( [ ) ] } , => instanceof in".split(
+    " ",
+  ),
+);
+
+function startsNewStatement(stream, index) {
+  const token = stream[index];
+  const previous = stream[index - 1];
+  return (
+    previous !== undefined &&
+    token.line > (previous.endLine ?? previous.line) &&
+    !CONTINUES_AFTER.has(previous.value) &&
+    !CONTINUES_BEFORE.has(token.value)
+  );
+}
+
+// Token indexes that sit inside a typescript `interface` body or `type` alias,
+// where `=>` denotes a function type rather than a function.
+function typescriptTypeIndexes(stream) {
+  const inside = new Set();
+  let region = null;
+  let depth = 0;
+  for (let index = 0; index < stream.length; index++) {
+    const value = stream[index].value;
+    if (region !== null && region.alias && depth <= region.depth) {
+      if (value === ";" || startsNewStatement(stream, index)) region = null;
+    }
+    if (region === null) {
+      const name = stream[index + 1]?.value;
+      const after = stream[index + 2]?.value;
+      if (value === "interface" && NAME_TOKEN_PATTERN.test(name ?? "")) {
+        region = { alias: false, depth };
+      } else if (
+        value === "type" &&
+        NAME_TOKEN_PATTERN.test(name ?? "") &&
+        (after === "=" || after === "<")
+      ) {
+        region = { alias: true, depth };
+      }
+    }
+    if (region !== null) inside.add(index);
+    if (OPEN_BRACKETS.has(value)) depth++;
+    else if (CLOSE_BRACKETS.has(value)) {
+      depth--;
+      const bodyClosed = region?.alias === false && value === "}" && depth === region.depth;
+      if (region !== null && (depth < region.depth || bodyClosed)) region = null;
+    }
+  }
+  return inside;
+}
+
+// `() => void` followed by one of these can only be a type annotation.
+const AFTER_VOID_TYPE = new Set([undefined, ";", ",", ")", "|", "&", "=", ">", "]", "}", "{"]);
+
+// Tokens after which a rust `|` opens a closure rather than an or-pattern.
+const BEFORE_RUST_CLOSURE = new Set([
+  undefined,
+  "(",
+  ",",
+  "=",
+  "{",
+  "}",
+  ";",
+  "[",
+  "=>",
+  ":",
+  "&",
+  "&&",
+  "||",
+  "return",
+  "move",
+  "else",
+]);
+
+// Detect function scopes as token ranges (`startIndex`..`endIndex`, inclusive).
+function functionScopeRanges(stream, source, dialect) {
+  if (dialect === "python") return pythonScopes(stream, source);
 
   // Brace-based dialects (javascript, typescript, rust, shell).
+  const script = dialect === "javascript" || dialect === "typescript";
+  const typeIndexes = dialect === "typescript" ? typescriptTypeIndexes(stream) : new Set();
   const scopes = [];
   const opens = [];
   let braceDepth = 0;
   let parenDepth = 0;
+  let bracketDepth = 0;
   const parenStack = [];
   let lastParenInfo = null;
-  let pendingFunction = false;
-  let pendingFunctionLine = 0;
-  let pendingFunctionName = undefined;
-  let pendingArrow = false;
-  let pendingArrowLine = 0;
-  let arrowDepth = 0;
-  let arrowParenDepth = 0;
-  let barOpen = false;
-  let barOpenLine = 0;
-  let pendingBarBody = false;
-  let pendingBarLine = 0;
+  // `function` / `fn` / shell header waiting for its `{`.
+  let pending = null;
+  // Block-bodied arrow or closure waiting for its `{`.
+  let pendingBlock = null;
+  // Expression-bodied arrows that have not ended yet, innermost last.
+  const arrows = [];
+  let bar = null;
 
-  const openScope = (functionName, headerLine, depth) => {
-    opens.push({
-      braceDepth: depth,
-      functionName,
-      startLine: headerLine,
-      endLine: headerLine,
-    });
+  const openScope = (header, depth) => {
+    opens.push({ ...header, braceDepth: depth });
   };
 
-  const closeScopeAt = (tokenLine) => {
+  const closeScopeAt = (tokenIndex) => {
     for (let index = opens.length - 1; index >= 0; index--) {
       if (opens[index].braceDepth === braceDepth) {
-        scopes.push({ ...opens[index], endLine: tokenLine });
+        const { braceDepth: _depth, ...scope } = opens[index];
+        scopes.push({ ...scope, endLine: stream[tokenIndex].line, endIndex: tokenIndex });
         opens.splice(index, 1);
         return;
       }
+    }
+  };
+
+  const closeArrow = (endIndex) => {
+    const arrow = arrows.pop();
+    scopes.push({
+      functionName: ANONYMOUS_FUNCTION_LABEL,
+      startLine: arrow.startLine,
+      endLine: stream[endIndex].endLine ?? stream[endIndex].line,
+      startIndex: arrow.startIndex,
+      endIndex,
+    });
+  };
+
+  // Close every expression arrow that the token at `index` terminates.
+  const endArrows = (index) => {
+    const value = stream[index].value;
+    while (arrows.length > 0) {
+      const arrow = arrows.at(-1);
+      const level = parenDepth + bracketDepth + braceDepth;
+      if (CLOSE_BRACKETS.has(value) && level <= arrow.level) closeArrow(index - 1);
+      else if ((value === ";" || value === ",") && level <= arrow.level) closeArrow(index);
+      else if (level <= arrow.level && startsNewStatement(stream, index)) closeArrow(index - 1);
+      else return;
     }
   };
 
@@ -286,7 +405,10 @@ export function detectFunctionScopes(tokens, text, dialect) {
   const paramCloseBeforeBrace = (index) => {
     for (let cursor = index - 1; cursor >= 0; cursor--) {
       const value = stream[cursor].value;
-      if (value === ")") return cursor;
+      // Anything between `)` and `{` must be a `:` return-type annotation.
+      if (value === ")") {
+        return cursor === index - 1 || stream[cursor + 1].value === ":" ? cursor : -1;
+      }
       if (value === ";" || value === "{" || value === "}" || value === "\n") return -1;
       if (
         value === ":" ||
@@ -308,24 +430,43 @@ export function detectFunctionScopes(tokens, text, dialect) {
     return -1;
   };
 
+  const header = (functionName, startIndex) => ({
+    functionName,
+    startLine: stream[startIndex].line,
+    startIndex,
+  });
+
+  const namedHeader = (index) => {
+    const token = stream[index];
+    const nameToken = stream[index + 1];
+    const named =
+      nameToken !== undefined &&
+      nameToken.line === token.line &&
+      nameToken.value !== "*" &&
+      nameToken.value !== "(";
+    return header(named ? disclosedFunctionName(nameToken.value) : ANONYMOUS_FUNCTION_LABEL, index);
+  };
+
   for (let index = 0; index < stream.length; index++) {
     const token = stream[index];
     const value = token.value;
 
+    if (arrows.length > 0) endArrows(index);
+
     // Shell `name() {` or `function name {`.
     if (dialect === "shell" && value === ")") {
       if (previousTokenValue(stream, index) === "(") {
-        let name = undefined;
         for (let cursor = index - 1; cursor >= 0; cursor--) {
           const candidate = stream[cursor].value;
           if (candidate === "(" || candidate === ")" || candidate === ";") continue;
-          name = candidate;
+          if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(candidate)) {
+            pending = {
+              functionName: disclosedFunctionName(candidate),
+              startLine: token.line,
+              startIndex: cursor,
+            };
+          }
           break;
-        }
-        if (name !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-          pendingFunction = true;
-          pendingFunctionLine = token.line;
-          pendingFunctionName = disclosedFunctionName(name);
         }
       }
       continue;
@@ -333,57 +474,32 @@ export function detectFunctionScopes(tokens, text, dialect) {
 
     if (value === "(") {
       parenDepth++;
-      parenStack.push({ previous: previousTokenValue(stream, index) });
+      parenStack.push({ previous: previousTokenValue(stream, index), openIndex: index });
       continue;
     }
     if (value === ")") {
       parenDepth = Math.max(0, parenDepth - 1);
-      lastParenInfo = parenStack.pop() ?? { previous: undefined };
+      lastParenInfo = parenStack.pop() ?? { previous: undefined, openIndex: index };
+      continue;
+    }
+    if (value === "[") {
+      bracketDepth++;
+      continue;
+    }
+    if (value === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
       continue;
     }
     if (value === "{") {
       braceDepth++;
-      if (dialect === "shell" && pendingFunction) {
-        openScope(pendingFunctionName ?? ANONYMOUS_FUNCTION_LABEL, pendingFunctionLine, braceDepth);
-        pendingFunction = false;
-        pendingFunctionName = undefined;
-        continue;
-      }
-      if (dialect === "javascript" || dialect === "typescript") {
-        if (pendingFunction) {
-          openScope(
-            pendingFunctionName ?? ANONYMOUS_FUNCTION_LABEL,
-            pendingFunctionLine,
-            braceDepth,
-          );
-          pendingFunction = false;
-          pendingFunctionName = undefined;
-          continue;
-        }
-        if (pendingArrow) {
-          // A `{` directly after `=>` is the arrow block body. A `{` after `(`
-          // is an object literal inside an expression-bodied arrow (kept); a
-          // JSX container after `>`/`=` is part of the arrow expression
-          // (kept). A `{` opening a fresh statement's control block clears the
-          // pending arrow so a semicolon-less arrow cannot leak a false scope.
-          const previous = previousTokenValue(stream, index);
-          if (previous === "=>") {
-            openScope(ANONYMOUS_FUNCTION_LABEL, pendingArrowLine, braceDepth);
-            pendingArrow = false;
-            continue;
-          }
-          if (
-            previous === ")" ||
-            previous === "else" ||
-            previous === "do" ||
-            previous === "try" ||
-            previous === "finally" ||
-            previous === ";"
-          ) {
-            pendingArrow = false;
-          }
-          continue;
-        }
+      bar = null;
+      if (pending !== null) {
+        openScope(pending, braceDepth);
+        pending = null;
+      } else if (pendingBlock !== null) {
+        openScope(pendingBlock, braceDepth);
+        pendingBlock = null;
+      } else if (script) {
         const closeIndex = paramCloseBeforeBrace(index);
         if (
           closeIndex !== -1 &&
@@ -393,146 +509,118 @@ export function detectFunctionScopes(tokens, text, dialect) {
           !CONTROL_KEYWORDS.has(lastParenInfo.previous)
         ) {
           openScope(
-            disclosedFunctionName(lastParenInfo.previous),
-            stream[closeIndex].line,
+            {
+              functionName: disclosedFunctionName(lastParenInfo.previous),
+              startLine: stream[closeIndex].line,
+              startIndex: Math.max(0, lastParenInfo.openIndex - 1),
+            },
             braceDepth,
           );
-          continue;
         }
-        continue;
-      }
-      if (dialect === "rust") {
-        if (pendingFunction) {
-          openScope(
-            pendingFunctionName ?? ANONYMOUS_FUNCTION_LABEL,
-            pendingFunctionLine,
-            braceDepth,
-          );
-          pendingFunction = false;
-          pendingFunctionName = undefined;
-          continue;
-        }
-        if (pendingBarBody) {
-          openScope(ANONYMOUS_FUNCTION_LABEL, pendingBarLine, braceDepth);
-          pendingBarBody = false;
-          continue;
-        }
-        continue;
       }
       continue;
     }
     if (value === "}") {
-      closeScopeAt(token.line);
+      closeScopeAt(index);
       braceDepth = Math.max(0, braceDepth - 1);
       continue;
     }
 
-    if (dialect === "javascript" || dialect === "typescript") {
+    if (script) {
       if (value === "function") {
-        pendingFunction = true;
-        pendingFunctionLine = token.line;
-        pendingFunctionName = undefined;
-        const nameToken = stream[index + 1];
-        if (
-          nameToken !== undefined &&
-          nameToken.line === token.line &&
-          nameToken.value !== "*" &&
-          nameToken.value !== "("
-        ) {
-          pendingFunctionName = disclosedFunctionName(nameToken.value);
+        pending = namedHeader(index);
+      } else if (value === "=>") {
+        const next = stream[index + 1]?.value;
+        if (typeIndexes.has(index)) continue;
+        if (dialect === "typescript" && next === "void") {
+          if (AFTER_VOID_TYPE.has(stream[index + 2]?.value)) continue;
         }
-        continue;
-      }
-      if (value === "=>") {
-        pendingArrow = true;
-        pendingArrowLine = token.line;
-        arrowDepth = braceDepth;
-        arrowParenDepth = parenDepth;
-        continue;
-      }
-      if (
-        pendingArrow &&
-        (value === ";" || value === ",") &&
-        braceDepth <= arrowDepth &&
-        parenDepth <= arrowParenDepth
-      ) {
-        scopes.push({
+        const startIndex =
+          previousTokenValue(stream, index) === ")" && lastParenInfo !== null
+            ? lastParenInfo.openIndex
+            : Math.max(0, index - 1);
+        const arrow = {
           functionName: ANONYMOUS_FUNCTION_LABEL,
-          startLine: pendingArrowLine,
-          endLine: token.line,
-        });
-        pendingArrow = false;
-      }
-      if (pendingFunction && value === ";") {
-        pendingFunction = false;
-        pendingFunctionName = undefined;
+          startLine: token.line,
+          startIndex,
+        };
+        if (next === "{") pendingBlock = arrow;
+        else arrows.push({ ...arrow, level: parenDepth + bracketDepth + braceDepth });
+      } else if (value === ";") {
+        pending = null;
       }
       continue;
     }
 
     if (dialect === "rust") {
-      if (value === "fn") {
-        pendingFunction = true;
-        pendingFunctionLine = token.line;
-        const nameToken = stream[index + 1];
-        pendingFunctionName =
-          nameToken !== undefined && nameToken.line === token.line
-            ? disclosedFunctionName(nameToken.value)
-            : ANONYMOUS_FUNCTION_LABEL;
-        continue;
-      }
-      if (value === "|") {
-        if (barOpen) {
-          pendingBarBody = true;
-          pendingBarLine = barOpenLine;
-          barOpen = false;
-        } else {
-          barOpen = true;
-          barOpenLine = token.line;
+      // `fn(` is a function-pointer type; only `fn name` declares a function.
+      if (value === "fn" && stream[index + 1]?.value !== "(") {
+        pending = { ...namedHeader(index), parenDepth, bracketDepth };
+      } else if (
+        value === ";" &&
+        pending !== null &&
+        parenDepth === pending.parenDepth &&
+        bracketDepth === pending.bracketDepth
+      ) {
+        // A bodiless trait or extern declaration.
+        pending = null;
+      } else if (value === "|") {
+        if (bar !== null) {
+          const next = stream[index + 1]?.value;
+          if (next === "{" || next === "->") pendingBlock = bar;
+          bar = null;
+        } else if (BEFORE_RUST_CLOSURE.has(previousTokenValue(stream, index))) {
+          bar = header(ANONYMOUS_FUNCTION_LABEL, index);
         }
-        continue;
+      } else if (value === ";" || value === "=>") {
+        bar = null;
       }
+      continue;
     }
 
     if (dialect === "shell" && value === "function") {
-      pendingFunction = true;
-      pendingFunctionLine = token.line;
-      const nameToken = stream[index + 1];
-      pendingFunctionName =
-        nameToken !== undefined && nameToken.line === token.line
-          ? disclosedFunctionName(nameToken.value)
-          : ANONYMOUS_FUNCTION_LABEL;
-      continue;
+      pending = namedHeader(index);
     }
   }
 
+  while (arrows.length > 0) closeArrow(stream.length - 1);
+
   // Flush any scopes left open by truncated or malformed input, bounded by the
-  // last emitted token so an unclosed brace cannot swallow the rest of a file.
-  const lastLine = stream.length > 0 ? stream[stream.length - 1].line : 0;
-  for (const open of opens) {
-    scopes.push({ ...open, endLine: open.endLine > lastLine ? lastLine : open.endLine });
+  // header line so an unclosed brace cannot swallow the rest of a file.
+  for (const { braceDepth: _depth, ...open } of opens) {
+    let endIndex = open.startIndex;
+    while (endIndex + 1 < stream.length && stream[endIndex + 1].line <= open.startLine) endIndex++;
+    scopes.push({ ...open, endLine: open.startLine, endIndex });
   }
 
-  return scopes.toSorted(
-    (left, right) =>
-      left.startLine - right.startLine ||
-      left.endLine - right.endLine ||
-      (left.functionName < right.functionName
-        ? -1
-        : left.functionName > right.functionName
-          ? 1
-          : 0),
+  return scopes;
+}
+
+function compareScopes(left, right) {
+  return (
+    left.startLine - right.startLine ||
+    left.endLine - right.endLine ||
+    (left.functionName < right.functionName ? -1 : left.functionName > right.functionName ? 1 : 0)
   );
 }
 
-// Index of the deepest scope (smallest line span) containing `line`, or -1.
-function deepestScopeIndex(line, scopes) {
+// Detect function scopes from a token stream. Returns
+// `[{ functionName, startLine, endLine }]` sorted by `startLine`.
+export function detectFunctionScopes(tokens, text, dialect) {
+  const stream = Array.isArray(tokens) ? tokens : [];
+  return functionScopeRanges(stream, String(text ?? ""), dialect)
+    .toSorted(compareScopes)
+    .map(({ functionName, startLine, endLine }) => ({ functionName, startLine, endLine }));
+}
+
+// Index of the smallest scope containing the token at `tokenIndex`, or -1.
+function deepestScopeIndex(tokenIndex, scopes) {
   let best = -1;
   let bestSpan = Infinity;
   for (let index = 0; index < scopes.length; index++) {
     const scope = scopes[index];
-    if (line < scope.startLine || line > scope.endLine) continue;
-    const span = scope.endLine - scope.startLine;
+    if (tokenIndex < scope.startIndex || tokenIndex > scope.endIndex) continue;
+    const span = scope.endIndex - scope.startIndex;
     if (span < bestSpan) {
       best = index;
       bestSpan = span;
@@ -541,8 +629,58 @@ function deepestScopeIndex(line, scopes) {
   return best;
 }
 
+// Python `match` and `case` are soft keywords: they branch only when they head
+// a logical line that carries a block colon.
+function pythonSoftKeywordIndexes(stream) {
+  const found = new Set();
+  const starts = pythonLogicalStarts(stream);
+  for (let position = 0; position < starts.length; position++) {
+    const start = starts[position];
+    const word = stream[start].value;
+    if (word !== "match" && word !== "case") continue;
+    if (["=", ".", ":", ",", ")"].includes(stream[start + 1]?.value)) continue;
+    const end = (starts[position + 1] ?? stream.length) - 1;
+    let depth = 0;
+    let colon = -1;
+    for (let index = start + 1; index <= end; index++) {
+      const value = stream[index].value;
+      if (OPEN_BRACKETS.has(value)) depth++;
+      else if (CLOSE_BRACKETS.has(value)) depth--;
+      else if (value === ":" && depth === 0) colon = index;
+    }
+    if (word === "match" ? colon === end : colon !== -1) found.add(start);
+  }
+  return found;
+}
+
+// Predicate over token indexes that rejects words which spell a branch keyword
+// but are not one: member names, python soft keywords used as identifiers, and
+// the rust `for` of `impl X for Y` or `for<'a>`.
+function branchKeywordFilter(stream, dialect) {
+  const soft = dialect === "python" ? pythonSoftKeywordIndexes(stream) : null;
+  const implFor = new Set();
+  if (dialect === "rust") {
+    let inImplHeader = false;
+    for (let index = 0; index < stream.length; index++) {
+      const value = stream[index].value;
+      if (value === "impl") inImplHeader = true;
+      else if (value === "{" || value === ";") inImplHeader = false;
+      else if (value === "for" && (inImplHeader || stream[index + 1]?.value === "<")) {
+        implFor.add(index);
+      }
+    }
+  }
+  return (index) => {
+    const value = stream[index].value;
+    const previous = previousTokenValue(stream, index);
+    if (previous === "." || previous === "?.") return false;
+    if (soft !== null && (value === "match" || value === "case")) return soft.has(index);
+    return !implFor.has(index);
+  };
+}
+
 /**
- * Count per-function cyclomatic complexity for one source text.
+ * Count per-function branch complexity for one source text.
  *
  * @param {string} text - source content.
  * @param {string} dialect - one of `DIALECTS`.
@@ -552,19 +690,21 @@ function deepestScopeIndex(line, scopes) {
  * @returns {{ functions: object[] }} `{ functions }` where each function is
  *   `{ functionName, startLine, endLine, complexity }` sorted by `startLine`.
  *   Complexity is a disclosed lexical count of branch-keyword tokens plus
- *   boolean operators inside the function scope.
+ *   boolean operators inside the function scope, with no base value of 1.
  */
 export function countFunctionComplexity(text, dialect, tokens = null) {
   const stream = Array.isArray(tokens) ? tokens : tokenize(String(text ?? ""), dialect).tokens;
-  const scopes = detectFunctionScopes(stream, String(text ?? ""), dialect);
+  const scopes = functionScopeRanges(stream, String(text ?? ""), dialect).toSorted(compareScopes);
   const branch = DIALECT_BRANCH_KEYWORDS[dialect] ?? {};
   const branchWords = new Set(Object.values(branch).flat());
   const booleanWords = new Set(DIALECT_BOOLEAN_OPERATORS[dialect] ?? []);
+  const isKeyword = branchKeywordFilter(stream, dialect);
   const counts = Array.from({ length: scopes.length }, () => 0);
-  for (const token of stream) {
-    const scopeIndex = deepestScopeIndex(token.line, scopes);
-    if (scopeIndex === -1) continue;
-    if (branchWords.has(token.value) || booleanWords.has(token.value)) counts[scopeIndex]++;
+  for (let index = 0; index < stream.length; index++) {
+    const value = stream[index].value;
+    if (!booleanWords.has(value) && !(branchWords.has(value) && isKeyword(index))) continue;
+    const scopeIndex = deepestScopeIndex(index, scopes);
+    if (scopeIndex !== -1) counts[scopeIndex]++;
   }
   const functions = scopes.map((scope, index) => ({
     functionName: scope.functionName,
@@ -777,6 +917,18 @@ const REGEX_PREV_ALLOWED = new Set([
   "do",
 ]);
 
+// Words after which a javascript quote still opens a string (`return'x'`).
+const BEFORE_QUOTE_WORDS = new Set(
+  "return case typeof instanceof in of void delete new await yield throw else do from import export default as extends".split(
+    " ",
+  ),
+);
+const SHELL_ESCAPABLE = new Set(["'", '"', "\\", "$", "`", "<", "#", "(", ")", "{", "}"]);
+// `r"`, `r#"`, `br"`, `cr#"` and friends.
+const RUST_RAW_PREFIX = /(?:b|c)?r(#*)"/y;
+// Longest rust char escape body is `\u{10FFFF}`.
+const MAX_RUST_CHAR_ESCAPE = 12;
+
 const MAX_REGEX_LOOKAHEAD = 1024;
 const MAX_IDENTIFIER_LENGTH = 128;
 const STRING_TOKEN = "STR";
@@ -813,9 +965,10 @@ function basenameOf(path) {
 export function countBranchPoints(tokens, dialect) {
   const keywords = DIALECT_BRANCH_KEYWORDS[dialect] ?? {};
   const counts = Object.fromEntries(BRANCH_CATEGORIES.map((category) => [category, 0]));
-  for (const token of tokens) {
+  const isKeyword = branchKeywordFilter(tokens, dialect);
+  for (let index = 0; index < tokens.length; index++) {
     for (const [category, words] of Object.entries(keywords)) {
-      if (words.includes(token.value)) counts[category]++;
+      if (words.includes(tokens[index].value) && isKeyword(index)) counts[category]++;
     }
   }
   return counts;
@@ -831,8 +984,9 @@ function isWhitespace(ch) {
  * @param {string} text - source content.
  * @param {string} dialect - one of `DIALECTS`.
  * @returns {object} `{ tokens, truncated, dialect }` where `tokens` is a
- *   bounded array of `{ value, line }` records and `truncated` is true when
- *   emission stopped at `MAX_TOKENS_PER_FILE`.
+ *   bounded array of `{ value, line }` records (`line` is the first line of the
+ *   token; multi-line literals also carry `endLine`) and `truncated` is true
+ *   when emission stopped at `MAX_TOKENS_PER_FILE`.
  */
 export function tokenize(text, dialect) {
   const source = String(text ?? "");
@@ -844,26 +998,42 @@ export function tokenize(text, dialect) {
   let line = 1;
   let lastPunct = undefined;
   let prevToken = undefined;
-  let parenDepth = 0;
+  const parens = [];
   let heredoc = null;
   let heredocStripTabs = false;
   const n = source.length;
 
-  const push = (value) => {
+  const push = (value, endLine = line) => {
     if (tokens.length >= MAX_TOKENS_PER_FILE) {
       truncated = true;
       return false;
     }
-    tokens.push({ value, line });
+    tokens.push(endLine === line ? { value, line } : { value, line, endLine });
     prevToken = value;
     lastPunct = value === "" ? lastPunct : value.slice(-1);
     return true;
   };
 
+  // The single place newlines inside a consumed region are counted; the region
+  // scanners below only locate its end.
   const countNewlines = (start, end) => {
     for (let index = start; index < end; index++) {
       if (source[index] === "\n") line++;
     }
+  };
+
+  // Emit one token covering `source[i, end)` and advance past it.
+  const emit = (value, end) => {
+    let endLine = line;
+    for (let index = i; index < end - 1; index++) {
+      if (source[index] === "\n") endLine++;
+    }
+    if (!push(value, endLine)) {
+      i = n;
+      return;
+    }
+    countNewlines(i, end);
+    i = end;
   };
 
   const skipLineComment = () => {
@@ -874,57 +1044,49 @@ export function tokenize(text, dialect) {
     }
   };
 
-  const scanString = (quote, raw) => {
-    let j = i + 1;
+  // Per quote character, the offset before which a failed single-line scan has
+  // already proved no closer exists, so escaped quotes are not rescanned.
+  const unclosedBefore = new Map();
+
+  // Returns the index after the closing quote. With `singleLine`, returns null
+  // when an unescaped newline or the end of input comes first.
+  const scanString = (quote, raw, start, singleLine = false) => {
+    if (singleLine && start < (unclosedBefore.get(quote) ?? 0)) return null;
+    let j = start + 1;
     while (j < n) {
       if (!raw && source[j] === "\\" && j + 1 < n) {
-        if (source[j + 1] === "\n") line++;
-        j += 2;
+        j += source.startsWith("\r\n", j + 1) ? 3 : 2;
         continue;
       }
       if (source[j] === quote) return j + 1;
-      if (source[j] === "\n") line++;
+      if (singleLine && source[j] === "\n") break;
       j++;
     }
-    return n;
+    if (!singleLine) return n;
+    unclosedBefore.set(quote, j);
+    return null;
   };
 
-  const scanTripleString = (quote) => {
-    let j = i + 3;
+  const scanTripleString = (quote, start) => {
+    let j = start + 3;
     while (j < n) {
       if (source.startsWith(quote + quote + quote, j)) return j + 3;
-      if (source[j] === "\\" && j + 1 < n) {
-        if (source[j + 1] === "\n") line++;
-        j += 2;
-        continue;
-      }
-      if (source[j] === "\n") line++;
-      j++;
+      j += source[j] === "\\" ? 2 : 1;
     }
     return n;
   };
 
-  const scanRawString = (hashes) => {
-    let j = i + 1 + hashes + 1;
+  const scanRawString = (open, hashes) => {
     const close = '"' + "#".repeat(hashes);
-    while (j < n) {
-      if (source.startsWith(close, j)) return j + close.length;
-      j++;
-    }
-    return n;
+    const found = source.indexOf(close, open + 1);
+    return found === -1 ? n : found + close.length;
   };
 
   const scanTemplate = () => {
     let j = i + 1;
     while (j < n) {
-      if (source[j] === "\\" && j + 1 < n) {
-        if (source[j + 1] === "\n") line++;
-        j += 2;
-        continue;
-      }
       if (source[j] === "`") return j + 1;
-      if (source[j] === "\n") line++;
-      j++;
+      j += source[j] === "\\" ? 2 : 1;
     }
     return n;
   };
@@ -944,7 +1106,6 @@ export function tokenize(text, dialect) {
         if (depth === 0) return j;
         continue;
       }
-      if (source[j] === "\n") line++;
       j++;
     }
     return n;
@@ -957,16 +1118,17 @@ export function tokenize(text, dialect) {
       if (source[j] === "{") depth++;
       else if (source[j] === "}") {
         depth--;
-        if (depth === 0) {
-          countNewlines(i, j);
-          return j + 1;
-        }
-      } else if (source[j] === "\n") line++;
+        if (depth === 0) return j + 1;
+      }
       j++;
     }
-    countNewlines(i, n);
     return n;
   };
+
+  // A javascript quote that cannot open a string literal: it follows a word
+  // that is not a keyword (JSX text such as `Don't`).
+  const isTextQuote = () =>
+    i > 0 && config.cont.test(source[i - 1]) && !BEFORE_QUOTE_WORDS.has(prevToken);
 
   const scanHeredocBody = () => {
     while (i < n) {
@@ -986,6 +1148,22 @@ export function tokenize(text, dialect) {
     }
   };
 
+  // Offset of the last line matching each candidate heredoc terminator, built
+  // once on first use. A `<<` with no terminator line below it is a shift.
+  let terminators = null;
+  const hasTerminator = (delimiter, dash) => {
+    if (terminators === null) {
+      terminators = [new Map(), new Map()];
+      let offset = 0;
+      for (const content of source.split("\n")) {
+        terminators[0].set(content.trimEnd(), offset);
+        terminators[1].set(content.replace(/^\t+/, "").trimEnd(), offset);
+        offset += content.length + 1;
+      }
+    }
+    return (terminators[dash ? 1 : 0].get(delimiter) ?? -1) > i;
+  };
+
   const readHeredocDelimiter = (dash) => {
     let j = i + 2 + (dash ? 1 : 0);
     while (j < n && (source[j] === " " || source[j] === "\t")) j++;
@@ -995,8 +1173,9 @@ export function tokenize(text, dialect) {
       if (close === -1) return null;
       return { delimiter: source.slice(j + 1, close), dash };
     }
+    if (source[j] === "\\") j++;
     let k = j;
-    while (k < n && /[A-Za-z0-9_]/.test(source[k])) k++;
+    while (k < n && /[A-Za-z0-9_.-]/.test(source[k])) k++;
     if (k === j) return null;
     return { delimiter: source.slice(j, k), dash };
   };
@@ -1101,29 +1280,24 @@ export function tokenize(text, dialect) {
       source[i + 1] === "*"
     ) {
       const end = scanBlockComment(dialect === "rust");
+      countNewlines(i, end);
       i = end;
       continue;
     }
 
     // Rust char literals and lifetimes ---------------------------------
     if (dialect === "rust" && ch === "'") {
-      let j = i + 1;
-      while (
-        j < n &&
-        source[j] !== "'" &&
-        source[j] !== "\n" &&
-        !isWhitespace(source[j]) &&
-        !/[,;>()[\]:{}]/.test(source[j])
-      )
-        j++;
-      if (j < n && source[j] === "'" && j > i + 1) {
-        countNewlines(i, j + 1);
-        if (push(STRING_TOKEN)) i = j + 1;
-        else i = n;
-        continue;
+      // `'x'` is one code point or one escape; anything else is a lifetime.
+      let close = -1;
+      if (source[i + 1] === "\\") {
+        const found = source.indexOf("'", i + 3);
+        if (found !== -1 && found - i <= MAX_RUST_CHAR_ESCAPE) close = found;
+      } else if (i + 1 < n && source[i + 1] !== "\n") {
+        const after = i + 1 + String.fromCodePoint(source.codePointAt(i + 1)).length;
+        if (source[after] === "'") close = after;
       }
-      i++;
-      if (!push("'")) i = n;
+      if (close !== -1) emit(STRING_TOKEN, close + 1);
+      else emit("'", i + 1);
       continue;
     }
 
@@ -1133,37 +1307,22 @@ export function tokenize(text, dialect) {
       while (j < n && /[rRbBfFuU]/.test(source[j])) j++;
       const prefixed = j - i <= 2 && (source[j] === "'" || source[j] === '"');
       if (prefixed) {
-        if (source.startsWith("'''", j) || source.startsWith('"""', j)) {
-          const end = scanTripleString(source[j]);
-          countNewlines(j, end);
-          if (push(STRING_TOKEN)) i = end;
-          else i = n;
-        } else {
-          const end = scanString(source[j], true);
-          countNewlines(j, end);
-          if (push(STRING_TOKEN)) i = end;
-          else i = n;
-        }
+        // Even in a raw literal a backslash-quote does not close the string.
+        const triple = source.startsWith("'''", j) || source.startsWith('"""', j);
+        emit(
+          STRING_TOKEN,
+          triple ? scanTripleString(source[j], j) : scanString(source[j], false, j),
+        );
         continue;
       }
     }
 
     // Rust raw strings -------------------------------------------------
-    if (dialect === "rust" && ch === "r") {
-      let hashes = 0;
-      while (source[i + 1 + hashes] === "#") hashes++;
-      if (hashes > 0 && source[i + 1 + hashes] === '"') {
-        const end = scanRawString(hashes);
-        countNewlines(i, end);
-        if (push(STRING_TOKEN)) i = end;
-        else i = n;
-        continue;
-      }
-      if (source[i + 1] === '"') {
-        const end = scanString('"', true);
-        countNewlines(i, end);
-        if (push(STRING_TOKEN)) i = end;
-        else i = n;
+    if (dialect === "rust" && (ch === "r" || ch === "b" || ch === "c")) {
+      RUST_RAW_PREFIX.lastIndex = i;
+      const raw = RUST_RAW_PREFIX.exec(source);
+      if (raw !== null) {
+        emit(STRING_TOKEN, scanRawString(i + raw[0].length - 1, raw[1].length));
         continue;
       }
     }
@@ -1171,66 +1330,60 @@ export function tokenize(text, dialect) {
     // Strings ----------------------------------------------------------
     if (ch === "'" || ch === '"') {
       if (dialect === "python" && (source.startsWith("'''", i) || source.startsWith('"""', i))) {
-        const end = scanTripleString(ch);
-        countNewlines(i, end);
-        if (push(STRING_TOKEN)) i = end;
-        else i = n;
+        emit(STRING_TOKEN, scanTripleString(ch, i));
+      } else if (
+        (dialect === "javascript" || dialect === "typescript") &&
+        // Only a JSX attribute value (after `=`) may span lines.
+        prevToken !== "="
+      ) {
+        const end = isTextQuote() ? null : scanString(ch, false, i, true);
+        if (end === null) emit(ch, i + 1);
+        else emit(STRING_TOKEN, end);
       } else {
-        const end = scanString(ch, false);
-        countNewlines(i, end);
-        if (push(STRING_TOKEN)) i = end;
-        else i = n;
+        // Shell single quotes take no escapes, except in `$'...'`.
+        const raw = dialect === "shell" && ch === "'" && source[i - 1] !== "$";
+        emit(STRING_TOKEN, scanString(ch, raw, i));
       }
       continue;
     }
     if ((dialect === "javascript" || dialect === "typescript") && ch === "`") {
-      const end = scanTemplate();
-      countNewlines(i, end);
-      if (push(STRING_TOKEN)) i = end;
-      else i = n;
+      emit(STRING_TOKEN, scanTemplate());
       continue;
     }
 
     // Shell regions and expansions -------------------------------------
+    if (dialect === "shell" && ch === "\\" && SHELL_ESCAPABLE.has(source[i + 1])) {
+      emit(source.slice(i, i + 2), i + 2);
+      continue;
+    }
     if (dialect === "shell" && ch === "$") {
-      if (source[i + 1] === "{") {
-        const end = scanBraceExpansion();
-        if (push(STRING_TOKEN)) i = end;
-        else i = n;
-        continue;
-      }
-      if (source[i + 1] === "(") {
-        parenDepth++;
-        if (!push("$")) i = n;
-        else i++;
-        continue;
-      }
-      if (!push("$")) i = n;
-      else i++;
+      if (source[i + 1] === "{") emit(STRING_TOKEN, scanBraceExpansion());
+      else emit("$", i + 1);
       continue;
     }
     if (dialect === "shell" && ch === "`") {
-      if (!push("`")) i = n;
-      else i++;
+      emit("`", i + 1);
       continue;
     }
     if (dialect === "shell" && (ch === "(" || ch === ")")) {
-      parenDepth = Math.max(0, parenDepth + (ch === "(" ? 1 : -1));
-      if (!push(ch)) i = n;
-      else i++;
+      // Track `((` arithmetic, where `<<` is a shift rather than a heredoc.
+      if (ch === ")") parens.pop();
+      else parens.push(source[i + 1] === "(" || parens.at(-1) === true);
+      emit(ch, i + 1);
       continue;
     }
-    if (dialect === "shell" && ch === "<" && parenDepth === 0) {
+    if (dialect === "shell" && ch === "<" && parens.at(-1) !== true) {
       let info = null;
       if (source.startsWith("<<-", i)) info = readHeredocDelimiter(true);
       else if (
         source.startsWith("<<", i) &&
         source[i + 2] !== "<" &&
+        source[i - 1] !== "<" &&
         source[i + 2] !== "=" &&
         source[i + 2] !== "("
       )
         info = readHeredocDelimiter(false);
-      if (info !== null && info.delimiter.length > 0) {
+      if (info !== null && info.delimiter.length > 0 && hasTerminator(info.delimiter, info.dash)) {
         heredoc = info.delimiter;
         heredocStripTabs = info.dash;
         const nl = source.indexOf("\n", i);
@@ -1246,10 +1399,7 @@ export function tokenize(text, dialect) {
       (dialect === "python" && ch === "." && /[0-9]/.test(source[i + 1] ?? "")) ||
       (dialect === "shell" && ch === "." && /[0-9]/.test(source[i + 1] ?? ""))
     ) {
-      const end = numberEnd();
-      countNewlines(i, end);
-      if (push(NUMBER_TOKEN)) i = end;
-      else i = n;
+      emit(NUMBER_TOKEN, numberEnd());
       continue;
     }
 
@@ -1287,16 +1437,12 @@ export function tokenize(text, dialect) {
       }
     }
     if (matched !== null) {
-      countNewlines(i, i + matched.length);
-      if (push(matched)) i += matched.length;
-      else i = n;
+      emit(matched, i + matched.length);
       continue;
     }
 
     // Fallback single-character token ----------------------------------
-    countNewlines(i, i + 1);
-    if (push(ch)) i++;
-    else i = n;
+    emit(ch, i + 1);
   }
 
   return { tokens, truncated, dialect };

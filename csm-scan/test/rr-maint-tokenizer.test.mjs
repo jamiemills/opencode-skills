@@ -1,0 +1,192 @@
+// Regression tests for the maintainability tokenizer (G2-02, G2-09, G2-10,
+// G2-11, G2-12, G2-20, G2-21).
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  countBranchPoints,
+  countFunctionComplexity,
+  tokenize,
+} from "../lib/scan/deep/maintainability/tokenizer.mjs";
+
+const functionsOf = (source, dialect) =>
+  countFunctionComplexity(source, dialect).functions.map((entry) => [
+    entry.functionName,
+    entry.startLine,
+    entry.endLine,
+    entry.complexity,
+  ]);
+
+const lastLine = (source, dialect) => tokenize(source, dialect).tokens.at(-1).line;
+
+test("G2-02: prefixed python strings do not invert string state", () => {
+  for (const prefix of ["f", "r", "b", "u", "rb", "F"]) {
+    const source = `def greet(name):\n    if name:\n        return ${prefix}"hello {name}"\n    return ""\n\n\ndef other(x):\n    for i in x:\n        pass\n    return "z"\n`;
+    assert.deepEqual(
+      functionsOf(source, "python"),
+      [
+        ["greet", 1, 4, 1],
+        ["other", 7, 10, 1],
+      ],
+      prefix,
+    );
+  }
+  const escaped = 'def f(x):\n    a = r"q\\"" \n    b = f"""t\n"""\n    if x:\n        pass\n';
+  assert.deepEqual(functionsOf(escaped, "python"), [["f", 1, 6, 1]]);
+});
+
+test("G2-02: rust raw strings without hashes do not invert string state", () => {
+  for (const literal of ['r"abc\\"', 'br"abc\\"', 'r#"a"b"#']) {
+    const source = `fn a() {\n    let p = ${literal};\n    if p.len() > 0 { }\n}\nfn b(x: u8) {\n    if x > 0 { }\n}\n`;
+    assert.deepEqual(
+      functionsOf(source, "rust"),
+      [
+        ["a", 1, 4, 1],
+        ["b", 5, 7, 1],
+      ],
+      literal,
+    );
+  }
+});
+
+const SHELL_F = "f() {\n  if true; then :; fi\n}\n";
+
+test("G2-09: ordinary shell constructs do not swallow the rest of the file", () => {
+  const cases = [
+    ['d=$(date)\ncat <<EOF\nif for while case "it\nEOF\n', 5],
+    ["x='C:\\'\n", 2],
+    ["echo don\\'t\n", 2],
+    ["let x=1<<4\n", 2],
+    ["cat <<\\EOF\nit's if\nEOF\n", 4],
+    ['v=$(cat <<EOF\nif "it\nEOF\n)\n', 5],
+  ];
+  for (const [prefix, start] of cases) {
+    assert.deepEqual(functionsOf(prefix + SHELL_F, "shell"), [["f", start, start + 2, 1]], prefix);
+  }
+  // Arithmetic shifts are not heredocs, even when a matching line exists.
+  assert.deepEqual(functionsOf(`(( a = 1<<b ))\n${SHELL_F}echo\nb\n`, "shell"), [["f", 2, 4, 1]]);
+});
+
+test("G2-10: a JSX apostrophe does not swallow the rest of the file", () => {
+  const source =
+    "function A() {\n  return <p>Don't panic</p>;\n}\nfunction b(x) {\n  if (x) return 1;\n}\n";
+  assert.deepEqual(functionsOf(source, "javascript"), [
+    ["A", 1, 3, 0],
+    ["b", 4, 6, 1],
+  ]);
+  const twice =
+    "function A() {\n  return <p>\n    can't won't {x && y}\n  </p>;\n}\nfunction b(x) {\n  if (x) return 1;\n}\n";
+  assert.deepEqual(functionsOf(twice, "typescript"), [
+    ["A", 1, 5, 1],
+    ["b", 6, 8, 1],
+  ]);
+  // Real strings, including keyword-adjacent and multi-line JSX attributes, stay opaque.
+  for (const literal of ["return'if'", 'x = <p title="if\n if">t</p>', "x = 'a\\\nif'"]) {
+    const { tokens } = tokenize(literal, "javascript");
+    assert.equal(countBranchPoints(tokens, "javascript").if, 0, literal);
+  }
+});
+
+test("G2-11: multi-line strings, templates and ${} count each newline once", () => {
+  const docstring = '"""a\nb\nc\nd\n"""\ndef f(x):\n    if x:\n        return 1\n    return 0\n';
+  assert.deepEqual(functionsOf(docstring, "python"), [["f", 6, 9, 1]]);
+  assert.equal(lastLine(docstring, "python"), 9);
+  const template = "const s = `\n1\n2\n3\n`;\nfunction f(a) {\n  if (a) return 1;\n}\n";
+  assert.deepEqual(functionsOf(template, "javascript"), [["f", 6, 8, 1]]);
+  assert.equal(lastLine(template, "javascript"), 8);
+  assert.equal(lastLine('x="a\nb\nc"\necho ${y:-\n\n}\nz\n', "shell"), 7);
+  assert.equal(lastLine('let s = "a\nb";\nfoo();\n', "rust"), 3);
+  const multiline = tokenize('x = f"""a\nb"""\ny\n', "python").tokens;
+  assert.deepEqual(
+    multiline.map((token) => token.line),
+    [1, 1, 1, 3],
+    "a multi-line literal is attributed to its first line",
+  );
+});
+
+test("G2-12: a black-style signature does not close the python scope early", () => {
+  const source =
+    "def f(\n    a,\n    b,\n):\n    if a:\n        pass\n    for x in b:\n        pass\n";
+  assert.deepEqual(functionsOf(source, "python"), [["f", 1, 8, 2]]);
+  const method =
+    'class C:\n    def f(\n        self,\n    ) -> int:\n        x = """\ncolumn zero\n"""\n        if x:\n            return 1\n\ny = 1 if 2 else 3\n';
+  assert.deepEqual(functionsOf(method, "python"), [["f", 2, 9, 1]]);
+});
+
+test("G2-20: branches are attributed by token position, not by line", () => {
+  const source = "function outer(a, xs) {\n  if (a && a.b) return xs.map(x => x);\n}\n";
+  assert.deepEqual(functionsOf(source, "javascript"), [
+    ["outer", 1, 3, 2],
+    ["anonymous", 2, 2, 0],
+  ]);
+});
+
+test("G2-20: semicolon-less arrows are recorded and bounded", () => {
+  const source = "const f = (a) => a ? 1 : 2\nconst g = 1\nif (g) {}\n";
+  assert.deepEqual(functionsOf(source, "javascript"), [["anonymous", 1, 1, 1]]);
+  const wrapped = "const f = a =>\n  a &&\n  a.b\n  || 1\nif (f) {}\n";
+  assert.deepEqual(functionsOf(wrapped, "javascript"), [["anonymous", 1, 4, 2]]);
+});
+
+test("G2-20: a try block after a call does not create a function", () => {
+  const source = "foo(x)\ntry {\n  a()\n} catch (e) {\n}\nbar()\nlabel: {\n}\n";
+  assert.deepEqual(functionsOf(source, "javascript"), []);
+  assert.deepEqual(functionsOf("class A {\n  m(a): number {\n  }\n}\n", "typescript"), [
+    ["m", 2, 3, 0],
+  ]);
+});
+
+test("G2-20: function types do not create functions", () => {
+  const source =
+    "interface P {\n  a?: string;\n  onClick?: () => void;\n  get: (id: string) => Item;\n}\ntype H = (e: E) => boolean;\ntype U =\n  | ((x: X) => Y)\n  | null\nfunction f(cb: () => void) {\n  return cb;\n}\n";
+  assert.deepEqual(
+    functionsOf(source, "typescript").map(([name]) => name),
+    ["f"],
+  );
+});
+
+test("G2-20: soft keywords and non-loop `for` are not branches", () => {
+  const python = tokenize(
+    "import re\nmatch = re.match(p, s)\nif match:\n    case = match.case\n",
+    "python",
+  ).tokens;
+  assert.equal(countBranchPoints(python, "python").match, 0);
+  assert.equal(countBranchPoints(python, "python").case, 0);
+  const real = tokenize(
+    "match (a, b):\n    case [1]: pass\n    case _:\n        pass\n",
+    "python",
+  ).tokens;
+  assert.equal(countBranchPoints(real, "python").match, 1);
+  assert.equal(countBranchPoints(real, "python").case, 2);
+  const rust = tokenize(
+    "impl Display for Foo {}\nimpl<T> From<T> for Foo {}\nfn a<F>(f: F) where F: for<'a> Fn(&'a u8) {\n    for i in 0..2 {}\n}\n",
+    "rust",
+  ).tokens;
+  assert.equal(countBranchPoints(rust, "rust").loop, 1);
+});
+
+test("G2-21: rust brace char literals are not braces", () => {
+  const source =
+    "fn a(c: char) {\n    if c == '{' { }\n}\nfn b(x: u8) {\n    if x == b'}' as u8 || x == '\\'' as u8 { }\n}\n";
+  assert.deepEqual(functionsOf(source, "rust"), [
+    ["a", 1, 3, 1],
+    ["b", 4, 6, 2],
+  ]);
+});
+
+test("G2-21: rust or-patterns are not closures", () => {
+  const source =
+    "fn a(c: u8) {\n    match c {\n        1 | 2 | 3 => {}\n        | 4 | 5 => {}\n        _ => {}\n    }\n    v.map(move |x| { x });\n    v.map(|x| -> u8 { x });\n}\n";
+  assert.deepEqual(functionsOf(source, "rust"), [
+    ["a", 1, 9, 1],
+    ["anonymous", 7, 7, 0],
+    ["anonymous", 8, 8, 0],
+  ]);
+});
+
+test("G2-21: a rust trait method declaration opens no scope", () => {
+  const source =
+    "trait T {\n    fn area(&self) -> [u8; 2];\n}\nstruct S {\n    cb: fn(u8) -> u8,\n}\nfn z() -> [u8; 2] {\n}\n";
+  assert.deepEqual(functionsOf(source, "rust"), [["z", 7, 8, 0]]);
+});
