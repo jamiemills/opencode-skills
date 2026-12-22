@@ -1,6 +1,7 @@
 "use strict";
 
 import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { validateRequest, validateResponse } from "../protocol/index.mjs";
 
 const HASH = /^sha256:[0-9a-f]{64}$/;
@@ -21,6 +22,32 @@ function approval(value) {
     throw new TypeError("explicit approval metadata is required");
   }
   return { status: value.status, approver: value.approver, reason: value.reason };
+}
+
+function deepFreeze(value) {
+  if (Array.isArray(value) || Object.getPrototypeOf(value ?? 0) === Object.prototype) {
+    Object.values(value).forEach(deepFreeze);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+async function withTimeout(call, timeoutMs) {
+  const started = performance.now();
+  let timer;
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(resolve, timeoutMs, { timedOut: true });
+  });
+  try {
+    const outcome = await Promise.race([
+      expired,
+      Promise.resolve(call()).then((result) => ({ result })),
+    ]);
+    // A synchronous callable blocks the timer, so check the clock as well.
+    return performance.now() - started > timeoutMs ? { timedOut: true } : outcome;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function createRegisteredProvider({
@@ -60,14 +87,23 @@ function createRegisteredProvider({
           environmentHash,
           limits,
         );
+      const timeoutMs = Math.min(limits?.timeoutMs ?? Infinity, request.limits.timeoutMs);
       try {
-        // Registered callables are trusted code, not a sandbox. Freeze the input and
-        // keep the trust claim explicit so this provider cannot be mistaken for host isolation.
-        const input =
-          request.input && typeof request.input === "object"
-            ? Object.freeze(request.input)
-            : request.input;
-        const result = await entry.callable(input);
+        // Registered callables are trusted code, not a sandbox. Each call gets its own
+        // frozen copy of the input, and the trust claim stays explicit so this provider
+        // cannot be mistaken for host isolation.
+        const input = deepFreeze(structuredClone(request.input));
+        // Trusted in-process code cannot be killed, but a late result is not accepted.
+        const { result, timedOut } = await withTimeout(() => entry.callable(input), timeoutMs);
+        if (timedOut)
+          return response(
+            request,
+            "timed_out",
+            ["registered callable timeout"],
+            evaluatorHash,
+            environmentHash,
+            limits,
+          );
         const metrics = typeof result === "number" ? { score: result } : result;
         if (
           !metrics ||

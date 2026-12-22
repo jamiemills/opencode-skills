@@ -180,7 +180,10 @@ function createGeneratedProvider({
   evaluatorAssets = "isolated",
   credentials = "none",
   sandboxProvider = "unverified",
+  scoreOutput,
 } = {}) {
+  if (scoreOutput !== undefined && typeof scoreOutput !== "function")
+    throw new TypeError("scoreOutput must be a function");
   if (!HASH.test(evaluatorHash ?? "") || !HASH.test(environmentHash ?? ""))
     throw new TypeError("provider hashes must be sha256");
   if (
@@ -336,7 +339,16 @@ function createGeneratedProvider({
             limits,
             sandboxProvider,
           );
-        const value = metrics(result.metrics);
+        // With a host scorer the candidate's return value is only its output; the
+        // scorer decides the metrics. Without one the metrics are candidate-reported.
+        const value = metrics(
+          scoreOutput
+            ? await scoreOutput(result.metrics, {
+                input: request.input?.value,
+                candidate: request.candidate,
+              })
+            : result.metrics,
+        );
         return value
           ? response(
               request,

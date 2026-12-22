@@ -668,6 +668,7 @@ export function createDockerGeneratedProvider({
     approver: "docker-host",
     reason: "explicit Docker sandbox integration",
   },
+  scoreOutput,
   ...dockerOptions
 } = {}) {
   const sandbox = createDockerSandboxProvider(dockerOptions);
@@ -679,5 +680,6 @@ export function createDockerGeneratedProvider({
     limits,
     approval,
     sandboxProvider: "docker",
+    scoreOutput,
   });
 }
