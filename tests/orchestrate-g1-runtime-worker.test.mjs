@@ -153,3 +153,10 @@ test("X-Ba-2: a URL password containing a slash is scrubbed", () => {
   };
   assert.deepEqual(Object.keys(scrubChildEnv(env)), ["C", "D", "E"]);
 });
+
+test("X-Ba-2: an SK name segment is scrubbed", () => {
+  const dropped = ["STRIPE_SK", "SK", "SK_LIVE", "app.sk"];
+  const kept = ["TASK", "DISK_SIZE", "SKIP_X", "SKETCH", "FLASK_ENV"];
+  const env = Object.fromEntries([...dropped, ...kept].map((name) => [name, "x"]));
+  assert.deepEqual(Object.keys(scrubChildEnv(env)), kept);
+});

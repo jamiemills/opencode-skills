@@ -383,3 +383,58 @@ test("B-01: the timeout budget holds against a transport that ignores the abort"
   assert.equal(ledger.length(), 1);
   assertSchema(ledger.records()[0]);
 });
+
+// latencyMs, bytes and attempt come from the worker; every row must still validate.
+for (const [label, sent, recorded] of [
+  ["a fraction", 1.5, 2],
+  ["a negative number", -1, null],
+  ["NaN", Number.NaN, null],
+  ["Infinity", Number.POSITIVE_INFINITY, null],
+  ["a string", "7", null],
+])
+  test(`X-XREQ1-3: ${label} from the worker leaves a valid row`, async () => {
+    for (const [host, decision] of [
+      ["no.example", "denied"],
+      ["api.example", "allowed"],
+    ]) {
+      const { listener, ledger } = setup();
+      const numbers = { latencyMs: sent, bytesIn: sent, bytesOut: sent };
+      await listener.handle({ target: { host, port: 443, ...numbers }, ...numbers }, {});
+      const [row] = ledger.records();
+      assert.equal(row.decision, decision);
+      assert.equal(row.latencyMs === null || Number.isInteger(row.latencyMs), true);
+      assertSchema(row);
+    }
+    const ledger = newLedger();
+    const broker = createEgressBroker({
+      policy: { ...policyFor({ host: "api.example", port: 443 }), credentialInjections: [] },
+      ledger,
+    });
+    for (const host of ["no.example", "api.example"]) {
+      const target = { host, port: 443, latencyMs: sent, bytesIn: sent };
+      broker.record(broker.decide(target), target, { attempt: sent, taskId: 3 });
+    }
+    for (const row of ledger.records()) {
+      assert.equal(row.latencyMs, recorded);
+      assert.equal(row.bytesIn, recorded);
+      assert.equal(row.attempt, recorded ?? 0);
+      assertSchema(row);
+    }
+  });
+
+test("X-XREQ1-3: rounding the row does not loosen the latency budget", () => {
+  const ledger = newLedger();
+  const broker = createEgressBroker({
+    policy: {
+      ...policyFor({ host: "api.example", port: 443, timeoutMs: 1 }),
+      credentialInjections: [],
+    },
+    ledger,
+  });
+  const target = { host: "api.example", port: 443, latencyMs: 1.2 };
+  broker.record(broker.decide(target), target);
+  const [row] = ledger.records();
+  assert.equal(row.decision, "denied");
+  assert.equal(row.latencyMs, 2);
+  assertSchema(row);
+});

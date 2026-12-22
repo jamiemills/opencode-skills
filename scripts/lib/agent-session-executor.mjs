@@ -10,6 +10,7 @@ import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/pro
 import { fileURLToPath } from "node:url";
 import { digest, parseJson } from "../../lib/schema-runtime/index.mjs";
 import { scrubChildEnv } from "../../csm-orchestrate/lib/env-scrub.mjs";
+import { trackWorker } from "../../csm-orchestrate/lib/thin-worker-adapter.mjs";
 
 // Agent-session executor for instruction-led csm-build dispatch (P3a).
 //
@@ -333,6 +334,26 @@ function processGroupAlive(child) {
   }
 }
 
+// A parent that is killed outright can pass nothing on, and the session's timeout
+// dies with it. This process leads its own group, holds a pipe from the parent
+// and kills the session's group when the pipe closes. An agent CLI cannot be
+// asked to watch for this itself, as the thin worker does.
+const WATCHDOG_SOURCE = `process.stdin.resume();process.stdin.on("end",()=>{try{process.kill(-Number(process.argv[1]),"SIGKILL")}catch{}});`;
+
+function watchSession(child) {
+  if (typeof child.pid !== "number") return () => {};
+  const watchdog = defaultSpawn(process.execPath, ["-e", WATCHDOG_SOURCE, String(child.pid)], {
+    env: scrubChildEnv(process.env),
+    detached: true,
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  watchdog.on("error", () => {});
+  watchdog.stdin?.on("error", () => {});
+  watchdog.unref();
+  // Killed, not closed: closing the pipe is what tells it to act.
+  return () => watchdog.kill("SIGKILL");
+}
+
 // Waits for the session to finish: a complete output file from a child that has
 // exited (or outlived the exit grace). The child's process group is killed and
 // the child reaped before this returns, so nothing keeps writing to the worktree.
@@ -364,6 +385,8 @@ async function waitForSessionOutput({
   // not hide that the agent itself has finished.
   child.on("exit", onExit);
   child.on("close", onExit);
+  const untrack = trackWorker(() => killTree(child, "SIGKILL"));
+  const unwatch = watchSession(child);
   const deadline = Date.now() + timeoutMs;
   let completeSince = null;
   const pause = () => {
@@ -398,6 +421,8 @@ async function waitForSessionOutput({
     return await wait();
   } finally {
     killTree(child, "SIGKILL");
+    unwatch();
+    untrack();
     if (!exited && !spawnError && typeof child.pid === "number")
       await Promise.race([exitedPromise, sleep(REAP_TIMEOUT_MS)]);
     child.stdout?.destroy?.();
