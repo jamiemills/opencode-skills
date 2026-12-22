@@ -45,10 +45,8 @@ function advance(row, event, newAttempt) {
     return;
   }
   const restarts = type === "worker.retrying" || type === "worker.replayed";
-  if (TERMINAL_STATES.has(row.state) && !restarts && !newAttempt) {
-    if (type.startsWith("tool.") || type.startsWith("invocation.")) row.activity = type;
-    return;
-  }
+  // A late tool.* or invocation.* event changes nothing on a finished worker.
+  if (TERMINAL_STATES.has(row.state) && !restarts && !newAttempt) return;
   if (newAttempt && TERMINAL_STATES.has(row.state)) row.state = "queued";
   // tool.* and invocation.* describe steps inside a worker, not the worker.
   switch (type) {

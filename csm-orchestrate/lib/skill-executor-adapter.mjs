@@ -1,9 +1,8 @@
 "use strict";
 
-import { createHostInvocationAdapter } from "./invocation.mjs";
+import { createHostInvocationAdapter, markNotDispatched, requestDigest } from "./invocation.mjs";
 import { executeSkill } from "./skill-executor-handlers.mjs";
 import { csmBuildOwnedSkills } from "./csm-build-handoff.mjs";
-import { digest } from "../../lib/schema-runtime/index.mjs";
 import canonicalCapabilities from "../capabilities.json" with { type: "json" };
 import {
   effectiveIsolationFloor,
@@ -47,6 +46,11 @@ function resolveHostIsolationVerifier(runtime, rawConfig) {
   }
   return null;
 }
+
+const blockedResult = (code, message) => ({
+  status: "blocked",
+  failure: { class: "policy", code, message },
+});
 
 // This adapter is deliberately opt-in. It is an in-process execution boundary,
 // not a host or a fallback to another runtime.
@@ -245,89 +249,90 @@ export function createInProcessExecutorAdapter({
       },
     },
   });
+  // Binds the descriptor and picks the route. Nothing has started here.
+  async function prepare(request) {
+    const descriptor = resolve(request);
+    const boundRequest = {
+      ...request,
+      contractDigest: descriptor.contractDigest,
+      handlerDigest: descriptor.handlerDigest,
+      inputSchemaDigest: descriptor.inputSchemaDigest,
+      outputSchemaDigest: descriptor.outputSchemaDigest,
+      receiptSchemaDigest: descriptor.receiptSchemaDigest,
+      evidenceSchemaDigest: descriptor.evidenceSchemaDigest,
+      effectiveConfigDigest: descriptor.effectiveConfigDigest,
+    };
+    boundRequest.requestDigest = requestDigest(boundRequest);
+    const report = await effectiveIsolation(boundRequest);
+    // T003: a missing reporter is unknown, not the static declaration. The
+    // in-process floor satisfies trusted-in-process; a higher requirement
+    // fails closed as isolation-unavailable instead of silently inheriting
+    // the declared isolation.
+    const effective = effectiveIsolationFloor({
+      report,
+      capability: capabilityFor(request.skill),
+    });
+    // T005 (N1 follow-up): out-of-band anchoring (the provider's host-held
+    // verifier, or a caller-supplied anchor key/verifier) applies to the
+    // keyed `worker-attestation` kind. A csm-autoresearch
+    // `provider-attestation` keeps its own evidence-carried provider
+    // verifier, so the generated route is not displaced by a
+    // worker-attestation verifier. Within the worker-attestation kind the
+    // provider's host-held verifier wins over any caller-supplied brand.
+    const workerAttestationEvidence =
+      effective?.evidence?.kind === WORKER_ATTESTATION_EVIDENCE_KIND;
+    const hostVerifier = resolveHostIsolationVerifier(activeSandboxRuntime, sandboxRuntime);
+    const gateVerifier = workerAttestationEvidence ? (hostVerifier ?? isolationVerifier) : null;
+    const gateAnchorKey = workerAttestationEvidence ? isolationAnchorKey : null;
+    const routing = isolationRouting({
+      adapter: { effectiveIsolation: () => effective },
+      request: boundRequest,
+      capability: capabilityFor(request.skill),
+      enabled: isolationGateEnabled,
+      runtimeInvocable: typeof activeSandboxRuntime?.invoke === "function",
+      anchorKey: gateAnchorKey,
+      verifier: gateVerifier,
+    });
+    return { descriptor, boundRequest, routing };
+  }
   return Object.freeze({
     async invoke(request, options = {}) {
+      // Every refusal before invocation is marked, so a resume dispatches the
+      // node again. A failure after the sandbox or handler started is not.
+      let prepared;
       try {
-        const descriptor = resolve(request);
-        const boundRequest = {
-          ...request,
-          contractDigest: descriptor.contractDigest,
-          handlerDigest: descriptor.handlerDigest,
-          inputSchemaDigest: descriptor.inputSchemaDigest,
-          outputSchemaDigest: descriptor.outputSchemaDigest,
-          receiptSchemaDigest: descriptor.receiptSchemaDigest,
-          evidenceSchemaDigest: descriptor.evidenceSchemaDigest,
-          effectiveConfigDigest: descriptor.effectiveConfigDigest,
-        };
-        boundRequest.requestDigest = digest(
-          Object.fromEntries(
-            Object.entries(boundRequest).filter(
-              ([key]) => key !== "status" && key !== "requestDigest",
-            ),
-          ),
-        );
-        const report = await effectiveIsolation(boundRequest);
-        // T003: a missing reporter is unknown, not the static declaration. The
-        // in-process floor satisfies trusted-in-process; a higher requirement
-        // fails closed as isolation-unavailable instead of silently inheriting
-        // the declared isolation.
-        const effective = effectiveIsolationFloor({
-          report,
-          capability: capabilityFor(request.skill),
-        });
-        // T005 (N1 follow-up): out-of-band anchoring (the provider's host-held
-        // verifier, or a caller-supplied anchor key/verifier) applies to the
-        // keyed `worker-attestation` kind. A csm-autoresearch
-        // `provider-attestation` keeps its own evidence-carried provider
-        // verifier, so the generated route is not displaced by a
-        // worker-attestation verifier. Within the worker-attestation kind the
-        // provider's host-held verifier wins over any caller-supplied brand.
-        const workerAttestationEvidence =
-          effective?.evidence?.kind === WORKER_ATTESTATION_EVIDENCE_KIND;
-        const hostVerifier = resolveHostIsolationVerifier(activeSandboxRuntime, sandboxRuntime);
-        const gateVerifier = workerAttestationEvidence ? (hostVerifier ?? isolationVerifier) : null;
-        const gateAnchorKey = workerAttestationEvidence ? isolationAnchorKey : null;
-        const routing = isolationRouting({
-          adapter: { effectiveIsolation: () => effective },
-          request: boundRequest,
-          capability: capabilityFor(request.skill),
-          enabled: isolationGateEnabled,
-          runtimeInvocable: typeof activeSandboxRuntime?.invoke === "function",
-          anchorKey: gateAnchorKey,
-          verifier: gateVerifier,
-        });
-        if (routing.action === "blocked")
-          return { status: "blocked", failure: routing.failure.failure };
-        if (routing.action === "sandbox") {
-          try {
-            return await activeSandboxRuntime.invoke(
-              {
-                request: boundRequest,
-                descriptor,
-                effectiveIsolation: routing.gate,
-                emitEgress: (event) => emitEgress(boundRequest, event),
-              },
-              options,
-            );
-          } catch (error) {
-            return {
-              status: "blocked",
-              failure: {
-                class: "policy",
-                code: ISOLATION_FAILURE_CODE,
-                message: `${request.skill}: verified-sandbox runtime failed: ${String(
-                  error?.message ?? error,
-                )}`,
-              },
-            };
-          }
-        }
-        return durable.invoke(boundRequest, options);
+        prepared = await prepare(request);
       } catch (error) {
-        return {
-          status: "blocked",
-          failure: { class: "policy", code: error.code ?? "stale-handler", message: error.message },
-        };
+        return markNotDispatched(blockedResult(error.code ?? "stale-handler", error.message));
+      }
+      const { descriptor, boundRequest, routing } = prepared;
+      if (routing.action === "blocked")
+        return markNotDispatched({ status: "blocked", failure: routing.failure.failure });
+      if (routing.action === "sandbox") {
+        // The durable adapter, which checks approvals, is not on this route.
+        if (!boundRequest.approval)
+          return markNotDispatched(blockedResult("missing-approval", "approval is required"));
+        try {
+          return await activeSandboxRuntime.invoke(
+            {
+              request: boundRequest,
+              descriptor,
+              effectiveIsolation: routing.gate,
+              emitEgress: (event) => emitEgress(boundRequest, event),
+            },
+            options,
+          );
+        } catch (error) {
+          return blockedResult(
+            ISOLATION_FAILURE_CODE,
+            `${request.skill}: verified-sandbox runtime failed: ${String(error?.message ?? error)}`,
+          );
+        }
+      }
+      try {
+        return await durable.invoke(boundRequest, options);
+      } catch (error) {
+        return blockedResult(error.code ?? "stale-handler", error.message);
       }
     },
     effectiveIsolation,

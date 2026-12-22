@@ -1,5 +1,7 @@
 "use strict";
 
+import { randomUUID } from "node:crypto";
+
 import { digest } from "../../lib/schema-runtime/index.mjs";
 import { compileApproach } from "./phase-compiler.mjs";
 import {
@@ -72,12 +74,13 @@ import { saveCursor } from "./run-cursor.mjs";
 
 const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 
-// RK7: a completed-run resume may run without the transient host resolver that
-// held the artifacts. Only a node whose cursor records that the live run already
-// validated them may fall back to the durable child response, and only for an
-// artifact the live resolver no longer knows: a rejection still fails.
+// RK7: a resolver that holds artifacts only in its own process (it says so with
+// `processLocal: true`) knows nothing of them on a later resume. For such a
+// resolver, a node whose cursor records that the live run already validated them
+// falls back to the durable child response on "missing". Every other resolver's
+// "missing" answer stands, so a deleted artifact fails the resume.
 function revalidatingResolver(live, result) {
-  if (typeof live?.resolve !== "function") return live;
+  if (live?.processLocal !== true || typeof live.resolve !== "function") return live;
   const records = new Map();
   for (const item of result?.evidence ?? []) {
     const path = item?.source?.path ?? item?.path;
@@ -249,6 +252,9 @@ async function runOrchestrationInternal({
     }
   };
   const hooks = lifecycleHooks ? createLifecycleHookRunner(lifecycleHooks) : null;
+  // Marks the worker lifecycle events of a node an earlier run already touched,
+  // so that they are not dropped as duplicates of that run's events.
+  const resumeKey = `resume-${randomUUID()}`;
   // T010: cancellation is emitted at most once per run, whichever abort site
   // observes it first, so operators always get a visible cancellation signal
   // without duplicate events from repeated abort checks.
@@ -589,13 +595,19 @@ async function runOrchestrationInternal({
         enabled: true,
         runtimeInvocable,
       });
+    // Attestation is only available from a verified sandbox, so requiring it
+    // removes the in-process shortcuts below.
+    const attested = capability?.execution?.attestation === "required";
     if (!executorAdapter) {
-      if (declared === null || declared === TRUSTED_IN_PROCESS) return { action: "invoke" };
+      const weak = declared === null || declared === TRUSTED_IN_PROCESS;
+      if (weak && !attested) return { action: "invoke" };
       if (
         approvedHostIsolationOptOut(hostIsolationOptOut, {
           runId,
           skill: node.skill,
-          required: declared,
+          // A weak tier names no requirement a scope could waive: only the
+          // explicit host-isolation scope counts.
+          required: weak ? null : declared,
         })
       )
         return { action: "invoke", enabled: true, optedOut: true };
@@ -636,7 +648,7 @@ async function runOrchestrationInternal({
     // No reporter at all: an incidental node has nothing to enforce, a
     // trusted-in-process requirement is satisfied by the in-process floor, and
     // a higher declared requirement is unverifiable and fails closed.
-    if (declared === null) return { action: "invoke" };
+    if (declared === null && !attested) return { action: "invoke" };
     return gateWith(effectiveIsolationFloor({ report: null, capability }));
   };
   const invokeAdapter = async (request, cursorId, dispatchIntentId, routing = null) => {
@@ -787,12 +799,19 @@ async function runOrchestrationInternal({
       const workerIdentities = new Map();
       const executeNode = async (node) => {
         const progressId = progressTracker.itemId(phase.phaseId, node.nodeId);
-        // Terminal progress items cannot be re-opened. A resume that dispatches
-        // such a node again leaves the projection as it was.
+        // A verified item is final. An unsuccessful one reopens when its node is
+        // dispatched or accepted again.
         const updateProgressItem = async (patch) => {
           const current = progressTracker.snapshot.items.find((item) => item.itemId === progressId);
-          if (["verified", "failed", "blocked", "incomplete"].includes(current?.state)) return;
-          await progressTracker.update(progressId, patch);
+          if (current?.state === "verified") return;
+          const next = { ...patch };
+          if (next.attempt !== undefined) next.attempt = Math.max(next.attempt, current.attempt);
+          if (
+            next.state === "active" &&
+            ["failed", "blocked", "incomplete"].includes(current.state)
+          )
+            await progressTracker.reopen(progressId, next);
+          else await progressTracker.update(progressId, next);
         };
         const cursorId = `cursor-${slug(runId)}-${slug(phase.phaseId)}-${slug(node.nodeId)}`;
         // Ownership is read before the cursor document so that any later writer
@@ -807,11 +826,33 @@ async function runOrchestrationInternal({
           routeNodeId: node.nodeId,
           edgeId: `edge-${slug(node.nodeId)}`,
         });
-        const childRunId =
-          savedCursor?.childRunId ?? childRunIdForNode(runId, phase.phaseId, node.nodeId, index);
+        const firstChildRunId = childRunIdForNode(runId, phase.phaseId, node.nodeId, index);
+        const childRunId = savedCursor?.childRunId ?? firstChildRunId;
         const taskId = `task-${slug(node.nodeId)}`;
-        const workerId = `worker-${slug(childRunId)}`;
-        workerIdentities.set(node.nodeId, { taskId, workerId, childRunId });
+        // The first child's id, also when the cursor now names a retry child: a
+        // node keeps one worker row across retries and resumes.
+        const workerId = `worker-${slug(firstChildRunId)}`;
+        const identity = {
+          taskId,
+          workerId,
+          childRunId,
+          attempt: savedCursor?.attempt || 1,
+          payload: savedCursor ? { idempotencyKey: resumeKey } : {},
+        };
+        workerIdentities.set(node.nodeId, identity);
+        // Lets a finished worker row move again when a resume dispatches the
+        // node or accepts its durable result.
+        if (savedCursor)
+          emitTelemetry({
+            eventType: "worker.replayed",
+            phaseId: phase.phaseId,
+            edgeId: `edge-${slug(node.nodeId)}`,
+            childRunId,
+            taskId,
+            workerId,
+            attempt: identity.attempt,
+            payload: { skill: node.skill, reason: "resumed", ...identity.payload },
+          });
         let terminalRecords =
           typeof cursorStore.loadTerminalRecords === "function"
             ? await cursorStore.loadTerminalRecords(childRunId)
@@ -1085,7 +1126,8 @@ async function runOrchestrationInternal({
             taskId,
             workerId,
             invocationId: request.invocationId,
-            payload: { skill: request.skill },
+            attempt: request.retry.attempt,
+            payload: { skill: request.skill, ...identity.payload },
           });
           emitTelemetry({
             eventType: "worker.started",
@@ -1096,7 +1138,7 @@ async function runOrchestrationInternal({
             workerId,
             invocationId: request.invocationId,
             attempt: request.retry.attempt,
-            payload: { skill: request.skill },
+            payload: { skill: request.skill, ...identity.payload },
           });
           hooks?.run("task-create", { runId, taskId, workerId, skill: request.skill });
           hooks?.run("tool-exec", {
@@ -1141,6 +1183,7 @@ async function runOrchestrationInternal({
                 timer,
               });
             } catch (error) {
+              await markNotDispatched(initialCursorFields);
               return {
                 node,
                 approval,
@@ -1164,6 +1207,7 @@ async function runOrchestrationInternal({
               ownership,
             );
           } catch (error) {
+            await markNotDispatched(initialCursorFields);
             return { node, approval, failure: dispatchIntentFailure(error) };
           }
           // mid-invocation rollup poller: child skill-progress partial records
@@ -1185,7 +1229,12 @@ async function runOrchestrationInternal({
           }
           await resolveDispatchIntent(dispatchIntent, result.status);
           if (neverDispatched) await markNotDispatched(initialCursorFields);
-        }
+        } else
+          await updateProgressItem({
+            state: "active",
+            childRunId,
+            attempt: savedCursor?.attempt || 1,
+          });
         let attempt = savedCursor?.attempt || 1;
         let invocationChildRunId = childRunId;
         while (result.status === "failed" || result.status === "incomplete") {
@@ -1213,6 +1262,7 @@ async function runOrchestrationInternal({
           const retryBlocked = dispatchBlocked();
           if (retryBlocked) return { node, approval, failure: retryBlocked };
           attempt = decision.nextAttempt;
+          identity.attempt = attempt;
           const retryChild = retryChildRunIdForNode(
             runId,
             phase.phaseId,
@@ -1278,6 +1328,7 @@ async function runOrchestrationInternal({
           try {
             retryIntent = await beginDispatchIntent(cursorId, phase.phaseId, retryChild, ownership);
           } catch (error) {
+            await markNotDispatched(retryCursorFields);
             return { node, approval, failure: dispatchIntentFailure(error) };
           }
           const stopRetryPoll = startProgressPoll(retryChild, phase, node);
@@ -1541,7 +1592,12 @@ async function runOrchestrationInternal({
             childRunId: itemChildRunId,
             taskId: itemTaskId,
             workerId: itemWorkerId,
-            payload: { skill: item.node.skill, status: item.result?.status ?? "failed" },
+            attempt: identity.attempt,
+            payload: {
+              skill: item.node.skill,
+              status: item.result?.status ?? "failed",
+              ...identity.payload,
+            },
           });
           if (itemCompleted) {
             emitTelemetry({
@@ -1550,7 +1606,8 @@ async function runOrchestrationInternal({
               childRunId: itemChildRunId,
               taskId: itemTaskId,
               workerId: itemWorkerId,
-              payload: { skill: item.node.skill },
+              attempt: identity.attempt,
+              payload: { skill: item.node.skill, ...identity.payload },
             });
           }
           hooks?.run("task-complete", {
@@ -2337,6 +2394,10 @@ export async function orchestrate(options) {
         options.telemetryEmitter.emit({
           runId,
           attempt: 0,
+          // The emitter may have no default of its own.
+          effectiveConfigDigest: /^sha256:[a-f0-9]{64}$/.test(options.effectiveConfigDigest)
+            ? options.effectiveConfigDigest
+            : digest({ runId, timestamp: Date.now() }),
           eventType: "terminal",
           phaseId: "phase-intake",
           edgeId: null,

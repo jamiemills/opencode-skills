@@ -139,11 +139,17 @@ const STATE_ORDER = new Map([
   ["incomplete", 2],
 ]);
 
-function assertTransition(previous, next) {
-  if (TERMINAL_STATES.has(previous.state) && next.state !== previous.state)
-    throw new TypeError("terminal progress state cannot regress or change");
-  if (STATE_ORDER.get(next.state) < STATE_ORDER.get(previous.state))
-    throw new TypeError("progress state cannot regress");
+// A resumed run may dispatch or accept an unsuccessful node again. A verified
+// item is final.
+const REOPENABLE_STATES = new Set(["failed", "blocked", "incomplete"]);
+
+function assertTransition(previous, next, reopen) {
+  if (!(reopen && REOPENABLE_STATES.has(previous.state) && next.state === "active")) {
+    if (TERMINAL_STATES.has(previous.state) && next.state !== previous.state)
+      throw new TypeError("terminal progress state cannot regress or change");
+    if (STATE_ORDER.get(next.state) < STATE_ORDER.get(previous.state))
+      throw new TypeError("progress state cannot regress");
+  }
   if (next.attempt < previous.attempt) throw new TypeError("progress attempt cannot decrease");
   if (
     previous.childRunId !== null &&
@@ -281,13 +287,17 @@ export function updateProgress(
   document,
   itemId,
   patch,
-  { eventsObserved = document.aggregate.eventsObserved, now = new Date().toISOString() } = {},
+  {
+    eventsObserved = document.aggregate.eventsObserved,
+    now = new Date().toISOString(),
+    reopen = false,
+  } = {},
 ) {
   const index = document.items.findIndex((item) => item.itemId === itemId);
   if (index < 0) throw new TypeError(`unknown progress item ${itemId}`);
   const next = { ...document.items[index], ...patch };
   assertItem(next);
-  assertTransition(document.items[index], next);
+  assertTransition(document.items[index], next, reopen);
   if (next.state === "verified" && next.verifiedFraction !== 1) next.verifiedFraction = 1;
   if (next.state !== "verified" && next.verifiedFraction === 1) next.verifiedFraction = 0;
   const items = document.items.slice();
@@ -435,6 +445,27 @@ export function createProgressTracker({
           eventsObserved: Math.max(current.aggregate.eventsObserved, telemetryCounter),
           now: now(),
         }),
+      );
+    },
+    reopen(itemId, patch) {
+      return change((current) =>
+        updateProgress(
+          current,
+          itemId,
+          {
+            ...patch,
+            state: "active",
+            verifiedFraction: 0,
+            evidenceRefs: [],
+            receiptId: null,
+            blocker: null,
+          },
+          {
+            eventsObserved: Math.max(current.aggregate.eventsObserved, telemetryCounter),
+            now: now(),
+            reopen: true,
+          },
+        ),
       );
     },
     itemId(phaseId, nodeId) {

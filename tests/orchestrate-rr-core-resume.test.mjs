@@ -231,8 +231,8 @@ test("A-12: a node blocked for missing approval runs once approval is granted", 
   assert.equal(resumed.reason, "independent-final-review-required");
   assert.equal(resumed.outcome.status, "REQUIRES_REVIEW");
   assert.equal(host.calls, 1);
-  // Terminal progress items are never re-opened.
-  assert.deepEqual(nodeState(resumed), ["blocked"]);
+  // The blocked item reopens with the dispatch and ends as the receipt implies.
+  assert.deepEqual(nodeState(resumed), ["verified"]);
 });
 
 test("A-12: a node stopped by the step cap runs on resume", async () => {

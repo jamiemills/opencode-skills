@@ -77,6 +77,8 @@ export default function hostFixture() {
       };
     },
     artifactResolver: {
+      // Held in this process only, so a resume may use the durable child result.
+      processLocal: true,
       async resolve(path, expected = {}) {
         const item = artifacts.get(path);
         if (!item) return { status: "missing", code: "missing", message: "missing artifact: " + path };
@@ -154,6 +156,8 @@ export default function widthHost({ skillProgressDir }) {
       };
     },
     artifactResolver: {
+      // Held in this process only, so a resume may use the durable child result.
+      processLocal: true,
       async resolve(path, expected = {}) {
         const item = artifacts.get(path);
         if (!item) return { status: "missing", code: "missing", message: "missing artifact: " + path };
