@@ -129,3 +129,46 @@ test("the CLI fails closed on unreadable or malformed input", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const codes = (plan) => evaluateCompletionEvidence(plan).violations.map((v) => v.code);
+
+test("E-12: a receipt recording a failed command is not completion evidence", () => {
+  const plan = livePlan();
+  plan.tasks[0].executionReceipt.exitCode = 1;
+  assert.deepEqual(codes(plan), ["completed-task-failed-receipt"]);
+});
+
+test("E-12: a receipt without a numeric exit code is not a receipt", () => {
+  for (const exitCode of [undefined, "0", null]) {
+    const plan = livePlan();
+    plan.tasks[0].executionReceipt.exitCode = exitCode;
+    assert.deepEqual(codes(plan), ["completed-task-missing-receipt"], String(exitCode));
+  }
+});
+
+test("E-12: each unadvanced-cursor checkpoint form is detected on its own", () => {
+  for (const lastCheckpoint of ["none", "", undefined]) {
+    const plan = livePlan();
+    plan.control = { cycle: 2, lastCheckpoint };
+    assert.ok(codes(plan).includes("complete-with-unadvanced-cursor"), String(lastCheckpoint));
+  }
+});
+
+test("E-12: a complete plan cannot retain pending or blocked tasks", () => {
+  for (const status of ["pending", "blocked", "in_progress"]) {
+    const plan = livePlan();
+    plan.tasks[1] = { taskId: "T002", status };
+    assert.deepEqual(codes(plan), ["complete-with-open-tasks"], status);
+  }
+});
+
+test("E-12: the receipt command must be the command the acceptance signal names", () => {
+  const plan = livePlan();
+  plan.tasks[0].acceptanceSignal = "`node --test tests/x.test.mjs` exits 0.";
+  assert.deepEqual(codes(plan), []);
+  plan.tasks[0].executionReceipt.command = "true";
+  assert.deepEqual(codes(plan), ["completed-task-receipt-command-mismatch"]);
+  // The whole signal sentence, as historical receipts record it, still matches.
+  plan.tasks[0].executionReceipt.command = plan.tasks[0].acceptanceSignal;
+  assert.deepEqual(codes(plan), []);
+});

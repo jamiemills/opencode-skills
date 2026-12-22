@@ -129,14 +129,30 @@ function resolveSuccessor(root, plansDir, plans, value) {
       return { error: `successor path escapes the plans directory (${pointer.path})` };
     const parsed = readJson(resolved);
     if (parsed.error) return { error: `successor unreadable (${pointer.path}): ${parsed.error}` };
-    return { value: parsed.value, label: pointer.path };
+    return { value: parsed.value, label: pointer.path, file: resolved };
   }
   if (typeof pointer.artifactId === "string") {
     for (const plan of plans.values())
       if (plan.value?.artifactId === pointer.artifactId)
-        return { value: plan.value, label: plan.file };
+        return { value: plan.value, label: plan.file, file: path.resolve(plansDir, plan.file) };
   }
   return { error: "successor cannot be resolved (no usable path or artifactId match)" };
+}
+
+// Follow a superseded plan's pointers to where the goal now lives. Returns the
+// files of the loop when they never reach a plan that is not itself superseded.
+function supersessionCycle(root, plansDir, plans, file, value) {
+  const seen = [path.resolve(plansDir, file)];
+  let current = value;
+  while (current?.status === "superseded") {
+    const next = resolveSuccessor(root, plansDir, plans, current);
+    if (next.error) return null;
+    if (seen.includes(next.file))
+      return seen.slice(seen.indexOf(next.file)).map((entry) => path.basename(entry));
+    seen.push(next.file);
+    current = next.value;
+  }
+  return null;
 }
 
 // Validates the active/new plan lineage under `<root>/.agents/plans`. Returns
@@ -245,8 +261,15 @@ export function validatePlanLineage({ root, cutoff = PLAN_LINEAGE_CUTOFF, tracke
 
   // Rules 2/3: terminal plans must be closed; superseded plans must forward
   // every open task identity to their successor.
+  const reportedCycles = new Set();
   for (const [file, entry] of valid) {
     const value = entry.value;
+    const cycle = supersessionCycle(root, plansDir, plans, file, value);
+    const loop = cycle?.toSorted().join(", ");
+    if (loop && !reportedCycles.has(loop)) {
+      reportedCycles.add(loop);
+      findings.push(`supersession cycle (${loop}): no live successor plan exists`);
+    }
     if (value.status === TERMINAL_TIP_STATUS) {
       const retained = blockers(value);
       if (retained.length > 0)

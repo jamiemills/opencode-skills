@@ -19,6 +19,17 @@ function isExecutionReceipt(value) {
   return isObject(value) && typeof value.command === "string" && typeof value.exitCode === "number";
 }
 
+const squash = (text) => text.replace(/\s+/g, " ").trim();
+
+// When the acceptance signal names commands in backticks, the receipt must be
+// for one of them (or quote the whole signal). A prose-only signal names no
+// command to compare against.
+function matchesSignal(command, signal) {
+  if (typeof signal !== "string") return true;
+  const named = [...signal.matchAll(/`([^`]+)`/g)].map((match) => squash(match[1]));
+  return named.length === 0 || [...named, squash(signal)].includes(squash(command));
+}
+
 // The cursor is unadvanced when no cycle has run or no checkpoint was recorded.
 function cursorUnadvanced(control) {
   return control.cycle === 0 || !control.lastCheckpoint || control.lastCheckpoint === "none";
@@ -40,15 +51,34 @@ export function evaluateCompletionEvidence(plan) {
 
   tasks.forEach((task, index) => {
     if (!isObject(task) || task.status !== "completed") return;
-    if (!isExecutionReceipt(task.executionReceipt)) {
-      push(
+    const receipt = task.executionReceipt;
+    const name = task.taskId ?? "(unknown)";
+    const reject = (code, detail) => push(code, detail, task.taskId, task.taskId ?? index);
+    if (!isExecutionReceipt(receipt)) {
+      reject(
         "completed-task-missing-receipt",
-        `completed task ${task.taskId ?? "(unknown)"} has no valid executionReceipt`,
-        task.taskId,
-        task.taskId ?? index,
+        `completed task ${name} has no valid executionReceipt`,
+      );
+    } else if (receipt.exitCode !== 0) {
+      reject(
+        "completed-task-failed-receipt",
+        `completed task ${name} has a receipt with exitCode ${receipt.exitCode}`,
+      );
+    } else if (!matchesSignal(receipt.command, task.acceptanceSignal)) {
+      reject(
+        "completed-task-receipt-command-mismatch",
+        `completed task ${name} has a receipt for a command its acceptanceSignal does not name`,
       );
     }
   });
+
+  const open = tasks.filter((task) => !isObject(task) || task.status !== "completed");
+  if (source.status === "complete" && open.length > 0) {
+    push(
+      "complete-with-open-tasks",
+      `plan is complete but task(s) ${open.map((task) => task?.taskId ?? "(unknown)").join(", ")} are not completed`,
+    );
+  }
 
   if (source.status === "complete" && cursorUnadvanced(control)) {
     push(

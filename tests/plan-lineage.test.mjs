@@ -251,3 +251,32 @@ test("digest regression: createPlanArtifact/writePlanArtifact round-trips throug
   assert.equal(read.digest, digest(payload));
   assert.equal(canonicalize(read).length > 0, true);
 });
+
+function supersessionLoop(root, pairs, open) {
+  for (const [name, successor] of pairs) {
+    const plan = supersededPlan({
+      planId: "loop-goal",
+      open,
+      successorPath: `.agents/plans/2026-09-20-${successor}-csm.json`,
+    });
+    writePlan(root, `2026-09-20-${name}-csm.json`, plan);
+  }
+}
+
+test("E-13: supersession cycles and self-supersession leave no live plan and fail", async (t) => {
+  for (const pairs of [
+    [
+      ["a", "b"],
+      ["b", "a"],
+    ],
+    [["a", "a"]],
+  ]) {
+    for (const open of [["T001"], []]) {
+      const root = await makeRepo(t);
+      supersessionLoop(root, pairs, open);
+      const report = validatePlanLineage({ root });
+      assert.equal(report.ok, false, JSON.stringify({ pairs, open }));
+      assert.match(report.findings.join("\n"), /supersession cycle/);
+    }
+  }
+});
