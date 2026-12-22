@@ -111,6 +111,27 @@ for (const backend of backends) {
     });
   });
 
+  test(`[${label}] a claimed cursor refuses a write without its issued fencing token`, async (t) => {
+    if (skip) return t.skip("node:sqlite unavailable");
+    await withStore(options, async (store) => {
+      const cursor = baseCursor({ cursorId: "cursor-fence-required" });
+      await store.saveCursor(cursor);
+      const claim = await store.claimCursor(cursor.cursorId, 1);
+      const next = { ...cursor, checkpointState: "validated" };
+      for (const fencingToken of [undefined, null, claim.fencingToken + 998, "abc", "1", 1.5])
+        await assert.rejects(
+          store.saveCursor(next, { fencingToken }),
+          (error) => error instanceof StaleFenceError,
+          String(fencingToken),
+        );
+      assert.equal(
+        (await store.loadCursor(cursor.cursorId)).checkpointState,
+        cursor.checkpointState,
+      );
+      await store.saveCursor(next, { fencingToken: claim.fencingToken });
+    });
+  });
+
   test(`[${label}] dispatch intents reject stale and unissued fencing tokens`, async (t) => {
     if (skip) return t.skip("node:sqlite unavailable");
     await withStore(options, async (store) => {

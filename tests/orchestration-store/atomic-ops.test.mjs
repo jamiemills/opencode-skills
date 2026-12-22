@@ -97,11 +97,14 @@ for (const backend of backends) {
     await withStore(options, async (store) => {
       const cursor = baseCursor({ cursorId: "cursor-history" });
       await store.saveCursor(cursor);
-      await store.claimCursor(cursor.cursorId, 1);
+      const claim = await store.claimCursor(cursor.cursorId, 1);
       const first = await store.appendEvent(cursor.cursorId, "node-note", { step: 1 });
       const second = await store.appendEvent(cursor.cursorId, "node-note", { step: 2 });
       assert.ok(second.sequence > first.sequence);
-      await store.saveCursor({ ...cursor, checkpointState: "validated" });
+      await store.saveCursor(
+        { ...cursor, checkpointState: "validated" },
+        { fencingToken: claim.fencingToken },
+      );
       const history = await store.getHistory(cursor.cursorId);
       assert.ok(history.length >= 4);
       const sequences = history.map((event) => event.sequence);
