@@ -15,6 +15,10 @@ const WORKER_STATES = new Set([
   "unknown",
 ]);
 
+// Once a worker reaches one of these, only a retry, a replay or a later attempt
+// moves it again.
+const TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+
 const syntheticWorkerId = (key) =>
   `worker-${createHash("sha256").update(String(key)).digest("hex").slice(0, 16)}`;
 
@@ -32,7 +36,7 @@ function newRow(key) {
   };
 }
 
-function advance(row, event) {
+function advance(row, event, newAttempt) {
   const type = event.eventType;
   if (type === "worker.heartbeat" || type === "worker.progress") {
     row.heartbeatAt = event.timestamp ?? row.heartbeatAt;
@@ -40,6 +44,13 @@ function advance(row, event) {
     if (typeof activity === "string") row.activity = activity;
     return;
   }
+  const restarts = type === "worker.retrying" || type === "worker.replayed";
+  if (TERMINAL_STATES.has(row.state) && !restarts && !newAttempt) {
+    if (type.startsWith("tool.") || type.startsWith("invocation.")) row.activity = type;
+    return;
+  }
+  if (newAttempt && TERMINAL_STATES.has(row.state)) row.state = "queued";
+  // tool.* and invocation.* describe steps inside a worker, not the worker.
   switch (type) {
     case "worker.retrying":
       row.state = "retrying";
@@ -51,14 +62,10 @@ function advance(row, event) {
       row.state = "cancelled";
       break;
     case "worker.failed":
-    case "invocation.failed":
-    case "tool.failed":
       row.state = "failed";
       break;
     case "worker.completed":
     case "task.completed":
-    case "invocation.completed":
-    case "tool.completed":
       row.state = "completed";
       break;
     case "task.blocked":
@@ -100,8 +107,9 @@ export function createWorkerStateReducer() {
     if (typeof event.workerId === "string") row.workerId = event.workerId;
     if (typeof event.taskId === "string") row.taskId = event.taskId;
     if (typeof event.payload?.skill === "string") row.skill = event.payload.skill;
-    if (Number.isInteger(event.attempt)) row.attempt = Math.max(row.attempt, event.attempt);
-    advance(row, event);
+    const newAttempt = Number.isInteger(event.attempt) && event.attempt > row.attempt;
+    if (newAttempt) row.attempt = event.attempt;
+    advance(row, event, newAttempt);
   }
 
   function applyEvents(events, options = {}) {

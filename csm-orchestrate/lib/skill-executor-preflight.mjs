@@ -200,7 +200,13 @@ export function resolveEffectiveIsolation({
   // that runs a weaker (trusted) route must be able to override the static
   // verified-sandbox declaration without being refused.
   const required = report?.required ?? report?.isolation ?? declared ?? isolation;
-  const attestation = report?.attestation ?? capability?.execution?.attestation ?? "none";
+  // A declared attestation requirement belongs to the declared tier: it holds
+  // unless the report legitimately runs a weaker tier, and a report cannot
+  // waive it otherwise.
+  const lowered = ISOLATION_RANK[required] < ISOLATION_RANK[declared];
+  const declaredAttestation = lowered ? null : (capability?.execution?.attestation ?? null);
+  const attestation =
+    declaredAttestation === "required" ? "required" : (report?.attestation ?? "none");
   return {
     isolation,
     required,
@@ -269,6 +275,18 @@ export function isolationGate({
       failure: blocked(
         ISOLATION_FAILURE_CODE,
         `${skill}: required ${resolved.required} isolation is not satisfied by effective ${resolved.isolation}`,
+      ),
+    };
+  // Only a verified sandbox is attested: by the runtime that starts it, or by
+  // the evidence checked above.
+  if (resolved.attestation === "required" && resolved.isolation !== VERIFIED_SANDBOX)
+    return {
+      ok: false,
+      enabled: true,
+      ...resolved,
+      failure: blocked(
+        ISOLATION_FAILURE_CODE,
+        `${skill}: required attestation is not available for effective ${resolved.isolation}`,
       ),
     };
   return { ok: true, enabled: true, ...resolved };
