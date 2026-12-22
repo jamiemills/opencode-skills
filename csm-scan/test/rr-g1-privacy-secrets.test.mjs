@@ -158,3 +158,123 @@ test("X-G2a-3 a SARIF file with 3000 located results projects", () => {
   });
   assert.equal(projection.resultCount, 3000);
 });
+
+const SHAPES = [
+  ["Slack App Token", `${"xa"}pp-1-A012-1234567890-${"a1b2c3d4".repeat(6)}`],
+  ["OpenAI API Key", `${"sk-"}proj-${"a1B2".repeat(10)}`],
+  ["Anthropic API Key", `${"sk-"}ant-api03-${"a1B2".repeat(10)}`],
+  ["Google API Key", `${"AI"}za${"a1B2c".repeat(7)}`],
+];
+
+for (const [name, token] of SHAPES) {
+  test(`X-F-2 ${name} is detected and redacted`, () => {
+    const family = SECRET_TOKEN_FAMILIES.find((entry) => entry.name === name);
+    assert.ok(family?.re.test(`key ${token}`), "not detected");
+    for (const text of [`use ${token} now`, `dir_${token}`]) {
+      const out = redactArtifactValue(text);
+      assert.ok(!out.includes(token.slice(8)), out);
+      assertArtifactRedacted(out);
+    }
+  });
+}
+
+test("X-F-2 command-line passwords are redacted", () => {
+  for (const [text, expected] of [
+    [`mysql -p${PW}`, "mysql -p[redacted]"],
+    [`mysqldump -h db -u root -p${PW} app`, "mysqldump -h db -u root -p[redacted] app"],
+    [
+      `mysql -e "select 1; select 2" -p'my ${PW}' db`,
+      `mysql -e "select 1; select 2" -p[redacted] db`,
+    ],
+    [`tool --password ${PW}`, "tool --password [redacted]"],
+    ["tool --password correcthorse", "tool --password [redacted]"],
+    ["tool --password correcthorse --user x", "tool --password [redacted] --user x"],
+    [`tool --password "my ${PW}" -x`, "tool --password [redacted] -x"],
+  ]) {
+    const out = redactArtifactValue(text);
+    assert.equal(out, expected);
+    assertArtifactRedacted(out);
+  }
+  for (const text of [`tool --password=${PW}`, `tool --password="my ${PW}"`]) {
+    const out = redactArtifactValue(text);
+    assert.ok(!out.includes(PW) && !out.includes("my "), out);
+  }
+});
+
+test("X-F-2 text that is not a password or key is unchanged", () => {
+  for (const text of [
+    "Pass the --password flag to set it",
+    "--password",
+    "tool --password --user x",
+    "tool --password ${DB_PASS}",
+    'tool --password "$DB_PASS"',
+    "tool --password-stdin < file",
+    "mysql -p",
+    "mysql -p$DB_PASS app",
+    "mysql -P 3306 -h db",
+    "mysql -p app",
+    "ssh -p 2222 host",
+    "docker run -p8080:80 web",
+    "mysql -h db && mkdir -p build/out",
+    "mysql-client -pabc",
+    "sk-learn sk-1234 task-ant-colony-simulation-with-many-agents",
+    `risk-proj-${"a".repeat(30)}`,
+  ]) {
+    assert.equal(redactArtifactValue(text), text);
+  }
+});
+
+// X-G2b-1: repeated prefixes must not make a match attempt per prefix.
+const timed = (re, text) => {
+  const start = performance.now();
+  re.test(text);
+  return performance.now() - start;
+};
+
+for (const [name, unit] of [
+  ["JWT Token", "eyJ"],
+  ["GitHub Token", "ghp_"],
+  ["GitHub Token", "github_pat"],
+  ["Generic Token", " "],
+  ["Generic API Key", " "],
+  ["Heroku API Key", " "],
+  ["Docker Registry Password", " "],
+  ["Slack App Token", "xapp-1-"],
+  ["OpenAI API Key", "-sk-proj-"],
+  ["Anthropic API Key", "-sk-ant-"],
+  ["Google API Key", "-AIza"],
+]) {
+  test(`X-G2b-1 ${name} stays linear on repeated ${JSON.stringify(unit)}`, () => {
+    const lead = {
+      "Generic Token": "token",
+      "Generic API Key": "api_key",
+      "Heroku API Key": "heroku api key",
+      "Docker Registry Password": "docker password",
+    }[name];
+    const { re } = SECRET_TOKEN_FAMILIES.find((entry) => entry.name === name);
+    const text = (size) => (lead ?? "") + unit.repeat(Math.ceil(size / unit.length));
+    const small = timed(re, text(40_000));
+    const large = timed(re, text(80_000));
+    // Quadratic growth is four times; the floor keeps timer noise out.
+    assert.ok(large < Math.max(250, small * 3), `${small.toFixed(0)} -> ${large.toFixed(0)} ms`);
+    assert.ok(timed(re, text(1024 * 1024)) < 2000);
+  });
+}
+
+const familyRe = (name) => SECRET_TOKEN_FAMILIES.find((entry) => entry.name === name).re;
+
+test("X-G2b-1 glued and prefixed JWT and GitHub tokens keep their full span", () => {
+  const jwt = `eyJ${"a".repeat(12)}.${"b".repeat(12)}.${"c".repeat(12)}`;
+  const gh = `${"gh"}p_${"x".repeat(36)}`;
+  for (const [name, text, span] of [
+    ["JWT Token", `prefix${jwt} end`, jwt],
+    ["JWT Token", `eyJxx-${jwt}`, `eyJxx-${jwt}`],
+    ["JWT Token", `a.${jwt}`, jwt],
+    ["GitHub Token", `prefix${gh}`, gh],
+    ["GitHub Token", `ghp_-${gh}`, gh],
+    ["GitHub Token", `${"gh"}p_x: ${"y".repeat(40)}`, `${"gh"}p_x: ${"y".repeat(40)}`],
+    ["GitHub Token", `ghs_ghp_old: ${"y".repeat(40)}`, `ghs_ghp_old: ${"y".repeat(40)}`],
+  ]) {
+    assert.equal(text.match(familyRe(name))?.[0], span, text);
+  }
+});

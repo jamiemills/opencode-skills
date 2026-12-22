@@ -206,6 +206,19 @@ const SECRET_SPANS = Object.freeze([
     /(?<![A-Za-z0-9._%+-])(?!git@[A-Za-z0-9.-]+:)[A-Za-z0-9._%+-]+@(?!\d+x\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
     redacted,
   ],
+  // X-F-2: passwords given on a command line. Not token families: they are
+  // redacted, but too loose to report as findings. `mysql -p<password>` takes
+  // no space (`-p dbname` prompts); quoted arguments are stepped over.
+  [
+    /(\b(?:mysql|mysqldump|mysqladmin|mariadb)(?![\w-])(?:"[^"\n]{0,256}"|'[^'\n]{0,256}'|[^\n;&|"']){0,256}?[ \t]-p)(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|[^\s"'`;&|<>()$[\]{}][^\s"'`;&|<>()]*)/g,
+    (_match, command) => `${command}[redacted]`,
+  ],
+  // `--password=value`, a quoted value, or a separate word that holds a digit
+  // or symbol or ends the command; "the --password flag to set" is prose.
+  [
+    /(--password(?:=|[ \t]+(?=["']|[^\s"'`;&|]*[0-9!@#%^*+=~_]|[^\s"'`;&|]+[ \t]*(?:$|[;&|]|-{1,2}[A-Za-z]))))(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|[^\s"'`;&|<>()$[\]{}-][^\s"'`;&|<>()]*)/gm,
+    (_match, option) => `${option}[redacted]`,
+  ],
   [global(SECRET), redacted],
   // `MY_PASSWORD=value cmd`: `\b` in SECRET fails after `_`, and a script
   // value needs no digit to be a secret.
