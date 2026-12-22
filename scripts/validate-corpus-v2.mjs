@@ -17,8 +17,14 @@
 // records: those are new-plan authoring rules, and rewriting legacy journals to
 // satisfy them would destroy evidence. See the T003 report for this residual.
 //
+// It also validates the two other schema-declaring output classes: research
+// records (.agents/research/*-research.json) and review findings
+// (.agents/reviews/*-review.json). Each must declare its canonical schema and
+// pass it; the legacy files that do not are listed one by one below.
+//
 // Usage: node scripts/validate-corpus-v2.mjs [--quiet]
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,24 +40,99 @@ const BUILD_V2 = "csm-build-state/2";
 // but the exclusion is derived from the plan path so a later run stays safe.
 const EXCLUDED_PLANS = new Set([".agents/plans/2026-09-14-csm-completion-fixes-csm.json"]);
 
+// Output classes validated against one canonical schema. Only the top level of
+// each directory: artifacts/ holds free-form supporting data.
+const OUTPUT_CLASSES = Object.freeze([
+  { pattern: /^\.agents\/research\/[^/]+-research\.json$/, schema: "csm-research/1" },
+  { pattern: /^\.agents\/reviews\/[^/]+-review\.json$/, schema: "csm-review-findings/1" },
+]);
+
+// Legacy records that fail (or never declared) their class schema. .agents/**
+// is a historical record and is not rewritten. Each entry is pinned to the
+// file's exact bytes: an edited or new file is validated like any other.
+const LEGACY_OUTPUT_EXEMPTIONS = new Map([
+  // citation referenceId does not match the ref-* pattern.
+  [
+    ".agents/research/2026-08-27-csm-orchestrate-three-pass-20260827t234500z-b2c3d4e5f6a1-research.json",
+    "80eefa532bf1f93c75880ea15758ee1767341e859374c7bdcba2715368f328b2",
+  ],
+  // sections predate the required detailSections.
+  [
+    ".agents/research/2026-08-30-orchestrate-without-opencode-20260830t120000z-research.json",
+    "4aacfe61c87aba34600abd7e2a488069f8926db64f4e5484ac81487044790a31",
+  ],
+  // sections predate the required detailSections.
+  [
+    ".agents/research/2026-08-30-remove-opencode-plan-assurance-20260830t140000z-research.json",
+    "71dff6620148ae5bb13699488a05d86eb17c59977f0451a72dc498cdce689a8e",
+  ],
+  // sections predate the required detailSections.
+  [
+    ".agents/research/2026-08-31-build-all-orchestrate-adapters-20260831t040000z-research.json",
+    "d0d37bbbfd9166e75c75c9eb6214e4048e6c5ecd6eb65d0a736adf3ee528292f",
+  ],
+  // written without the required sections and related fields.
+  [
+    ".agents/research/2026-09-06-orchestrate-request-router-20260906t222553z-4f3a9b2c1d8e-research.json",
+    "ab6bc88aff60dd1d3e065097b426edbccf477c3e9e95ac37616ef95c973e5b45",
+  ],
+  // ownership.collisionPolicy predates the current constant.
+  [
+    ".agents/reviews/2026-08-27-csm-orchestrate-approach-review-20260827t130000z-a1b2c3d4e5f6-review.json",
+    "05f794183a03682450a56688f6251756f493e5f33dbd48376418efcc85efe64a",
+  ],
+  // carries properties (coverage, ...) the closed schema rejects.
+  [
+    ".agents/reviews/2026-09-06-opencode-skills-20260906t091407z-6e281cd9-review.json",
+    "976cfb77c2f7041207f19e55a8b7e9617de3436a444ac984fe283644fc967379",
+  ],
+  // declares csm-deep-research/1, which has no registered schema.
+  [
+    ".agents/research/2026-09-06-feature-branch-worthiness-20260906t165335z-36901387fcf6-research.json",
+    "8399fcbb8a404ce2e7e9da0efade544f8db48ee3f5e33e408a5b04efff47e115",
+  ],
+  // declares no schema.
+  [
+    ".agents/research/2026-09-06-orchestrate-skill-dispatch-gap-research.json",
+    "f5bedee0ac083524817deae43353035e3397e2d65bc9b19f5b09e517a6332d51",
+  ],
+  // declares csm-deep-research/1, which has no registered schema.
+  [
+    ".agents/research/2026-09-06-parallelism-consolidated-change-set-20260906t172253z-1b1735fe8130-research.json",
+    "960320718d976eee6dfe6f378d013ec4d77b516609fc3620b0fb0c45ebbd60dc",
+  ],
+  // declares no schema.
+  [
+    ".agents/research/2026-09-06-parallelism-foundations-20260906t162030z-b057b2e795cd-research.json",
+    "954db007ec01a1e463d47c512c0a1766fb627f09e4de534e3db1faec53076664",
+  ],
+  // declares csm-deep-research/1, which has no registered schema.
+  [
+    ".agents/research/2026-09-06-progress-tracking-not-displayed-20260906t061208z-6c2e9293a705-research.json",
+    "302f9294ae30b1a4d248350606897c9f0d9bc6a859ef9f9972991ac78a604bc6",
+  ],
+]);
+
 const RUN_ID_RE = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 const PLAN_SCHEMA_RE = /^csm-plan\/[1-9][0-9]*$/;
 const BUILD_SCHEMA_RE = /^csm-build-state\/[1-9][0-9]*$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
-const git = (args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" });
+const git = (args) =>
+  execFileSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+// -z keeps git from C-quoting non-ASCII names.
+const trackedFiles = (pathspecs) =>
+  git(["ls-files", "-z", "--", ...pathspecs])
+    .split("\0")
+    .filter(Boolean);
 const nonEmpty = (value) => typeof value === "string" && value.trim() !== "";
 
 function enumerateCorpus() {
-  const listed = git([
-    "ls-files",
+  const listed = trackedFiles([
     ".agents/plans/*.json",
     ".agents/csm-build-state/*.json",
     ".agents/builds/*.json",
-  ])
-    .trim()
-    .split("\n")
-    .filter(Boolean);
+  ]);
   const builds = listed.filter(
     (file) => file.startsWith(".agents/csm-build-state/") || file.startsWith(".agents/builds/"),
   );
@@ -123,6 +204,49 @@ function migrationErrors(file, record, baseline) {
   return errors;
 }
 
+function validateOutputRecords(registry) {
+  const files = trackedFiles([".agents/research/*.json", ".agents/reviews/*.json"]);
+  const failures = [];
+  let validated = 0;
+  let exempt = 0;
+  for (const file of files) {
+    const outputClass = OUTPUT_CLASSES.find(({ pattern }) => pattern.test(file));
+    if (!outputClass) continue;
+    const errors = [];
+    try {
+      const bytes = readFileSync(resolve(ROOT, file));
+      if (LEGACY_OUTPUT_EXEMPTIONS.get(file) === createHash("sha256").update(bytes).digest("hex")) {
+        exempt += 1;
+        continue;
+      }
+      validated += 1;
+      const record = parseJson(bytes.toString("utf8"));
+      if (record.schema !== outputClass.schema) {
+        errors.push(
+          `schema must be ${outputClass.schema} (got ${JSON.stringify(record.schema ?? null)})`,
+        );
+      } else {
+        errors.push(...schemaErrors(registry, outputClass.schema, record));
+      }
+    } catch (error) {
+      errors.push(`unreadable: ${error.message}`);
+    }
+    if (errors.length) failures.push({ file, errors });
+  }
+  return { validated, exempt, failures };
+}
+
+function schemaErrors(registry, schema, record) {
+  const structural = registry.validate(schema, record);
+  if (structural.valid) return [];
+  return structural.errors.map(
+    (error) =>
+      `${error.instancePath || "/"} ${error.message}${
+        error.params?.additionalProperty ? ` (${error.params.additionalProperty})` : ""
+      }`,
+  );
+}
+
 async function main() {
   const quiet = process.argv.includes("--quiet");
   const registry = await loadSchemaRegistry({ root: ROOT });
@@ -154,14 +278,7 @@ async function main() {
         errors.push(
           `schemaRevision must be ${wantRevision} for ${schema} (got ${JSON.stringify(record.schemaRevision)})`,
         );
-      const structural = registry.validate(schema, record);
-      if (!structural.valid)
-        for (const error of structural.errors)
-          errors.push(
-            `${error.instancePath || "/"} ${error.message}${
-              error.params?.additionalProperty ? ` (${error.params.additionalProperty})` : ""
-            }`,
-          );
+      errors.push(...schemaErrors(registry, schema, record));
       errors.push(...supersessionErrors(record, schema));
       if (!isV1 && record.status === "superseded") {
         supersededCount += 1;
@@ -194,7 +311,13 @@ async function main() {
     if (errors.length) failures.push({ file, errors });
   }
 
+  const outputs = validateOutputRecords(registry);
+  failures.push(...outputs.failures);
+
   if (!quiet) {
+    console.log(
+      `outputs: ${outputs.validated} research/review records validated, ${outputs.exempt} legacy exemptions`,
+    );
     console.log(`corpus: ${files.length} records (${excluded.length} excluded)`);
     console.log(`excluded: ${excluded.join(", ") || "(none)"}`);
     console.log(`superseded: ${supersededCount}`);
