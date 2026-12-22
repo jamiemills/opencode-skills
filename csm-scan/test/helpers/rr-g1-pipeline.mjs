@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import "./rr-g1-isolate-config.mjs";
 import { runExpandedPipeline } from "../../lib/scan/pipeline/run.mjs";
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/scan.mjs");

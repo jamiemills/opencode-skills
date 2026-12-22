@@ -16,6 +16,7 @@
 // Scope (own-only): this test file. No production, baseline, or other test is
 // edited.
 
+import "./helpers/rr-g1-isolate-config.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";

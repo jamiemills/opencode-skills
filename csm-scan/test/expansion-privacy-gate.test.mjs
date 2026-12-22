@@ -28,6 +28,7 @@
 // Scope (own-only): this test file. No production, baseline, or other test is
 // edited.
 
+import "./helpers/rr-g1-isolate-config.mjs";
 import assert from "node:assert/strict";
 import { CANARIES, SARIF, SBOM } from "./helpers/privacy-fixtures.mjs";
 import { execFile } from "node:child_process";

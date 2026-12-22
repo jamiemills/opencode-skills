@@ -1,3 +1,4 @@
+import "./helpers/rr-g1-isolate-config.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";

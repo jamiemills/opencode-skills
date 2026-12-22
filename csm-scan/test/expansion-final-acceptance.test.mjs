@@ -61,6 +61,7 @@
 // Scope (own-only): this test file, `SKILL.md`, and the T228 evidence record.
 // No production, baseline, contract, or other test is edited.
 
+import "./helpers/rr-g1-isolate-config.mjs";
 import assert from "node:assert/strict";
 import { CANARIES, SARIF, SBOM } from "./helpers/privacy-fixtures.mjs";
 import { execFile, spawn } from "node:child_process";

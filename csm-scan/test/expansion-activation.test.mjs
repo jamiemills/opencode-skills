@@ -16,6 +16,7 @@
 //     only below-threshold dimensions.
 //   - Determinism: fixed clock produces byte-identical repeated runs.
 
+import "./helpers/rr-g1-isolate-config.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

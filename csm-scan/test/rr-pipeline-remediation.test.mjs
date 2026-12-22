@@ -3,6 +3,7 @@
 //
 // Every secret-shaped string is assembled at runtime from fragments.
 
+import "./helpers/rr-g1-isolate-config.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
