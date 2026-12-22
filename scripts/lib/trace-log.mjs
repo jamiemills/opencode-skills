@@ -119,9 +119,9 @@ const AUTH_HEADER_RE = new RegExp(
 // flag, perhaps after some punctuation: running on would consume that name, its
 // own pattern would never run and its secret would stay. The gap before the name
 // is narrow and cannot eat a line break, which keeps matching linear.
-const NEXT_SECRET = String.raw`(?<!\\)\\+[nr](?:\\+t)*(?:\$[A-Za-z]{1,16}:|[^A-Za-z0-9_.\s,;&}"'\\-]{0,8})(?:\\?["'])?(?:${SECRET_FLAG}(?![A-Za-z0-9-])|(?:${SECRET_NAMES})${NAME_END})`;
+const NEXT_SECRET = String.raw`(?<!\\)\\+(?:[nr](?:\\+t)*|t)(?:\$[A-Za-z]{1,16}:|[^A-Za-z0-9_.\s,;&}"'\\-]{0,8})(?:\\?["'])?(?:${SECRET_FLAG}(?![A-Za-z0-9-])|(?:${SECRET_NAMES})${NAME_END})`;
 // A quoted (possibly JSON-escaped) value, else a bare run.
-const VALUE = String.raw`(\\"[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?:\\?["'])?(?:(?!${NEXT_SECRET})[^\s,;&}"'])+)`;
+const VALUE = String.raw`(\\"[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?:\\?["'])?(?:[^\s,;&}"'\\]+|(?!${NEXT_SECRET})\\)+)`;
 const SEPARATOR = String.raw`((?:\\?["'])?${SPACE}*[:=]${NOT_NEXT_NAME}${SPACE}*)`;
 const START = String.raw`(?:(?<![A-Za-z0-9_.-])|${ESCAPE})`;
 const ASSIGNMENT_RE = new RegExp(`${START}(${ASSIGNMENT_NAME})${SEPARATOR}${VALUE}`, "g");

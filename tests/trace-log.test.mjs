@@ -974,6 +974,25 @@ test("a token on the line after Bearer is still redacted", async () => {
   }
 });
 
+test("two secrets on one line joined by an escaped tab are both redacted", async () => {
+  const [a, b] = [fake(1), fake(2)];
+  const texts = [
+    `pwd: ${a}\\ttoken: ${b}`,
+    `pwd=${a}\\tpassword="${b}"`,
+    `password: ${a}\\tapi_key=${b}`,
+    `login --token ${a}\\tpwd: ${b}`,
+  ];
+  for (const text of texts) {
+    for (const justification of [text, JSON.stringify({ c: text })]) {
+      const out = (await traced({ justification })).justification;
+      assert.doesNotMatch(out, /FAKEvalue/, justification);
+    }
+  }
+  // A tab escape that opens no secret name stays inside its value.
+  const kept = (await traced({ justification: "password=C:\\temp\\tools\\x" })).justification;
+  assert.equal(kept, "password=[REDACTED]");
+});
+
 test("an escape inside a secret or a Windows path does not expose its tail", async () => {
   for (const text of ["password=C:\\new\\rest\\nope", "pwd: ab\\ncd\\r\\nef", "token=ab\\nkey"]) {
     const { justification } = await traced({ justification: text });
