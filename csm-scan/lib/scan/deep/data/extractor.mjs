@@ -1197,6 +1197,13 @@ function pythonClassBlocks(text) {
         continue;
       }
       const nextIndent = next.match(/^ */)[0].length;
+      // A comment at or left of the `class` column does not end the body
+      // (X-G1-4). It is kept as an empty line: commented-out code is not code.
+      if (nextIndent <= indent && next.trimStart().startsWith("#")) {
+        body.push("");
+        cursor++;
+        continue;
+      }
       if (nextIndent > indent) {
         body.push(next);
         cursor++;

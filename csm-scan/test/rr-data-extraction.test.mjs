@@ -483,3 +483,50 @@ test("G1-18: SQL late in the alphabet is read ahead of low-priority source", asy
     assert.equal(findings.searchSpace.omittedCount, 10);
   });
 });
+
+// ---------------------------------------------------------------------------
+// X-G1-2, X-G1-4 — Django one-to-one relations and column-0 comments
+// ---------------------------------------------------------------------------
+
+test("X-G1-2: every OneToOneField form gives a relation and an edge", () => {
+  for (const field of [
+    "models.OneToOneField('Tag', on_delete=1)",
+    "models.OneToOneField(to='Tag', on_delete=1)",
+    "models.OneToOneField(Tag, on_delete=models.CASCADE)",
+  ]) {
+    const result = extract(
+      "app/models.py",
+      `from django.db import models\nclass Tag(models.Model):\n    n = models.TextField()\nclass P(models.Model):\n    b = ${field}\n`,
+    );
+    const model = buildDataModel(result);
+    assert.deepEqual(
+      model.edges.map(({ from, to, kind }) => `${from}>${to}:${kind}`),
+      ["P>Tag:one_to_one"],
+      field,
+    );
+    assert.deepEqual(signatures({ records: model.relations }, "relation"), ["P:Tag:one_to_one"]);
+    assert.deepEqual(model.diagnostics, [], field);
+  }
+});
+
+test("X-G1-4: a column-0 comment does not end a model class", () => {
+  const sa = extract(
+    "app/models.py",
+    "class U(Base):\n    __tablename__ = 'u'\n    id = Column(Integer)\n# legacy\n#\n    name = Column(String)\n",
+  );
+  assert.deepEqual(signatures(sa, "field"), ["u:id", "u:name"]);
+  assert.equal(lineOf(sa, "u:name"), 6);
+  const django = extract(
+    "app/models.py",
+    "from django.db import models\nclass U(models.Model):\n    a = models.TextField()\n# legacy\n    name = models.TextField()\n",
+  );
+  assert.deepEqual(signatures(django, "field"), ["U:a", "U:name"]);
+});
+
+test("X-G1-4: a commented-out column after a plain class does not make it a model", () => {
+  const result = extract(
+    "app/models.py",
+    "class Helper:\n    pass\n# id = Column(Integer)\n\nclass Other:\n    pass\n",
+  );
+  assert.deepEqual(signatures(result, "entity"), []);
+});

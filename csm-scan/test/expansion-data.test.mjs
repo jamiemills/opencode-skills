@@ -170,6 +170,7 @@ test("T212 model: limits and category snapshot are exact and frozen", () => {
     "has_many",
     "has_one",
     "many_to_many",
+    "one_to_one",
     "migration_predecessor",
   ]);
   assert.equal(Object.isFrozen(DATA_LIMITS), true);
