@@ -1088,18 +1088,19 @@ test("T215 scanner: an ADR with a multi-word status never crashes and peers surv
 
 test("T215 scanner: malformed peers never erase valid evidence", async () => {
   const files = {
-    ".github/CODEOWNERS": "* @global\n*.js @js-team\n",
-    "docs/CODEOWNERS": "!docs/ @x\n*.js\n",
+    ".github/CODEOWNERS": "* @global\n*.js @js-team\n!docs/ @x\n*.md\n",
+    // Ignored by GitHub because `.github/CODEOWNERS` takes precedence.
+    "docs/CODEOWNERS": "* @x\n",
     "CODE_OF_CONDUCT.md": "code",
   };
   await withFixture("gov-malformed", files, async (dir) => {
     const { findings } = await scan(dir, {}, inertGitBroker());
-    assert.equal(findings.ownership.files, 2);
+    assert.equal(findings.ownership.files, 1);
     assert.equal(findings.summary.patterns, 2);
     assert.ok(findings.entries.some(({ path }) => path === ".github/CODEOWNERS"));
     const reasons = findings.diagnostics.map(({ reason }) => reason).toSorted();
-    assert.deepEqual(reasons, ["NO_OWNERS", "PATTERN_UNSUPPORTED"]);
-    assert.equal(findings.summary.diagnostics, 2);
+    assert.deepEqual(reasons, ["NO_OWNERS", "PATTERN_UNSUPPORTED", "SHADOWED"]);
+    assert.equal(findings.summary.diagnostics, 3);
   });
 });
 

@@ -41,7 +41,7 @@ export const CODEOWNERS_MAX_LINE = 512;
 export const CODEOWNERS_MAX_PATTERN = 200;
 
 const OWNER_INDIVIDUAL = /^@[A-Za-z0-9](?:[A-Za-z0-9._-]{0,38})$/;
-const OWNER_TEAM = /^@[A-Za-z0-9](?:[A-Za-z0-9._-]{0,38})\/[A-Za-z0-9-]{1,39}$/;
+const OWNER_TEAM = /^@[A-Za-z0-9](?:[A-Za-z0-9._-]{0,38})\/[A-Za-z0-9_-]{1,39}$/;
 const OWNER_EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 const COMPILED_CACHE = new Map();
@@ -150,6 +150,8 @@ function splitCodeownersTokens(raw) {
       escaped = false;
     } else if (ch === "\\") {
       escaped = true;
+    } else if (ch === "#" && current.length === 0) {
+      break; // an unescaped `#` starting a token begins a trailing comment
     } else if (ch === " " || ch === "\t") {
       if (current.length > 0) {
         tokens.push(current);
