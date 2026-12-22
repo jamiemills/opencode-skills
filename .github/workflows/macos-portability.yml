@@ -1,0 +1,45 @@
+name: macOS portability smoke
+
+# Informational: surfaces macOS path and tmpdir breakage that the Linux jobs in
+# ci.yml cannot see. It is a separate workflow, and not a job of CI, because a
+# job that GitHub cancels for lack of a hosted macOS runner fails the whole run
+# it belongs to, even with continue-on-error. Nothing here is a required check.
+
+on:
+  push:
+    # Same filter as ci.yml: worktree branches are merged to main serially.
+    branches-ignore:
+      - "wt/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-portability:
+    name: macOS portability smoke
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install pinned pnpm through Corepack
+        env:
+          COREPACK_DEFAULT_TO_LATEST: 0
+        run: |
+          corepack install --global pnpm@10.34.5
+          test "$(pnpm --version)" = "10.34.5"
+      - name: Install dependencies without lifecycle scripts
+        run: make install
+      - name: Run portability smoke suites
+        run: make test-macos-portability
+      - name: Verify generated mirrors are fresh
+        run: make regen-check

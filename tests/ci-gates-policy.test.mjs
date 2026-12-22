@@ -114,18 +114,28 @@ test("J-02: test-deterministic fails when two packs differ", async () => {
   assert.notEqual(result.status, 0);
 });
 
-test("J-05c: an informational macOS job runs the portability smoke subset", async () => {
-  const workflow = await read(".github/workflows/ci.yml");
+test("J-05c: an informational macOS workflow runs the portability smoke subset", async () => {
+  // Its own workflow: a macOS job GitHub cancels for lack of a hosted runner
+  // fails the run it belongs to, even with continue-on-error.
+  const ci = await read(".github/workflows/ci.yml");
+  assert.equal(jobBlock(ci, "macos-portability"), null, "ci.yml must not hold the macOS job");
+  assert.doesNotMatch(ci, /runs-on: macos-/);
+  assert.doesNotMatch(jobBlock(ci, "required"), /macos/);
+  const workflow = await read(".github/workflows/macos-portability.yml");
+  assert.match(
+    workflow,
+    /^on:\n {2}push:\n(?: {4}#.*\n)* {4}branches-ignore:\n {6}- "wt\/\*\*"\n {2}pull_request:\n/m,
+  );
+  assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
   const job = jobBlock(workflow, "macos-portability");
-  assert.ok(job, "ci.yml must define the macos-portability job");
+  assert.ok(job, "macos-portability.yml must define the macos-portability job");
   assert.match(job, /runs-on: macos-\d+/);
   assert.match(job, /permissions:\n\s+contents: read/);
   assert.match(job, /timeout-minutes: \d+/);
-  assert.match(job, /continue-on-error: true/);
+  assert.doesNotMatch(job, /continue-on-error/, "a failure must show on this workflow");
   assert.match(job, /run: make test-macos-portability\n/);
   assert.match(job, /run: make regen-check(\n|$)/);
   for (const use of job.match(/uses: \S+/g)) assert.match(use, /@[0-9a-f]{40}$/);
-  assert.doesNotMatch(jobBlock(workflow, "required"), /macos/);
   const recipe = dryRun("test-macos-portability");
   for (const file of [
     "tests/durable-json-safety.test.mjs",

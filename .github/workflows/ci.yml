@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+# The macOS portability smoke runs from its own workflow
+# (.github/workflows/macos-portability.yml). It is kept out of this one so that
+# a hosted macOS runner that is never allocated cannot turn this run red.
+
 jobs:
   frozen-install:
     name: Frozen install
@@ -293,37 +297,6 @@ jobs:
           test "$DEPENDENCY_AUDIT_RESULT" = success
           test "$GATES_RESULT" = success
           test "$ADAPTER_INTEGRATIONS_RESULT" = success
-
-  # Informational only (deliberately absent from `required.needs`): surfaces
-  # macOS path and tmpdir breakage that the Linux jobs cannot see.
-  macos-portability:
-    name: macOS portability smoke
-    runs-on: macos-15
-    continue-on-error: true
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Set up Node 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version-file: .node-version
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install pinned pnpm through Corepack
-        env:
-          COREPACK_DEFAULT_TO_LATEST: 0
-        run: |
-          corepack install --global pnpm@10.34.5
-          test "$(pnpm --version)" = "10.34.5"
-      - name: Install dependencies without lifecycle scripts
-        run: make install
-      - name: Run portability smoke suites
-        run: make test-macos-portability
-      - name: Verify generated mirrors are fresh
-        run: make regen-check
 
   node24-canary:
     runs-on: ubuntu-24.04
