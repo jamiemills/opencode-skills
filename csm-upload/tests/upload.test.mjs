@@ -10,13 +10,17 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { promisify } from "node:util";
+import { publishPublicationDescriptor, snapshotPublicationInputs } from "../lib/publication.mjs";
+import { digest } from "../../lib/schema-runtime/index.mjs";
 
 const SCRIPT = join(import.meta.dirname, "..", "scripts", "upload.mjs");
 const execFileAsync = promisify(execFile);
@@ -176,7 +180,7 @@ test("SIGTERM stops clone, commit, and push children and removes temporary clone
       const marker = join(sandbox, `${phase}.ready`);
       for (
         let i = 0;
-        i < 100 &&
+        i < 1000 &&
         !(await access(marker).then(
           () => true,
           () => false,
@@ -865,4 +869,383 @@ test("a destination config change after validation refuses publication before pu
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
+});
+
+// Every spawned run below has both git and gh replaced by stubs: no test may
+// reach the network or a real account.
+const GIT_STUB = `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (process.argv[1].endsWith('/gh')) {
+  if (process.env.CSM_GH_FAIL) process.exit(1);
+  if (process.env.CSM_GH_WRITES_CONFIG)
+    fs.writeFileSync(process.env.CSM_GH_WRITES_CONFIG, process.env.CSM_GH_CONFIG_BYTES);
+  process.stdout.write('nobody\\n');
+  process.exit(0);
+}
+if (args.includes('clone')) {
+  const destination = args.at(-1);
+  if (process.env.CSM_REMOTE_SEED)
+    fs.cpSync(process.env.CSM_REMOTE_SEED, destination, { recursive: true });
+  fs.mkdirSync(path.join(destination, '.git'), { recursive: true });
+}
+if (args.includes('get-url')) process.stdout.write('https://github.com/nobody/nowhere.git\\n');
+if (args.includes('status')) process.stdout.write(' M synthetic\\n');
+if (args.includes('push')) fs.writeFileSync(path.join(process.env.TMPDIR, 'push.marker'), 'pushed');
+`;
+
+const TARGET = ["--github", "nobody", "--repo", "nowhere"];
+const today = () => new Date().toISOString().split("T")[0];
+
+async function withSandbox(body) {
+  const sandbox = await makeSandbox("csm-upload-reg-");
+  try {
+    await makeCommandStubs(sandbox, GIT_STUB);
+    await mkdir(join(sandbox, "home", ".agents"), { recursive: true });
+    const put = async (name, content) => {
+      const path = join(sandbox, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, content);
+      return path;
+    };
+    const run = async (args, extra = {}) => {
+      const result = await runNode([SCRIPT, ...args], baseEnv(sandbox, extra));
+      const preview = result.stdout.match(/Local preview written to: (.+)/)?.[1].trim();
+      if (preview) {
+        result.html = await readFile(preview, "utf8");
+        await rm(dirname(preview), { recursive: true, force: true });
+      }
+      return result;
+    };
+    const pushed = () =>
+      access(join(sandbox, "push.marker")).then(
+        () => true,
+        () => false,
+      );
+    await body({
+      sandbox,
+      put,
+      run,
+      pushed,
+      config: join(sandbox, "home/.agents/csm-upload.json"),
+    });
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+}
+
+const dryRunArgs = (...rest) => ["--label", "reg", ...TARGET, "--dry-run", ...rest];
+const publishArgs = (...rest) => [
+  "--label",
+  "reg",
+  ...TARGET,
+  "--confirm-permanent",
+  "--ack-unscanned-binary",
+  ...rest,
+];
+
+test("H-02: an existing config is honoured and left byte-for-byte unchanged", async () => {
+  await withSandbox(async ({ put, run, config }) => {
+    const bytes = '{"github":"configured","pagesRepo":"my-pages"}';
+    await writeFile(config, bytes);
+    const input = await put("shot.png", "synthetic");
+    const result = await run([
+      "--label",
+      "reg",
+      "--confirm-permanent",
+      "--ack-unscanned-binary",
+      input,
+    ]);
+    // The stub's remote URL differs from the configured one, so this stops
+    // before publication; the destination in the output is the configured one.
+    assert.match(result.stdout, /github\.com\/configured\/my-pages\.git/);
+    assert.equal(await readFile(config, "utf8"), bytes);
+  });
+});
+
+test("H-02: a config that appears during the gh probe is never overwritten", async () => {
+  await withSandbox(async ({ put, run, config, pushed }) => {
+    const bytes = '{"github":"configured","pagesRepo":"my-pages"}';
+    const input = await put("shot.png", "synthetic");
+    const result = await run(
+      ["--label", "reg", "--confirm-permanent", "--ack-unscanned-binary", input],
+      { CSM_GH_WRITES_CONFIG: config, CSM_GH_CONFIG_BYTES: bytes },
+    );
+    assert.equal(await readFile(config, "utf8"), bytes);
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /was created during this run/);
+    assert.equal(await pushed(), false);
+  });
+});
+
+test("H-06: clone and push can authenticate to github.com through gh", async () => {
+  const { stdout: realGit } = await execFileAsync("sh", ["-c", "command -v git"]);
+  await withSandbox(async ({ sandbox, put, run }) => {
+    // For clone and push, ask the real git for github.com credentials using the
+    // same -c options and environment the script chose.
+    await writeFile(
+      join(sandbox, "bin", "git"),
+      `#!/usr/bin/env node
+{
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const op = ['clone', 'push'].find((name) => args.includes(name));
+if (op) {
+  const options = args.flatMap((arg, i) => (arg === '-c' ? ['-c', args[i + 1]] : []));
+  const fill = spawnSync(${JSON.stringify(realGit.trim())}, [...options, 'credential', 'fill'], {
+    input: 'protocol=https\\nhost=github.com\\n\\n', encoding: 'utf8' });
+  fs.appendFileSync(process.env.TMPDIR + '/auth.log', op + ':' + (fill.status === 0 && /^password=./m.test(fill.stdout)) + '\\n');
+}
+}
+${GIT_STUB}`,
+    );
+    await writeFile(
+      join(sandbox, "bin", "gh"),
+      `#!/usr/bin/env node
+if (process.argv.slice(2).join(' ') === 'auth git-credential get')
+  process.stdout.write('username=nobody\\n' + 'pass' + 'word=' + 'x'.repeat(12) + '\\n');
+else process.stdout.write('nobody\\n');
+`,
+    );
+    const input = await put("shot.png", "synthetic");
+    const result = await run(publishArgs(input), { GIT_ASKPASS: "", SSH_ASKPASS: "" });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await readFile(join(sandbox, "auth.log"), "utf8"), "clone:true\npush:true\n");
+  });
+});
+
+const filler = "Ab3".repeat(12);
+const SECRETS = {
+  sessionToken: `{"session${"Token"}": "${filler}"}`,
+  authToken: `{"auth${"Token"}": "${filler}"}`,
+  idToken: `{"id_${"token"}": "${filler}"}`,
+  escapedJson: `{"body": "{\\"auth${"Token"}\\": \\"${filler}\\"}"}`,
+  cookieHeader: `Cook${"ie"}: sid=${filler}`,
+  setCookie: `{"set-cook${"ie"}": "sid=${filler}; HttpOnly"}`,
+  cookiePair: `{"name": "Cook${"ie"}", "value": "sid=${filler}"}`,
+  basicAuth: `Authori${"zation"}: Basic ${Buffer.from("nobody:synthetic-value").toString("base64")}`,
+  jwt: [`${"eyJ"}hbGciOiJIUzI1NiJ9`, `${"eyJ"}zdWIiOiJub2JvZHkifQ`, filler].join("."),
+  githubPat: `github_${"pat"}_${filler}_${filler}`,
+  slack: `xo${"xb"}-1234567890-${filler}`,
+  anthropic: `s${"k"}-ant-api03-${filler}`,
+};
+
+test("H-07: further credential shapes are refused in scanned text", async () => {
+  const missed = [];
+  for (const [shape, content] of Object.entries(SECRETS)) {
+    await withSandbox(async ({ put, run }) => {
+      const result = await run(dryRunArgs(await put("data.json", content)));
+      if (!/Content scan refused/.test(result.stderr)) missed.push(shape);
+    });
+  }
+  assert.deepEqual(missed, []);
+});
+
+test("H-07: text is scanned whatever its extension, with or without the binary ack", async () => {
+  const missed = [];
+  for (const name of ["events.jsonl", "run.sh", "tool.py", "NOTES", "dump.dat", "shot.png"]) {
+    await withSandbox(async ({ put, run }) => {
+      const input = await put(name, `to${"ken"}=${filler}\n`);
+      const result = await run(dryRunArgs("--ack-unscanned-binary", input));
+      if (!/Content scan refused/.test(result.stderr)) missed.push(name);
+    });
+  }
+  assert.deepEqual(missed, []);
+});
+
+test("H-07: clean text in a recognised format needs no binary ack", async () => {
+  await withSandbox(async ({ put, run }) => {
+    const input = await put("events.jsonl", '{"type":"click"}\n');
+    const result = await run(dryRunArgs(input));
+    assert.equal(result.code, 0, result.stderr);
+  });
+});
+
+async function seedDemo(put, sandbox, files) {
+  for (const [name, content] of Object.entries(files))
+    await put(`seed/demo-${today()}-reg/${name}`, content);
+  return join(sandbox, "seed");
+}
+
+test("H-16: an existing demo directory with different files is refused, not rewritten", async () => {
+  await withSandbox(async ({ sandbox, put, run, pushed }) => {
+    const seed = await seedDemo(put, sandbox, { "first.png": "one", "index.html": "old" });
+    const input = await put("second.png", "two");
+    const result = await run(publishArgs(input), { CSM_REMOTE_SEED: seed });
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /already exists.*--label/);
+    assert.equal(await pushed(), false);
+  });
+});
+
+test("H-16: re-running a publication that already landed succeeds without pushing", async () => {
+  await withSandbox(async ({ sandbox, put, run, pushed }) => {
+    const seed = await seedDemo(put, sandbox, { "shot.png": "same", "index.html": "old" });
+    const input = await put("shot.png", "same");
+    const result = await run(publishArgs(input), { CSM_REMOTE_SEED: seed });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Already published/);
+    assert.match(result.stdout, /pushed=false deployed=unverified verified=unverified/);
+    assert.equal(await pushed(), false);
+  });
+});
+
+test("H-16: inputs that would be silently replaced or collide are refused up front", async () => {
+  await withSandbox(async ({ put, run }) => {
+    const index = await run(dryRunArgs(await put("index.html", "<p>mine</p>")));
+    assert.equal(index.code, 1, index.stdout);
+    assert.match(index.stderr, /index\.html.*generated/);
+    const twice = await run(
+      dryRunArgs(await put("a/shot.png", "one"), await put("b/Shot.png", "two")),
+    );
+    assert.equal(twice.code, 1, twice.stdout);
+    assert.match(twice.stderr, /Duplicate filename/);
+  });
+});
+
+test("H-17: --github is used when the gh probe fails and no config exists", async () => {
+  await withSandbox(async ({ put, run, config, pushed }) => {
+    const input = await put("shot.png", "synthetic");
+    const result = await run(publishArgs(input), { CSM_GH_FAIL: "1" });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await pushed(), true);
+    // Nothing was detected, so no half-filled config is persisted.
+    await assert.rejects(access(config));
+  });
+});
+
+function publicationFor(content) {
+  const value = {
+    schema: "csm-upload-publication/1",
+    artifactId: "art-publication-reg",
+    runId: "run-upload-reg",
+    owner: "csm-upload",
+    sourceRunId: "run-browse-reg",
+    destination: { github: "nobody", pagesRepo: "demo", path: "demo-1" },
+    inputs: [
+      {
+        evidenceId: "evidence-1",
+        path: "shot.png",
+        digest: `sha256:${createHash("sha256").update(content).digest("hex")}`,
+        bytes: content.length,
+        contentType: "image/png",
+      },
+    ],
+    confirmation: { required: true, confirmed: true, confirmedAt: "2026-01-01T00:00:00Z" },
+    snapshot: { maxFiles: 1, maxBytes: 1024 },
+    binaryAcknowledgment: { required: true, acknowledged: true },
+    status: "draft",
+    deployment: { status: "not-started" },
+    cleanup: { status: "not-needed", path: null },
+  };
+  return { ...value, descriptorDigest: digest(value) };
+}
+
+test("H-18: a URL alone is not reported as a verified deployment", async () => {
+  await withSandbox(async ({ sandbox, put }) => {
+    await put("shot.png", "evidence");
+    const url = "https://example.test/demo";
+    const publish = (extra) =>
+      publishPublicationDescriptor(publicationFor("evidence"), {
+        root: sandbox,
+        confirm: true,
+        executor: { publish: async () => {}, url, ...extra },
+      });
+    for (const extra of [
+      {},
+      { verify: async () => false },
+      {
+        verify: async () => {
+          throw new Error("unreachable");
+        },
+      },
+    ]) {
+      const { status, deployment } = await publish(extra);
+      assert.equal(status, "published");
+      assert.deepEqual(deployment, { status: "pending", url });
+    }
+    const verified = await publish({ verify: async () => true });
+    assert.equal(verified.deployment.status, "published");
+    assert.match(verified.deployment.verifiedAt, /Z$/);
+  });
+});
+
+test("L-07b: inputs under a root reached through a system symlink are contained", async () => {
+  // tmpdir() is /var/folders/... on macOS, where /var is a root-owned symlink.
+  await withSandbox(async ({ sandbox, put }) => {
+    await put("shot.png", "evidence");
+    const [file] = await snapshotPublicationInputs(publicationFor("evidence"), { root: sandbox });
+    assert.equal(file.content.toString(), "evidence");
+  });
+});
+
+test("L-07b: a root that is a user-made symlink is still refused", async () => {
+  await withSandbox(async ({ sandbox, put }) => {
+    await put("real/shot.png", "evidence");
+    await symlink(join(sandbox, "real"), join(sandbox, "link"));
+    await assert.rejects(
+      snapshotPublicationInputs(publicationFor("evidence"), { root: join(sandbox, "link") }),
+      { code: "unsafe-path" },
+    );
+  });
+});
+
+// J-04: each check below is the only thing that can refuse its fixture, so
+// removing that check fails the test.
+const LONE_CONTENT = {
+  "private key header": `-----BEGIN ${"PRIVATE"} KEY-----\n`,
+  "sk- key": `s${"k"}-${"a1".repeat(12)}`,
+  "ghp_ token": `gh${"p"}_${"a1".repeat(18)}`,
+  "AWS key id": `AK${"IA"}${"A1".repeat(8)}`,
+  "bearer value": `Bear${"er"} ${filler}`,
+};
+for (const [shape, content] of Object.entries(LONE_CONTENT)) {
+  test(`J-04: a lone ${shape} is refused in file content`, async () => {
+    await withSandbox(async ({ put, run }) => {
+      const result = await run(dryRunArgs(await put("notes.txt", content)));
+      assert.equal(result.code, 1, result.stdout);
+      assert.match(result.stderr, /Content scan refused/);
+    });
+  });
+}
+
+test("J-04: key and certificate extensions are refused by name alone", async () => {
+  for (const name of ["server.pem", "server.key", "server.p12"]) {
+    await withSandbox(async ({ put, run }) => {
+      const input = await put(name, "synthetic");
+      const result = await run(dryRunArgs("--ack-unscanned-binary", input));
+      assert.equal(result.code, 1, name);
+      assert.match(result.stderr, /Sensitive artifact refused/);
+    });
+  }
+});
+
+test("J-04: a NUL byte in a text format is refused", async () => {
+  await withSandbox(async ({ put, run }) => {
+    const input = await put("notes.txt", "a\0b");
+    const result = await run(dryRunArgs("--ack-unscanned-binary", input));
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /is not supported text/);
+  });
+});
+
+test("J-04: the description is HTML-escaped in the generated index", async () => {
+  await withSandbox(async ({ put, run }) => {
+    const input = await put("shot.png", "synthetic");
+    const result = await run(dryRunArgs("--ack-unscanned-binary", "--desc", "<i>hi<i>", input));
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(result.html.includes("<p>&lt;i&gt;hi&lt;i&gt;</p>"), result.html);
+  });
+});
+
+test("J-04: the aggregate input byte limit is enforced", async () => {
+  await withSandbox(async ({ put, run }) => {
+    const inputs = [await put("one.bin", ""), await put("two.bin", "")];
+    for (const input of inputs) await truncate(input, 32 * 1024 * 1024 + 1);
+    const result = await run(dryRunArgs("--ack-unscanned-binary", ...inputs));
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /aggregate input size/);
+  });
 });

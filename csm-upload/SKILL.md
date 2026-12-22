@@ -46,7 +46,7 @@ evidence. Progress cannot authorize or perform publication side effects.
 
 ## Interface
 
-- Consumes: validated JSON evidence/publication descriptors and referenced local binary evidence, plus the `~/.agents/csm-upload.json` configuration; Markdown/HTML projections are rejected as machine inputs
+- Consumes: validated JSON evidence/publication descriptors and referenced local binary evidence, plus the `~/.agents/csm-upload.json` configuration; the publication-descriptor reader (`lib/publication.mjs`) rejects Markdown/HTML projections as descriptors, while the upload script publishes whichever regular files it is given, subject to the checks under Usage
 - Produces: a dated demo directory with `index.html` (external projection) plus explicit pushed/deployed/verified statuses
 - Hands off: terminal — the published URL and deployment status return to the user
 - Never invokes: csm-bdd-tdd, csm-browse, csm-build, csm-grill, csm-plan, csm-review, csm-scan, csm-make-tests, csm-review-python, csm-ddd, csm-autoresearch
@@ -67,7 +67,9 @@ Reads `~/.agents/csm-upload.json`:
 - `github` — your GitHub username (queried from `gh api user` on first run, with `gh auth status` as a fallback)
 - `pagesRepo` — the repo name to push to (must have GitHub Pages enabled on its default branch)
 
-On first run or missing config, queries `gh api user` and falls back to `gh auth status`, then writes the file. Override with `--github <user>` and `--repo <name>` CLI flags.
+On first run or missing config, queries `gh api user` and falls back to `gh auth status`, then writes the file if an account was detected. Override with `--github <user>` and `--repo <name>` CLI flags; with `--github`, a failed `gh` probe does not stop the run. An existing config that cannot be read or parsed is never rewritten.
+
+Git runs without user or system configuration; for `github.com` clone and push it takes credentials from `gh auth git-credential`.
 
 ## Usage
 
@@ -106,4 +108,4 @@ node ${CSM_SKILLS_DIR}/csm-browse/scripts/browse.mjs screenshot --medium cover.j
 node ${CSM_SKILLS_DIR}/csm-upload/scripts/upload.mjs --label nba-test /tmp/csm-browse/sid/artifacts/cover.jpg
 ```
 
-The script requires `--confirm-permanent` before commit/push. Sources must be regular files opened without following final-component symlinks; the bounded snapshot is both scanned and copied, so replacement during publication is refused. Uploads are limited to 32 files and 64 MiB total. Recognizable text is scanned for credentials, absolute paths, and active SVG content. Binary files receive no OCR or metadata inspection and require explicit `--ack-unscanned-binary` acknowledgment. Immediately before push, the effective fetch and push destinations must match the configured GitHub URL; push URLs and URL rewrite rules are refused. The script never claims Pages deployment or URL verification without separate evidence.
+The script requires `--confirm-permanent` before commit/push. Sources must be regular files opened without following final-component symlinks; the bounded snapshot is both scanned and copied, so replacement during publication is refused. Uploads are limited to 32 files and 64 MiB total. Any file whose bytes are UTF-8 text is scanned for credentials and absolute paths, whatever its name, and SVG files are also checked for active content; the scan is pattern-based and is no substitute for reviewing the files. Text over 1 MiB is refused. Files outside the recognised text formats require explicit `--ack-unscanned-binary` acknowledgment; binary content receives no OCR or metadata inspection. Inputs named `index.html` and repeated file names are refused. A demo directory that already exists is never rewritten: an identical re-run reports it as already published, and different content needs another `--label`. Immediately before push, the effective fetch and push destinations must match the configured GitHub URL; push URLs and URL rewrite rules are refused. The script never claims Pages deployment or URL verification without separate evidence.
