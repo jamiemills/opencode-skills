@@ -1,13 +1,16 @@
 "use strict";
 
 // T003 (pure policy): decide whether a run's missing trace is a failure. Kept
-// dependency-free and side-effect-free so it is trivially unit-tested.
+// dependency-free and (apart from that warning) side-effect-free so it is trivially unit-tested.
 //
 // Policy precedence (a repo-controlled config file must NEVER be able to force
 // enforcement off):
 //   1. explicit flag --require-trace (required) / --no-require-trace (off)
 //   2. CSM_TRACE_ENFORCE env (off | auto | required)
 //   3. default: auto
+//
+// The env value is matched case-insensitively. An unrecognised value fails
+// closed to `required`, with a warning, so a typo never weakens enforcement.
 //
 // Semantics:
 //   off       -> never fail
@@ -18,18 +21,25 @@
 export const TRACE_ENFORCEMENT_POLICIES = Object.freeze(["off", "auto", "required"]);
 export const DEFAULT_TRACE_ENFORCEMENT = "auto";
 
-export function resolveTracePolicy({ flag = null, env = process.env, jevActive = false } = {}) {
+export function resolveTracePolicy({
+  flag = null,
+  env = process.env,
+  jevActive = false,
+  warn = console.error,
+} = {}) {
   // When Jev is opted in the layer is being trusted for advisory judgements, so
   // trace emission becomes strict (`required`) regardless of the softer default.
   // Only an explicit host-side `off` flag can still opt out.
   if (jevActive) return flag === "off" ? "off" : "required";
   if (flag === "required" || flag === "off") return flag;
   const raw = env?.CSM_TRACE_ENFORCE;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (TRACE_ENFORCEMENT_POLICIES.includes(trimmed)) return trimmed;
-  }
-  return DEFAULT_TRACE_ENFORCEMENT;
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (value === "") return DEFAULT_TRACE_ENFORCEMENT;
+  if (TRACE_ENFORCEMENT_POLICIES.includes(value)) return value;
+  warn(
+    `unrecognised CSM_TRACE_ENFORCE value "${raw}" (expected ${TRACE_ENFORCEMENT_POLICIES.join(" | ")}); enforcing "required"`,
+  );
+  return "required";
 }
 
 export function evaluateTraceGate({

@@ -166,8 +166,10 @@ test("gate on: the driver dispatches the approach through the thin worker and pe
     const { code, stdout, stderr } = await runDriver(await driverArgs(sandbox, runId, marker), {
       CSM_AGENT_SESSION_EXEC: "1",
     });
-    assert.equal(code, 0, `driver must exit 0: ${stderr}`);
-    assert.match(stdout, /status: /, "the driver must report a terminal status");
+    // The handler returns no artifacts, so the run ends INCOMPLETE; a run that
+    // did not succeed exits non-zero.
+    assert.match(stdout, /status: INCOMPLETE/, stderr);
+    assert.equal(code, 1, `an INCOMPLETE run must exit 1: ${stderr}`);
 
     // (a) The thin worker ran: run-worker.mjs invoked the handler module, which
     // wrote the marker with the dispatched skill before returning the child

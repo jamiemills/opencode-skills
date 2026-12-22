@@ -19,7 +19,11 @@ test("policy precedence: flag > env > default auto", () => {
     resolveTracePolicy({ flag: null, env: { CSM_TRACE_ENFORCE: "required" } }),
     "required",
   );
-  assert.equal(resolveTracePolicy({ flag: null, env: { CSM_TRACE_ENFORCE: " bogus " } }), "auto");
+  // An unrecognised value fails closed (with a warning) instead of weakening to auto.
+  assert.equal(
+    resolveTracePolicy({ env: { CSM_TRACE_ENFORCE: " bogus " }, warn: () => {} }),
+    "required",
+  );
   assert.equal(resolveTracePolicy({ flag: null, env: {} }), DEFAULT_TRACE_ENFORCEMENT);
 });
 

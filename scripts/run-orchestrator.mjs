@@ -32,10 +32,14 @@
 //            ({invokeSiblingSkill, invokeReview?}). Required for the --approach path
 //            only (plan/request bypass routes to skill executors, never hosts).
 //            The host IS your workload: implement your real skill dispatch there.
+//
+// Exit status: 0 when an --approach run ends VERIFIED or REQUIRES_REVIEW, or a
+// plan/request run ends completed; 1 for every other outcome (FAILED, BLOCKED,
+// INCOMPLETE, REFUSED, a crash, a denied approval, a failed trace gate).
 "use strict";
 
-import { mkdir, mkdtemp, readFile, rm, writeFile, copyFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile, copyFile } from "node:fs/promises";
+import { existsSync, renameSync } from "node:fs";
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -79,6 +83,7 @@ import {
   createTelemetryEmitter,
   repairTelemetryJsonlTail,
 } from "../csm-orchestrate/lib/telemetry.mjs";
+import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digest } from "../lib/schema-runtime/index.mjs";
 import { createCsmBuildAgentSessionExecutor } from "./lib/agent-session-executor.mjs";
@@ -425,19 +430,44 @@ function bypassChildRunId(runId) {
   return child;
 }
 
-function fabricateBypassApproval({ runId, childRunId, phaseId, edgeId }) {
+function fabricateBypassApproval({ runId, childRunId, phaseId, edgeId, capability }) {
   const approvedAt = new Date();
   const expiresAt = new Date(approvedAt.getTime() + 3_600_000);
   return Object.freeze({
     schema: "csm-orchestrate-approval/2",
     approvalId: `approval-bypass-${childRunId}`,
     binding: { parentRunId: runId, childRunId, phaseId, edgeId },
-    scope: ["read", "write"],
-    approvedDigest: digest({ skill: "csm-build", authority: "agent-session-bypass-test-hook" }),
+    scope: [...capability.permissions],
+    approvedDigest: capability.digest,
     approvedAt: approvedAt.toISOString(),
     expiresAt: expiresAt.toISOString(),
     status: "approved",
   });
+}
+
+// The same conditions the orchestrate() path enforces (lib/invocation.mjs):
+// a live, unconsumed grant for this capability digest, this exact invocation
+// and exactly its permissions. Anything missing or unparseable is a refusal.
+function bypassApprovalFailure(approval, { binding, capability }) {
+  if (!approval) return ["missing-approval", "approval is required"];
+  if (approval.status === "revoked" || approval.revokedAt !== undefined)
+    return ["approval-revoked", "approval was revoked"];
+  if (approval.status === "consumed" || approval.consumedAt !== undefined)
+    return ["approval-consumed", "approval was already consumed"];
+  if (!(Date.parse(approval.expiresAt) > Date.now()))
+    return ["approval-expired", "approval has expired or carries no valid expiry"];
+  if (approval.status !== "approved") return ["approval-not-approved", "approval is not approved"];
+  if (approval.approvedDigest !== capability.digest)
+    return ["approval-digest-mismatch", "approval digest does not match skill digest"];
+  if (Object.entries(binding).some(([key, value]) => approval.binding?.[key] !== value))
+    return ["approval-binding-mismatch", "approval binding does not match invocation"];
+  const scope = Array.isArray(approval.scope) ? approval.scope : [];
+  if (
+    scope.length !== capability.permissions.length ||
+    capability.permissions.some((permission) => !scope.includes(permission))
+  )
+    return ["approval-scope-mismatch", "approval scope does not cover permissions"];
+  return null;
 }
 
 // Approvals gate for the bypass, run BEFORE any spawn. csm-build has
@@ -445,30 +475,36 @@ function fabricateBypassApproval({ runId, childRunId, phaseId, edgeId }) {
 // (an external --approvals module is the real grant authority). When no module
 // is provided the documented CSM_AGENT_SESSION_APPROVED=1 test hook stands in as
 // the approval; otherwise the gate denies exactly like orchestrate's
-// missing-approval hard block.
-async function resolveBypassApproval({ runId, childRunId, phaseId, edgeId, approvalsModule }) {
+// missing-approval hard block. Returns the refusal [code, message], or null.
+async function resolveBypassRefusal({ runId, childRunId, phaseId, edgeId, approvalsModule }) {
+  const capabilities = await loadCapabilities();
+  const manifest = Array.isArray(capabilities) ? capabilities : capabilities.skills;
+  const capability = manifest.find((entry) => entry.skill === "csm-build");
   const phase = { runId, phaseId };
   const node = {
     skill: "csm-build",
     nodeId: edgeId.replace(/^edge-/, ""),
     sideEffects: ["workspace-write"],
+    capabilityDigest: capability.digest,
+    approvalScope: [...capability.permissions],
   };
+  let approval;
   if (approvalsModule) {
     if (typeof approvalsModule.default !== "function")
       throw new TypeError("--approvals module must default-export an approvals function");
-    const approval = await approvalsModule.default({ phase, node, childRunId });
-    return approval?.status === "approved" ? approval : null;
+    approval = await approvalsModule.default({ phase, node, childRunId });
+  } else if (process.env[AGENT_SESSION_APPROVED] === "1") {
+    approval = fabricateBypassApproval({ runId, childRunId, phaseId, edgeId, capability });
+  } else {
+    approval = await createAutonomyPolicy(capabilities)({ phase, node, childRunId });
   }
-  if (process.env[AGENT_SESSION_APPROVED] === "1")
-    return fabricateBypassApproval({ runId, childRunId, phaseId, edgeId });
-  const capabilities = await loadCapabilities();
-  const approval = await createAutonomyPolicy(capabilities)({ phase, node, childRunId });
-  return approval?.status === "approved" ? approval : null;
+  const binding = { parentRunId: runId, childRunId, phaseId, edgeId };
+  return bypassApprovalFailure(approval, { binding, capability });
 }
 
-const bypassDenialMessage = ({ runId, skill, phaseId, edgeId, childRunId }) =>
+const bypassDenialMessage = ({ runId, skill, phaseId, edgeId, childRunId, refusal }) =>
   `${skill} bypass dispatch for run ${runId} (${phaseId}/${edgeId}/${childRunId}) was denied: ` +
-  `no approval granted (missing-approval: approval is required; telemetry approval denied). ` +
+  `no approval granted (${refusal[0]}: ${refusal[1]}; telemetry approval denied). ` +
   `${skill} has workspace-write effects and is never auto-approved — approve it via an external ` +
   `--approvals module, or set ${AGENT_SESSION_APPROVED}=1 (documented test hook only).`;
 
@@ -521,6 +557,59 @@ async function classifyRequestGuarded(request, decisionAdapter) {
   return classification;
 }
 
+const planRefusal = (detail, cause) =>
+  new Error(`execute-plan request artifactRef must name a saved csm-plan file: ${detail}`, {
+    cause,
+  });
+
+// An execute-plan request only names its plan: resolve artifactRef (relative to
+// the working directory, like every other path here) to a real csm-plan file, so
+// the agent session is handed the plan and never the request envelope.
+async function resolveReferencedPlan(artifactRef) {
+  if (typeof artifactRef !== "string" || artifactRef.trim() === "")
+    throw planRefusal("none was given");
+  const planPath = path.resolve(artifactRef);
+  let intake;
+  try {
+    intake = await intakeArtifact(planPath);
+  } catch (error) {
+    throw planRefusal(error.message, error);
+  }
+  if (intake.kind !== "plan") throw planRefusal(`${planPath} is a ${intake.kind} artifact`);
+  return { planPath, plan: intake.artifact };
+}
+
+// The durable outcome of an earlier dispatch of this run, or null. An unreadable
+// record fails closed: whether that dispatch completed is unknown.
+async function readBypassResult(resultPath) {
+  let text;
+  try {
+    text = await readFile(resultPath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(
+      `${resultPath} is not valid JSON; inspect the earlier dispatch before removing it and resuming`,
+      { cause: error },
+    );
+  }
+}
+
+// The executor accepts child-output.json as soon as it exists, so a file left by
+// an earlier dispatch is set aside (kept as evidence) before each agent launch.
+function spawnSettingAsideStaleOutput(agentCli) {
+  return (file, spawnArgs, options) => {
+    const outputPath = options?.env?.CSM_AGENT_SESSION_CHILD_OUTPUT;
+    if (file === agentCli && outputPath && existsSync(outputPath))
+      renameSync(outputPath, `${outputPath}.stale-${Date.now()}`);
+    return spawn(file, spawnArgs, options);
+  };
+}
+
 // T004/T006 realMode bypass for plan/request intakes (approach keeps the
 // orchestrate() flow above; --host is approach-only). The driver classifies the
 // request and, unless the env gate CSM_AGENT_SESSION_EXEC=1 is on AND the route
@@ -562,38 +651,64 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
       .join("\n");
     throw new Error(blocked);
   }
+  const planInput =
+    kind === "plan"
+      ? { planPath: artifactPath, plan: artifact }
+      : await resolveReferencedPlan(artifact.artifactRef);
   const slug = bypassGoalSlug(artifact, kind);
   const childRunId = bypassChildRunId(runId);
   const phaseId = `phase-${slug}-execute`;
   const edgeId = `edge-${slug}-execute`;
   const invocationId = `invocation-${slug}-${childRunId}`;
-  const approvalsModulePath = argValue("--approvals");
-  const approvalsModule = approvalsModulePath
-    ? await import(pathToFileURL(path.resolve(approvalsModulePath)).href)
-    : null;
-  const approval = await resolveBypassApproval({
-    runId,
-    childRunId,
-    phaseId,
-    edgeId,
-    approvalsModule,
-  });
-  if (!approval)
-    throw new Error(
-      bypassDenialMessage({ runId, skill: "csm-build", phaseId, edgeId, childRunId }),
-    );
   const evidenceDir = join(".agents", "evidence", "orchestrator", runId);
+  const resultPath = join(evidenceDir, "bypass-result.json");
+  const resume = args.includes("--resume");
   await mkdir(evidenceDir, { recursive: true });
-  if (!args.includes("--resume") && existsSync(join(evidenceDir, "bypass-result.json")))
+  if (!resume && existsSync(resultPath))
     throw new Error(
       `run ${runId} already has durable bypass state; pass --resume to continue or use a fresh artifact runId`,
     );
   // T005: the bypass path must also hold the run lease so two concurrent
   // --plan/--request runs on one artifact cannot share the evidence dir or the
   // derived worktree. Acquired before dispatch, released on every path.
-  const lease = await acquireRunLease({ evidenceDir, runId, resume: args.includes("--resume") });
+  const lease = await acquireRunLease({ evidenceDir, runId, resume });
   try {
-    const executor = createCsmBuildAgentSessionExecutor(agentSessionExecutorOptions());
+    // --resume of a completed dispatch reports it; it never runs the work twice.
+    const previous = resume ? await readBypassResult(resultPath) : null;
+    if (previous?.status === "completed") {
+      const traceGate = await enforceTraceGate({
+        traceFile: await resolveVerificationPath({ root: process.cwd(), env: process.env }),
+        runId,
+        scheduled: 1,
+        actor: "csm-build",
+        jevActive: decisionAdapter !== null,
+      });
+      console.log("status:", previous.status);
+      console.log("evidence:", evidenceDir);
+      if (traceGate.ok) return 0;
+      console.error(`trace enforcement failed: ${traceGate.reason}`);
+      return 1;
+    }
+    const approvalsModulePath = argValue("--approvals");
+    const approvalsModule = approvalsModulePath
+      ? await import(pathToFileURL(path.resolve(approvalsModulePath)).href)
+      : null;
+    const refusal = await resolveBypassRefusal({
+      runId,
+      childRunId,
+      phaseId,
+      edgeId,
+      approvalsModule,
+    });
+    if (refusal)
+      throw new Error(
+        bypassDenialMessage({ runId, skill: "csm-build", phaseId, edgeId, childRunId, refusal }),
+      );
+    const executorOptions = agentSessionExecutorOptions();
+    const executor = createCsmBuildAgentSessionExecutor({
+      ...executorOptions,
+      spawn: spawnSettingAsideStaleOutput(executorOptions.agentCli),
+    });
     const handoff = createCsmBuildHandoff({ skill: "csm-build", execute: executor.execute });
     const result = await handoff.execute({
       invocationId,
@@ -603,16 +718,14 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
       edgeId,
       skill: "csm-build",
       retry: { attempt: 0 },
-      input: { artifactPath, plan: artifact },
+      input: { artifactPath: planInput.planPath, plan: planInput.plan },
       ...(decisionAdapter ? { decisionAdapter } : {}),
     });
     // F2: persist the run's applied decisions. Fail-open: an absent/off adapter,
     // no real runId, or no applied record writes nothing.
     if (decisionAdapter) await persistAdapterDecisions({ adapter: decisionAdapter, runId });
-    await writeFile(
-      join(evidenceDir, "bypass-result.json"),
-      `${JSON.stringify(result, null, 2)}\n`,
-    );
+    await writeFile(`${resultPath}.tmp`, `${JSON.stringify(result, null, 2)}\n`);
+    await rename(`${resultPath}.tmp`, resultPath);
     // T003: the bypass path schedules one deterministic run trace and is gated on
     // it, so a run that fails to emit still fails closed.
     const traceFile = await resolveVerificationPath({ root: process.cwd(), env: process.env });
@@ -677,6 +790,24 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
   } finally {
     await lease.release();
   }
+}
+
+// REQUIRES_REVIEW is the normal end of a run with no --final-review reviewer.
+const SUCCESSFUL_OUTCOMES = new Set(["VERIFIED", "REQUIRES_REVIEW"]);
+
+// A crashed run's receipt carries no error text; orchestrate() records it on the
+// terminal telemetry event, so surface it (best-effort) on stderr.
+async function reportCrash(telemetryEmitter) {
+  let events = [];
+  try {
+    events = await telemetryEmitter.getEvents();
+  } catch {
+    /* telemetry is best-effort */
+  }
+  const crash = events.findLast((event) => event.payload?.crash)?.payload.crash;
+  console.error(
+    crash ? `crash: ${crash}` : "crash: no detail recorded (rerun with CSM_DEBUG2=1 for the stack)",
+  );
 }
 
 async function realMode() {
@@ -824,6 +955,9 @@ async function realMode() {
     const telemetryEmitter = createTelemetryEmitter({
       transport: createJsonlTransport(telemetryPath),
       runId,
+      // fallback for events that name no config digest; without one the
+      // crash-path terminal event (and its error text) is rejected and lost
+      effectiveConfigDigest: digest({ driver: "run-orchestrator", capabilities }),
     });
     // T003: resume-safe ordering — adopt the persisted sequence high-water mark
     // before the first emission so a resumed run continues rather than restarting.
@@ -1086,7 +1220,8 @@ async function realMode() {
     console.log("status:", result.receipt.outcome.status);
     console.log("reason:", result.reason ?? "none");
     console.log("evidence:", evidenceDir);
-    return 0;
+    if (result.reason === "unhandled-exception") await reportCrash(telemetryEmitter);
+    return SUCCESSFUL_OUTCOMES.has(result.receipt.outcome.status) ? 0 : 1;
   } finally {
     await lease.release();
   }
