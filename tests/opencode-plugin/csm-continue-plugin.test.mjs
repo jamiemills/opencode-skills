@@ -216,6 +216,7 @@ test("auto-discovers a non-terminal build state and pairs its plan by runId", as
       runId: "run-pilot-1",
       status: "in_progress",
       control: { currentState: "CHECKPOINT", activeTasks: [] },
+      journal: [{ timestamp: new Date().toISOString() }],
     });
     await writeJson(directory, ".agents/plans/2026-01-01-pilot-csm.json", {
       schema: "csm-plan/2",
@@ -251,41 +252,266 @@ test("a terminal build state is ignored by discovery", async () => {
 // T015 freshness gate: a stale abandoned in_progress build state (as several old
 // runs sit in this repository) must NOT trigger a continuation; only a recently
 // updated run is considered active by auto-discovery.
-test("a stale non-terminal build state is ignored; a fresh one is discovered", async () => {
-  const { utimes } = await import("node:fs/promises");
+test("a stale non-terminal build state is ignored; a widened window discovers it", async () => {
   await withDirectory(async (directory) => {
-    const rel = ".agents/csm-build-state/2026-01-01-stale-build.json";
-    await writeJson(directory, rel, {
+    await writeJson(directory, ".agents/csm-build-state/2026-01-01-stale-build.json", {
       schema: "csm-build-state/1",
       runId: "run-stale",
       status: "in_progress",
       control: { currentState: "CHECKPOINT", activeTasks: [] },
+      journal: [{ timestamp: hoursFromNow(-48) }],
     });
     await writeJson(directory, ".agents/plans/2026-01-01-stale-csm.json", {
       schema: "csm-plan/2",
       runId: "run-stale",
       tasks: [{ taskId: "T001", status: "pending" }],
     });
-    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    await utimes(join(directory, rel), old, old);
 
-    const stale = fakeClient();
-    await (await CsmContinuePlugin({ client: stale.client, directory })).event({ event: IDLE });
-    assert.equal(stale.calls.length, 0, "a stale run must not be continued");
+    assert.equal((await idleOnce(directory)).length, 0, "a stale run must not be continued");
 
-    const fresh = fakeClient();
-    await (await CsmContinuePlugin({ client: fresh.client, directory })).event({ event: IDLE });
-    // Still stale by mtime (48h > 6h default), so discovery remains inert.
-    assert.equal(fresh.calls.length, 0, "freshness gate ignores the stale record");
-
-    // Widening the window via env makes the same record discoverable.
     process.env.CSM_CONTINUE_FRESH_MS = String(72 * 60 * 60 * 1000);
     try {
-      const widened = fakeClient();
-      await (await CsmContinuePlugin({ client: widened.client, directory })).event({ event: IDLE });
-      assert.equal(widened.calls.length, 1, "a widened freshness window discovers the run");
+      assert.equal((await idleOnce(directory)).length, 1, "a widened window discovers the run");
     } finally {
       delete process.env.CSM_CONTINUE_FRESH_MS;
+    }
+  });
+});
+
+const hoursFromNow = (hours) => new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+
+async function idleOnce(directory) {
+  const { client, calls } = fakeClient();
+  await (await CsmContinuePlugin({ client, directory })).event({ event: IDLE });
+  return calls;
+}
+
+const idleFor = (sessionID) => ({ event: { type: "session.idle", properties: { sessionID } } });
+
+// The shape csm-build really writes: its own runId, no planPath, and the source
+// plan named by inputs[] and provenance.sourcePlan.
+function realBuildState({ runId = "run-build-1", inputs = true, ...extra } = {}) {
+  return {
+    schema: "csm-build-state/2",
+    runId,
+    status: "in_progress",
+    control: { currentState: "DISPATCH", activeTasks: [] },
+    inputs: inputs
+      ? [{ name: "plan", artifactId: "art-p", path: ".agents/plans/2026-01-01-real-csm.json" }]
+      : [],
+    provenance: { sourcePlan: "art-p" },
+    journal: [{ timestamp: new Date().toISOString() }],
+    ...extra,
+  };
+}
+
+const realPlan = (statuses = ["pending", "pending"]) => ({
+  schema: "csm-plan/2",
+  artifactId: "art-p",
+  runId: "run-plan-1",
+  tasks: statuses.map((status, index) => ({ taskId: `T00${index + 1}`, status })),
+});
+
+const REAL_PLAN = ".agents/plans/2026-01-01-real-csm.json";
+const RUN_FILE = ".agents/csm-build-state/run.json";
+
+test("E-01: a prompt that resolves after its own turn's idle cannot recurse", async () => {
+  await withDirectory(async (directory) => {
+    await writeActive(directory, workRecord());
+    let prompts = 0;
+    let hooks;
+    const client = {
+      session: {
+        // Like the real host: the injected turn finishes, emitting session.idle,
+        // before prompt() resolves.
+        prompt: async () => {
+          prompts += 1;
+          if (prompts < 40) await hooks.event({ event: IDLE });
+        },
+      },
+    };
+    hooks = await CsmContinuePlugin({ client, directory });
+    await hooks.event({ event: IDLE });
+    assert.equal(prompts, 1);
+  });
+});
+
+test("E-01: re-entrant turns that make progress stop at the budget", async () => {
+  await withDirectory(async (directory) => {
+    await writeActive(directory, workRecord());
+    let prompts = 0;
+    let hooks;
+    const client = {
+      session: {
+        prompt: async () => {
+          prompts += 1;
+          await writeActive(directory, { ...workRecord(), lastCheckpoint: `cycle ${prompts}` });
+          if (prompts < 40) await hooks.event({ event: IDLE });
+        },
+      },
+    };
+    hooks = await CsmContinuePlugin({ client, directory });
+    await hooks.event({ event: IDLE });
+    assert.equal(prompts, 5);
+  });
+});
+
+test("E-01: concurrent idles on an unchanged record dispatch once", async () => {
+  await withDirectory(async (directory) => {
+    await writeActive(directory, workRecord());
+    let prompts = 0;
+    const client = {
+      session: {
+        prompt: async () => {
+          prompts += 1;
+          await new Promise((done) => setTimeout(done, 25));
+        },
+      },
+    };
+    const hooks = await CsmContinuePlugin({ client, directory });
+    await Promise.all(Array.from({ length: 12 }, (_, i) => hooks.event(idleFor(`ses_${i}`))));
+    assert.equal(prompts, 1);
+  });
+});
+
+test("E-07: a real build state is paired with its plan through inputs and sourcePlan", async () => {
+  for (const inputs of [true, false]) {
+    await withDirectory(async (directory) => {
+      await writeJson(directory, RUN_FILE, realBuildState({ inputs }));
+      await writeJson(directory, REAL_PLAN, realPlan());
+      const calls = await idleOnce(directory);
+      assert.equal(calls.length, 1, `pending plan tasks must be seen (inputs=${inputs})`);
+      assert.match(calls[0].body.parts[0].text, /--plan \S+2026-01-01-real-csm\.json/);
+    });
+  }
+});
+
+test("E-07: an unreadable or unrelated plan never reads as no work remaining", async () => {
+  for (const content of ["{ truncated", JSON.stringify({ hello: 1 }), null]) {
+    await withDirectory(async (directory) => {
+      await writeJson(directory, RUN_FILE, realBuildState());
+      if (content !== null) {
+        await mkdir(join(directory, ".agents", "plans"), { recursive: true });
+        await writeFile(join(directory, REAL_PLAN), content);
+      }
+      const calls = await idleOnce(directory);
+      assert.equal(calls.length, 1, `unreadable plan (${content}) is outstanding work`);
+      const text = calls[0].body.parts[0].text;
+      assert.match(text, /source plan could not be read/);
+      assert.ok(!text.includes("<plan-path>"), "no literal placeholder is injected");
+    });
+  }
+});
+
+test("E-08: freshness follows record timestamps, not file mtime", async () => {
+  for (const journal of [
+    [{ timestamp: hoursFromNow(-48) }],
+    [{ timestamp: hoursFromNow(48) }],
+    [],
+  ]) {
+    await withDirectory(async (directory) => {
+      // Written now, as a clone or checkout would: the mtime is fresh.
+      await writeJson(directory, RUN_FILE, realBuildState({ journal }));
+      // Pairable by runId too, so only the freshness gate can keep this inert.
+      await writeJson(directory, REAL_PLAN, { ...realPlan(), runId: "run-build-1" });
+      assert.equal((await idleOnce(directory)).length, 0, JSON.stringify(journal));
+    });
+  }
+});
+
+test("E-16: plan progress between idles counts as progress", async () => {
+  await withDirectory(async (directory) => {
+    await writeJson(directory, RUN_FILE, realBuildState());
+    await writeJson(directory, REAL_PLAN, realPlan());
+    const { client, calls } = fakeClient();
+    const hooks = await CsmContinuePlugin({ client, directory });
+    await hooks.event({ event: IDLE });
+    await writeJson(directory, REAL_PLAN, realPlan(["completed", "pending"]));
+    await hooks.event({ event: IDLE });
+    assert.equal(calls.length, 2);
+  });
+});
+
+test("E-16: the budget is per run and survives a plugin restart", async () => {
+  process.env.CSM_CONTINUE_MAX = "1";
+  try {
+    await withDirectory(async (directory) => {
+      await writeActive(directory, { ...workRecord(), runId: "run-a" });
+      const { client, calls } = fakeClient();
+      const hooks = await CsmContinuePlugin({ client, directory });
+      await hooks.event({ event: IDLE });
+      await writeActive(directory, { ...workRecord(), runId: "run-b" });
+      await hooks.event({ event: IDLE });
+      assert.equal(calls.length, 2, "another run has its own budget");
+
+      await writeActive(directory, { ...workRecord(), runId: "run-a", lastCheckpoint: "c1" });
+      assert.equal((await idleOnce(directory)).length, 0, "a restart does not reset the budget");
+    });
+  } finally {
+    delete process.env.CSM_CONTINUE_MAX;
+  }
+});
+
+test("E-16: a failed dispatch may be retried but still spends budget", async () => {
+  await withDirectory(async (directory) => {
+    await writeActive(directory, workRecord());
+    let attempts = 0;
+    const client = {
+      session: {
+        prompt: async () => {
+          attempts += 1;
+          throw new Error("host unavailable");
+        },
+      },
+    };
+    const hooks = await CsmContinuePlugin({ client, directory });
+    for (let i = 0; i < 9; i += 1) await hooks.event({ event: IDLE });
+    assert.equal(attempts, 5);
+  });
+});
+
+test("E-20a: an unreadable CSM_CONTINUE_RECORD does not fall back to another run", async () => {
+  process.env.CSM_CONTINUE_RECORD = "missing.json";
+  try {
+    await withDirectory(async (directory) => {
+      await writeJson(directory, RUN_FILE, realBuildState());
+      await writeJson(directory, REAL_PLAN, realPlan());
+      assert.equal((await idleOnce(directory)).length, 0);
+      assert.match(await readTrace(directory), /record-unreadable/);
+    });
+  } finally {
+    delete process.env.CSM_CONTINUE_RECORD;
+  }
+});
+
+async function readTrace(directory) {
+  return readFile(join(directory, ".agents", "logs", "trace.jsonl"), "utf8");
+}
+
+test("E-20a: every decision and dispatch failure is traced", async () => {
+  await withDirectory(async (directory) => {
+    await writeActive(directory, { ...workRecord(), runId: "run-traced" });
+    const client = {
+      session: {
+        prompt: async () => {
+          throw new Error("host unavailable");
+        },
+      },
+    };
+    await (await CsmContinuePlugin({ client, directory })).event({ event: IDLE });
+    const entries = (await readTrace(directory))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      entries.map((entry) => entry.outcome),
+      ["continue:work-remaining", "failed:dispatch-error"],
+    );
+    for (const entry of entries) {
+      assert.equal(entry.runId, "run-traced");
+      assert.equal(entry.actor, "csm-continue");
+      assert.match(entry.ts, /Z$/);
+      for (const field of ["action", "target", "justification"]) assert.ok(entry[field]);
     }
   });
 });

@@ -161,6 +161,8 @@ const PARITY_FIXTURES = [
     tasks: [{ taskId: "T1", status: "completed" }],
   },
   { name: "empty tasks", record: { control: { activeTasks: [] } }, tasks: [] },
+  { name: "empty record", record: {}, tasks: [] },
+  { name: "no work shape", record: { hello: 1 }, tasks: [] },
   { name: "non-empty activeTasks", record: { control: { activeTasks: ["T1"] } }, tasks: [] },
   {
     name: "blocked lifecycle",

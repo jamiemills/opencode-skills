@@ -92,8 +92,22 @@ function lifecycleStatus(record) {
 
 const readinessTaskId = (task) => (task && (task.taskId || task.id)) || "?";
 
-export function evaluateReadiness({ record, tasks } = {}) {
+// Mirrors the loop guard: a record with no recognizable work shape is not
+// evidence of completion.
+function hasRecognizableWorkShape(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return false;
+  if (Array.isArray(record.tasks) || Array.isArray(record.control?.activeTasks)) return true;
+  return [record.control?.status, record.completion?.status, record.status].some(
+    (value) => normalize(value) !== "",
+  );
+}
+
+// `planUnavailable` marks a live run whose source plan could not be read: its
+// tasks are unknown, so work counts as outstanding rather than done.
+export function evaluateReadiness({ record, tasks, planUnavailable = false } = {}) {
   const remaining = [];
+  if (!hasRecognizableWorkShape(record)) remaining.push("record:unrecognized");
+  if (planUnavailable) remaining.push("plan:unavailable");
   const open = [
     ...(Array.isArray(record?.tasks) ? record.tasks : []),
     ...(Array.isArray(tasks) ? tasks : []),
@@ -104,6 +118,41 @@ export function evaluateReadiness({ record, tasks } = {}) {
   const state = normalize(lifecycleStatus(record));
   if (state !== "" && !TERMINAL_TASKS.has(state)) remaining.push(`lifecycle:${state}`);
   return { exitCode: remaining.length > 0 ? 2 : 0, remaining };
+}
+
+// The no-progress digest covers the plan's tasks as well as the run record, so
+// plan progress between two idles is progress.
+export function progressDigest(record, tasks) {
+  // The two path annotations are spelled differently by different callers (a
+  // symlinked checkout, say) and never change as work progresses.
+  const { recordPath: _record, planPath: _plan, ...content } = record ?? {};
+  return recordDigest({ record: content, tasks: tasks ?? null });
+}
+
+// Budgets are held per run, identified by its runId or else by the tail of its
+// record path, which is stable across symlinked spellings of the checkout.
+export function runKey(record) {
+  if (typeof record?.runId === "string" && record.runId !== "") return record.runId;
+  return String(record?.recordPath ?? "")
+    .split(/[\\/]/)
+    .slice(-3)
+    .join("/");
+}
+
+export const BUDGET_STATE_SCHEMA = "csm-continue-state/1";
+export const BUDGET_STATE_SEGMENTS = Object.freeze([".agents", "state", "csm-continue.json"]);
+
+// A plan is usable for a record when it has a task list and, if the record names
+// its source by artifactId, the plan does not claim to be a different artifact.
+// `declared` marks a plan reached through the record's own path pointer, which
+// is authoritative even when the plan has since been re-issued with a new id.
+export function planMatchesRecord(plan, record, { declared = false } = {}) {
+  if (!plan || typeof plan !== "object" || !Array.isArray(plan.tasks)) return false;
+  const source = record?.provenance?.sourcePlan;
+  if (declared || typeof source !== "string" || !source.startsWith("art-")) return true;
+  return (
+    plan.artifactId === source || (typeof plan.runId === "string" && plan.runId === record.runId)
+  );
 }
 
 // Resume command paths are read from the explicit `recordPath`/`planPath`

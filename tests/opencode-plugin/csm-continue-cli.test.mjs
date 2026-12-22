@@ -2,12 +2,12 @@
 // a fixture build-state + plan prints a decision JSON and exits 0.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { DEFAULT_PLAN, DEFAULT_RECORD } from "../../scripts/csm-continue.mjs";
+import { CsmContinuePlugin } from "../../scripts/opencode-plugin/csm-continue.js";
 
 const cliPath = path.join(import.meta.dirname, "..", "..", "scripts", "csm-continue.mjs");
 
@@ -37,11 +37,6 @@ function writeFixture(dir, { status = "in_progress", taskStatus = "pending" } = 
 function runCli(...args) {
   return spawnSync(process.execPath, [cliPath, ...args], { encoding: "utf8" });
 }
-
-test("defaults point at this plan's durable record and plan", () => {
-  assert.match(DEFAULT_RECORD, /2026-09-28-completion-supervisor-contract-build\.json$/);
-  assert.match(DEFAULT_PLAN, /2026-09-28-completion-supervisor-contract-csm\.json$/);
-});
 
 test("prints a continue decision carrying the run paths and exits 0", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "csm-continue-cli-"));
@@ -80,3 +75,76 @@ test("prints a stop/no-work-remaining decision for a terminal run", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function withTemp(body) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "csm-continue-cli-parity-"));
+  return Promise.resolve(body(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+function decide(dir, ...args) {
+  const result = spawnSync(process.execPath, [cliPath, ...args], { cwd: dir, encoding: "utf8" });
+  return JSON.parse(result.stdout);
+}
+
+function writeJson(dir, rel, value) {
+  mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+  writeFileSync(path.join(dir, rel), JSON.stringify(value));
+}
+
+async function pluginPrompts(dir) {
+  let prompts = 0;
+  const client = { session: { prompt: async () => (prompts += 1) } };
+  const hooks = await CsmContinuePlugin({ client, directory: dir });
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+  return prompts;
+}
+
+const ACTIVE = ".agents/csm-build-state/active.json";
+
+test("E-15: CLI and plugin agree on a record with no recognizable work", async () => {
+  await withTemp(async (dir) => {
+    writeJson(dir, ACTIVE, {});
+    assert.equal(decide(dir).action, "continue");
+    assert.equal(await pluginPrompts(dir), 1);
+  });
+});
+
+test("E-15: without flags the CLI replays the discovered run, not a finished default", () =>
+  withTemp((dir) => {
+    assert.deepEqual(decide(dir), { action: "stop", reason: "no-active-run", command: null });
+    writeJson(dir, ACTIVE, { status: "in_progress", tasks: [{ status: "pending" }] });
+    assert.equal(decide(dir).action, "continue");
+  }));
+
+test("E-15: the CLI applies the plugin's budget and no-progress state", async () => {
+  await withTemp(async (dir) => {
+    writeJson(dir, ACTIVE, { status: "in_progress", tasks: [{ status: "pending" }] });
+    assert.equal(await pluginPrompts(dir), 1);
+    assert.equal(decide(dir).reason, "no-progress");
+    process.env.CSM_CONTINUE_MAX = "1";
+    try {
+      assert.equal(decide(dir).reason, "budget-exhausted");
+    } finally {
+      delete process.env.CSM_CONTINUE_MAX;
+    }
+  });
+});
+
+test("E-14: the CLI does not accept an unrelated plan as proof of completion", () =>
+  withTemp((dir) => {
+    writeJson(dir, "state.json", {
+      schema: "csm-build-state/2",
+      status: "in_progress",
+      control: { currentState: "CHECKPOINT", activeTasks: [] },
+      provenance: { sourcePlan: "art-mine" },
+    });
+    writeJson(dir, "other.json", { schema: "csm-plan/2", artifactId: "art-other", tasks: [] });
+    writeJson(dir, "junk.json", { hello: 1 });
+    for (const plan of ["other.json", "junk.json"])
+      assert.equal(decide(dir, "--record", "state.json", "--plan", plan).action, "continue", plan);
+    writeJson(dir, "mine.json", { schema: "csm-plan/2", artifactId: "art-mine", tasks: [] });
+    assert.equal(
+      decide(dir, "--record", "state.json", "--plan", "mine.json").reason,
+      "no-work-remaining",
+    );
+  }));
