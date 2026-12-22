@@ -19,7 +19,11 @@ import {
 } from "./lib/contracts.mjs";
 import { checkDrift } from "./sync-skill-boilerplate.mjs";
 import { checkDrift as checkMatrixDrift } from "./gen-readme-matrix.mjs";
-import { lintPlanSignals, lintSignalText } from "./check-plan-signals.mjs";
+import {
+  LEGACY_JSON_SIGNAL_EXEMPTIONS,
+  lintJsonPlanSignals,
+  lintPlanSignals,
+} from "./check-plan-signals.mjs";
 import { checkDependencyPolicy } from "./lib/dependency-policy.mjs";
 import { agentsIndexSectionFor, agentsIndexSubjectsBySection } from "./lib/agents-index.mjs";
 import { validateSkillProgress } from "../lib/progress-tracker.mjs";
@@ -57,6 +61,7 @@ const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 // format-marker corpus gate accepts both revisions (FORMAT_VERSIONS records the
 // base cap for every other producer).
 const PLAN_FORMAT_VERSIONS = Object.freeze([1, 2]);
+export { lintJsonPlanSignals };
 export const planFormatVersionAccepted = (version) => PLAN_FORMAT_VERSIONS.includes(version);
 const NEVER_CLAUSE_RE =
   /\bnever\b[^.]{0,120}\b(only|beyond|elsewhere|writes?|runs?|invok\w*|starts?|plans?|planning|implement\w*|fix\w*|patch\w*|review\w*|execut\w*|push\w*|targets?)\b/i;
@@ -1173,45 +1178,6 @@ function checkDeferredCitations(planFile, content, ledgerIds) {
     }
   }
   return { isComplete, hasDeferred, issues, warnings };
-}
-
-// Legacy JSON plans whose open-status signals predate the JSON signal lint.
-// .agents/** is a historical record and is not rewritten. Each entry is pinned
-// to the file's exact bytes, so any edit is linted again.
-const LEGACY_JSON_SIGNAL_EXEMPTIONS = Object.freeze({
-  // T002 names `<exact-run-id>`, known only once the CI run exists.
-  ".agents/plans/2026-09-02-ci-runner-unblock-csm.json":
-    "01a6cc813b8a2d07a9ac5865f9e92eef5c847997a0af313454d5c2a7e6dacd35",
-  // T003 names `<exact-run-id>`, as above.
-  ".agents/plans/2026-09-03-npm-audit-ci-resilience-csm.json":
-    "32e3527fec9613137d290be2990a4a1bfdac19512a80c52caf4fd1bded68103c",
-  // T015 names `<id>`, assigned by skills.sh at publication.
-  ".agents/plans/2026-09-13-skills-sh-publish-csm.json":
-    "d91c723c6bdf387b6a743f193ebe45c14a13e14c203c4eefbaa96a01b37d079d",
-});
-
-// JSON twin of lintPlanSignals. A JSON acceptanceSignal is prose that may embed
-// commands: inline or fenced code gets the full lint (as in markdown plans); the
-// surrounding text gets every check except `bash -n`, which prose cannot pass.
-export function lintJsonPlanSignals(plan) {
-  const status = plan?.control?.status ?? plan?.status ?? null;
-  const issues = [];
-  if (status !== "ready" && status !== "in_progress") return { status, issues };
-  for (const task of plan.tasks ?? []) {
-    const signal = task?.acceptanceSignal;
-    if (typeof signal !== "string") continue;
-    const found = lintSignalText(signal.replace(/`/g, " ")).filter((i) => i.kind !== "syntax");
-    const code = [...signal.matchAll(/```[^\n]*\n([\s\S]*?)```|`([^`\n]+)`/g)].map((m) =>
-      (m[1] ?? m[2]).trim(),
-    );
-    for (const text of new Set(code)) {
-      found.push(...lintSignalText(text));
-    }
-    for (const message of new Set(found.map((i) => i.message))) {
-      issues.push({ taskId: task.taskId, message });
-    }
-  }
-  return { status, issues };
 }
 
 // T007: every git-tracked *.test.mjs (tests/** and csm-*/**) must be reachable from a Makefile

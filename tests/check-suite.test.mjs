@@ -958,3 +958,30 @@ test("default Makefile gate includes the deterministic evaluation suite", () => 
     /test-deterministic:[\s\S]*?node --test --test-concurrency=1 tests\/evals\/\*\.test\.mjs/,
   );
 });
+
+const signalPlan = (status, acceptanceSignal) =>
+  JSON.stringify({ schema: "csm-plan/2", status, tasks: [{ taskId: "T001", acceptanceSignal }] });
+
+test("X-E-5: the plan-signals CLI lints JSON plans", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-signals-json-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cli = () =>
+    spawnSync(process.execPath, [path.join(REPO, "scripts", "check-plan-signals.mjs"), dir], {
+      encoding: "utf8",
+    });
+  fs.writeFileSync(path.join(dir, "good-csm.json"), signalPlan("ready", "`node --test` exits 0"));
+  fs.writeFileSync(
+    path.join(dir, "old-csm.json"),
+    signalPlan("complete", "`for x in; do <run-id>`"),
+  );
+  const clean = cli();
+  assert.equal(clean.status, 0, clean.stdout);
+  assert.match(clean.stdout, /1 passed, 0 failed, 1 exempt \(COMPLETE\/other\), 2 signals linted/);
+
+  fs.writeFileSync(path.join(dir, "bad-csm.json"), signalPlan("ready", "`for x in; do <run-id>`"));
+  fs.writeFileSync(path.join(dir, "torn-csm.json"), "{");
+  const broken = cli();
+  assert.equal(broken.status, 1, broken.stdout);
+  assert.match(broken.stdout, /FAIL bad-csm\.json:\n  task T001: bash -n failed/);
+  assert.match(broken.stdout, /FAIL torn-csm\.json:\n  unreadable/);
+});

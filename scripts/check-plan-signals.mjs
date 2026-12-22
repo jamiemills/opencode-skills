@@ -4,7 +4,7 @@
 // Plan acceptance-signal lint (journal-learnings T005 / consolidated J5).
 //
 // Standalone: `node scripts/check-plan-signals.mjs <dir>` reads every
-// `*-csm.md` plan under <dir>, linting the bash acceptance signals of the
+// `*-csm.md` and `*-csm.json` plan under <dir>, linting the acceptance signals of the
 // NON-COMPLETE plans (Control Status `ready` or `in_progress`; COMPLETE plans
 // encode history and are exempt). For each signal it checks:
 //   - `bash -n` syntax (spawned on a temp file — never eval'd),
@@ -23,6 +23,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { FENCE_OPEN_RE, splitLines, fenceMap, parsePlanControl } from "./lib/plan-validation.mjs";
@@ -195,6 +196,82 @@ export function lintPlanSignals(planFile, content) {
   return { status, signals: signals.length, issues };
 }
 
+// Legacy JSON plans whose open-status signals predate the JSON signal lint.
+// .agents/** is a historical record and is not rewritten. Each entry is pinned
+// to the file's exact bytes, so any edit is linted again.
+export const LEGACY_JSON_SIGNAL_EXEMPTIONS = Object.freeze({
+  // T002 names `<exact-run-id>`, known only once the CI run exists.
+  ".agents/plans/2026-09-02-ci-runner-unblock-csm.json":
+    "01a6cc813b8a2d07a9ac5865f9e92eef5c847997a0af313454d5c2a7e6dacd35",
+  // T003 names `<exact-run-id>`, as above.
+  ".agents/plans/2026-09-03-npm-audit-ci-resilience-csm.json":
+    "32e3527fec9613137d290be2990a4a1bfdac19512a80c52caf4fd1bded68103c",
+  // T015 names `<id>`, assigned by skills.sh at publication.
+  ".agents/plans/2026-09-13-skills-sh-publish-csm.json":
+    "d91c723c6bdf387b6a743f193ebe45c14a13e14c203c4eefbaa96a01b37d079d",
+});
+
+// JSON twin of lintPlanSignals. A JSON acceptanceSignal is prose that may embed
+// commands: inline or fenced code gets the full lint (as in markdown plans); the
+// surrounding text gets every check except `bash -n`, which prose cannot pass.
+export function lintJsonPlanSignals(plan) {
+  const status = plan?.control?.status ?? plan?.status ?? null;
+  const issues = [];
+  if (status !== "ready" && status !== "in_progress") return { status, issues };
+  for (const task of plan.tasks ?? []) {
+    const signal = task?.acceptanceSignal;
+    if (typeof signal !== "string") continue;
+    const found = lintSignalText(signal.replace(/`/g, " ")).filter((i) => i.kind !== "syntax");
+    const code = [...signal.matchAll(/```[^\n]*\n([\s\S]*?)```|`([^`\n]+)`/g)].map((m) =>
+      (m[1] ?? m[2]).trim(),
+    );
+    for (const text of new Set(code)) {
+      found.push(...lintSignalText(text));
+    }
+    for (const message of new Set(found.map((i) => i.message))) {
+      issues.push({ taskId: task.taskId, message });
+    }
+  }
+  return { status, issues };
+}
+
+// Lints one `*-csm.json` plan file as the check-suite corpus gate does,
+// including its byte-pinned legacy exemptions.
+function lintJsonPlanFile(file, name) {
+  let bytes;
+  let plan;
+  try {
+    bytes = fs.readFileSync(file);
+    plan = JSON.parse(bytes.toString("utf8"));
+  } catch (error) {
+    return { status: "ready", signals: 0, issues: [`unreadable: ${error.message}`] };
+  }
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (LEGACY_JSON_SIGNAL_EXEMPTIONS[`.agents/plans/${name}`] === digest)
+    return { status: null, signals: 0, issues: [] };
+  const { status, issues } = lintJsonPlanSignals(plan);
+  const signals = (Array.isArray(plan?.tasks) ? plan.tasks : []).filter(
+    (task) => typeof task?.acceptanceSignal === "string",
+  ).length;
+  return {
+    status,
+    signals,
+    issues: issues.map((issue) => `task ${issue.taskId}: ${issue.message}`),
+  };
+}
+
+function lintMarkdownPlanFile(file, name) {
+  const { status, signals, issues } = lintPlanSignals(name, fs.readFileSync(file, "utf8"));
+  return {
+    status,
+    signals,
+    issues: issues.map((issue) => {
+      const preview = issue.signal.length > 72 ? `${issue.signal.slice(0, 72)}...` : issue.signal;
+      return `line ${issue.line}: ${issue.message}  in signal: ${preview}`;
+    }),
+  };
+}
+
 function main() {
   const dirArg = process.argv[2];
   if (!dirArg) {
@@ -206,7 +283,7 @@ function main() {
   try {
     files = fs
       .readdirSync(dir)
-      .filter((f) => f.endsWith("-csm.md"))
+      .filter((f) => f.endsWith("-csm.md") || f.endsWith("-csm.json"))
       .toSorted();
   } catch {
     console.error(`cannot read plan dir ${dir}`);
@@ -217,8 +294,8 @@ function main() {
   let exempt = 0;
   let totalSignals = 0;
   for (const f of files) {
-    const content = fs.readFileSync(path.join(dir, f), "utf8");
-    const { status, signals, issues } = lintPlanSignals(f, content);
+    const lint = f.endsWith(".json") ? lintJsonPlanFile : lintMarkdownPlanFile;
+    const { status, signals, issues } = lint(path.join(dir, f), f);
     totalSignals += signals;
     if (status === null || !LINTABLE_STATUSES.includes(status)) {
       exempt += 1;
@@ -230,10 +307,7 @@ function main() {
     } else {
       fail += 1;
       console.log(`FAIL ${f}:`);
-      for (const iss of issues) {
-        const preview = iss.signal.length > 72 ? `${iss.signal.slice(0, 72)}...` : iss.signal;
-        console.log(`  line ${iss.line}: ${iss.message}  in signal: ${preview}`);
-      }
+      for (const issue of issues) console.log(`  ${issue}`);
     }
   }
   console.log(
