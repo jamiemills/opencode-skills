@@ -311,6 +311,11 @@ export class DisposableExportStore {
   }
 
   async put({ sourceDigest, schema, mediaType, content, ttlMs = this.ttlMs } = {}) {
+    // Checked before the disk is touched: a bad expiry must leave nothing.
+    const expiry = Number.isFinite(ttlMs) ? new Date(this.now() + ttlMs) : null;
+    // A year past 9999 has another spelling, which `cleanup` would never accept.
+    if (expiry === null || Number.isNaN(expiry.getTime()) || !isDateTime(expiry.toISOString()))
+      fail("ttlMs must be a finite number giving a valid expiry date", "invalid-ttl");
     await assertSafeRoot(this.root);
     if (!/^sha256:[a-f0-9]{64}$/.test(sourceDigest)) fail("invalid source digest");
     schemaRef(schema, "source schema");
@@ -330,9 +335,8 @@ export class DisposableExportStore {
       }
     }
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    const expiry = this.now() + ttlMs;
     let createdOutput = false;
-    let expiresAt = new Date(expiry).toISOString();
+    let expiresAt = expiry.toISOString();
     try {
       try {
         // A disposable export is never quarantined: that would keep its content.

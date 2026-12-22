@@ -506,14 +506,14 @@
       },
       {
         "path": "payload/skills/csm-build/lib/loop-guard.mjs",
-        "sha256": "d31136a150922990235bc52052bf71504c60daf93c9301ed457ba62911ecc3b7",
-        "bytes": 18971,
+        "sha256": "df21d5866c69d798502538fc299a3e736bf8096eedfe7699ae4f8a5a11501e1b",
+        "bytes": 19250,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-build/lib/state.mjs",
-        "sha256": "97aa29f98ea9f5f63e699d1fe5c32056e66911f9867a64b54d69a0a71a7d7117",
-        "bytes": 21940,
+        "sha256": "6da22bad1bbab727ceafe2209a9e4a99a63ee18caf191729f7e82fdc229d93c1",
+        "bytes": 22176,
         "mode": "0644"
       },
       {
@@ -2429,8 +2429,8 @@
       },
       {
         "path": "payload/lib/publication/index.mjs",
-        "sha256": "2605e470ec881353f24460854c3d754dbcbc1c0145abad8b0fa25248e7239b1a",
-        "bytes": 27095,
+        "sha256": "f3e2da2a62e930ee4a698ed9919792f4460f431c547f110c4b049666c5960630",
+        "bytes": 27468,
         "mode": "0644"
       },
       {
