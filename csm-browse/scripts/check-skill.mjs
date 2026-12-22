@@ -125,7 +125,9 @@ function validateDeps(pkg) {
     try {
       require.resolve(dep);
     } catch {
-      err(`dependency "${dep}" not resolvable (run pnpm install)`);
+      err(
+        `dependency "${dep}" not resolvable (run pnpm install --frozen-lockfile --ignore-workspace)`,
+      );
     }
   }
 }

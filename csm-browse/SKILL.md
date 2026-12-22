@@ -57,8 +57,10 @@ Use `csm-browse` whenever you need to drive a headful Chromium browser inside th
 ## One-time setup
 
 ```bash
-cd ${CSM_SKILLS_DIR}/csm-browse && pnpm install
+cd ${CSM_SKILLS_DIR}/csm-browse && pnpm install --frozen-lockfile --ignore-workspace
 ```
+
+`--ignore-workspace` stops a `pnpm-workspace.yaml` in a parent directory (for example in your home directory) from capturing the install.
 
 Verify the install:
 
@@ -76,6 +78,8 @@ node scripts/check-skill.mjs
    ```
 
    This starts or adopts a container, launches an isolated Chromium, sets up the CDP forward, spawns the session daemon, and writes `state.json`.
+
+   `ensure-browser` stops with an error and leaves the shared container in place when it cannot inspect it, or cannot copy `/config` out of it before a migration.
 
 2. **Use verbs** against the session:
 
@@ -108,15 +112,19 @@ node ${CSM_SKILLS_DIR}/csm-browse/scripts/browse.mjs <verb> --session <sid> [...
 | `text [selector] --allow-sensitive`    | Retrieve bounded `textContent` of the page or of a specific selector. Requires explicit authorization.                                                                                                                                                                                                                                                                   |
 | `html [selector] --allow-sensitive`    | Retrieve bounded `outerHTML` of the page or of a specific selector. Requires explicit authorization.                                                                                                                                                                                                                                                                     |
 | `eval <expression> --allow-sensitive`  | Evaluate a JavaScript expression with a 5-second timeout and 1 MiB output cap. Requires explicit authorization.                                                                                                                                                                                                                                                          |
-| `screenshot [--small                   | --medium                                                                                                                                                                                                                                                                                                                                                                 | --full] [--viewport] [--quality N] [outPath]` | Capture a screenshot. Defaults to full-page (auto-stitched). `--viewport` = viewport only. `--small` = JPEG 30, `--medium` = JPEG 80 (default), `--full` = lossless PNG. `--quality N` overrides compression. (auto-dismisses consent walls first) |
+| `screenshot [--small                   | --medium                                                                                                                                                                                                                                                                                                                                                                 | --full] [--viewport] [--quality N] [outPath]` | Capture a screenshot. Defaults to full-page (auto-stitched). `--viewport` = viewport only. `--small` = JPEG 30, `--medium` = JPEG 80 (default), `--full` = lossless PNG. `--quality N` overrides compression. (auto-dismisses consent walls first; see [Consent walls](#consent-walls)) |
 | `console`                              | Read all captured console events from `events.jsonl`.                                                                                                                                                                                                                                                                                                                    |
 | `network`                              | Read all captured network events from `events.jsonl`.                                                                                                                                                                                                                                                                                                                    |
 | `performance`                          | Get live performance metrics (`Performance.getMetrics`).                                                                                                                                                                                                                                                                                                                 |
 | `cookies [--values]`                   | Get cookies for the current page. Cookie **values are masked by default** (≤8 chars → `****`, longer → `first4…last4`) so session tokens never land in transcripts/scrollback. `--values` prints full values only with `CSM_BROWSE_REVEAL_COOKIES=1` set (warns first; refuses otherwise) — HttpOnly session tokens will persist in logs; use only when strictly needed. |
 | `status`                               | Print browser version, tab info, and daemon liveness.                                                                                                                                                                                                                                                                                                                    |
-| `screencast-start <name> [--small      | --medium                                                                                                                                                                                                                                                                                                                                                                 | --full] [--speed slow                         | medium                                                                                                                                                                                                                                             | fast]` | Start recording video (VP9/webm). `--speed` controls output fps: slow=3, medium=7 (default), fast=15. (auto-dismisses consent walls first) |
+| `screencast-start <name> [--small      | --medium                                                                                                                                                                                                                                                                                                                                                                 | --full] [--speed slow                         | medium                                                                                                                                                                                                                                                                                  | fast]` | Start recording video (VP9/webm). `--speed` controls output fps: slow=3, medium=7 (default), fast=15. (auto-dismisses consent walls first; see [Consent walls](#consent-walls)) |
 | `screencast-stop`                      | Stop the active video recording.                                                                                                                                                                                                                                                                                                                                         |
-| `close`                                | Clean up the session: kill daemon, chromium, crashpad, the CDP gate, remove session dirs, release ports.                                                                                                                                                                                                                                                                 |
+| `close`                                | Clean up the session: kill daemon, chromium, crashpad, the CDP gate, remove session dirs, release ports. If teardown of the gate or inside the container fails, `close` exits 1, lists the failures and keeps the host session state so that it can be retried.                                                                                                          |
+
+### Consent walls
+
+Before `screenshot` and `screencast-start`, known consent frameworks are removed or hidden. The generic accept-button click applies only inside an overlay or dialog that is named and worded as a cookie banner; other dialogs are left alone, so an unrecognised banner may appear in the capture.
 
 An unrecognized verb prints `Unknown verb: <verb> — see SKILL.md verb table` to stderr and exits non-zero, so the verb table above is the authoritative reference for valid verbs.
 
@@ -159,7 +167,9 @@ node ${CSM_SKILLS_DIR}/csm-browse/scripts/ensure-browser.mjs --cleanup-stale [--
 ```
 
 - `--age N` — staleness threshold in minutes (default 10)
-- `--dry-run` — report only, remove nothing
+- `--dry-run` — report only: no container is created, started, restarted, copied or removed, and no session is swept
+
+When teardown of a stale session fails (gate search or container unreachable), the sweep keeps its host session directory, lists it under `failed`, and tries again on a later run.
 
 ## Troubleshooting
 

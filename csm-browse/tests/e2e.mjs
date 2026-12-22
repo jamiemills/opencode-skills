@@ -13,6 +13,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SESSIONS_ROOT, IMAGE, VNC_PASS_PATH } from "../lib/constants.mjs";
 import { ensurePrivateDir, secureWrite, redactUrl } from "../lib/security.mjs";
+import { HOST_PGREP_LIST_FLAG } from "../lib/docker.mjs";
 
 const SKILL_DIR = fileURLToPath(new URL("..", import.meta.url));
 const QUICK = process.argv.includes("--quick");
@@ -1107,7 +1108,7 @@ async function runTests() {
         }
         let ffmpegUp = false;
         for (let i = 0; i < 20 && !ffmpegUp; i++) {
-          const pg = await run("pgrep", ["-af", `ffmpeg.*${ffmpegSid}`]);
+          const pg = await run("pgrep", [HOST_PGREP_LIST_FLAG, `ffmpeg.*${ffmpegSid}`]);
           if (pg.stdout.trim()) ffmpegUp = true;
           else await new Promise((r) => setTimeout(r, 300));
         }
@@ -1123,7 +1124,7 @@ async function runTests() {
         // bridge is gone), so the decoy is spawned with the same CLI the
         // skill uses; sweep's orphan-gate pass must reap it.
         for (let port = 9235; port >= 9225 && decoyGatePort === null; port--) {
-          const gates = await run("pgrep", ["-af", "cdp-gate.mjs"]);
+          const gates = await run("pgrep", [HOST_PGREP_LIST_FLAG, "cdp-gate.mjs"]);
           if (gates.stdout.includes(`--port ${port} `)) continue;
           const related = await run(
             "docker",
@@ -1158,7 +1159,10 @@ async function runTests() {
           for (let i = 0; i < 20 && !gateUp; i++) {
             // The gate's argv carries --sid between the script and --port, so
             // match them as a regex, not as adjacent text.
-            const pg = await run("pgrep", ["-af", `cdp-gate\\.mjs.*--port ${decoyGatePort}\\b`]);
+            const pg = await run("pgrep", [
+              HOST_PGREP_LIST_FLAG,
+              `cdp-gate\\.mjs.*--port ${decoyGatePort}\\b`,
+            ]);
             if (pg.stdout.trim()) gateUp = true;
             else await new Promise((r) => setTimeout(r, 300));
           }
@@ -1233,7 +1237,7 @@ async function runTests() {
         await run("node", [join(SKILL_DIR, "scripts", "ensure-browser.mjs"), "--cleanup-stale"], {
           timeout: 120000,
         });
-        const ffmpegAfter = await run("pgrep", ["-af", `ffmpeg.*${ffmpegSid}`]);
+        const ffmpegAfter = await run("pgrep", [HOST_PGREP_LIST_FLAG, `ffmpeg.*${ffmpegSid}`]);
         assert(
           step + " - sweep killed orphan ffmpeg",
           !ffmpegAfter.stdout.trim(),
@@ -1245,7 +1249,7 @@ async function runTests() {
         );
         if (decoyGatePort !== null) {
           const gateAfter = await run("pgrep", [
-            "-af",
+            HOST_PGREP_LIST_FLAG,
             `cdp-gate\\.mjs.*--port ${decoyGatePort}\\b`,
           ]);
           assert(
