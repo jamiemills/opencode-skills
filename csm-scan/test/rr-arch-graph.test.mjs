@@ -229,3 +229,27 @@ test("G1-10b: unclosed regex-like text on one long line is masked in linear time
     assert.ok(elapsed < 5000, `scan took ${Math.round(elapsed)}ms`);
   });
 });
+
+test("X-G1-1: every leading Rust super goes up one module and stops at the crate root", async () => {
+  const graph = await graphOf("rr-rustsuper", {
+    "Cargo.toml": '[package]\nname = "r"\n',
+    "src/lib.rs": "mod a;\nmod b;\nmod e;\nuse super::stray;\n",
+    "src/a.rs": "",
+    "src/b/mod.rs": "mod d;\nmod f;\nmod g;\nmod h;\nmod i;\n",
+    "src/b/d.rs": "use super::super::a::Q;\n",
+    "src/b/f.rs": "use super::super::{a, e::Z};\n",
+    "src/b/g.rs": "use self::super::super::a::Q;\n",
+    "src/b/h.rs": "use super::super::super::stray::Q;\n",
+    "src/b/i.rs": "use self::super::d::Q;\n",
+    "src/e/mod.rs": "use super::super::stray::Q;\nuse super::a::Q;\n",
+    "src/e.rs": "",
+    "stray.rs": "",
+  });
+  assert.deepEqual(deps(graph, "src/b/d.rs"), ["src/a.rs"]);
+  assert.deepEqual(deps(graph, "src/b/f.rs"), ["src/a.rs", "src/e.rs"]);
+  assert.deepEqual(deps(graph, "src/b/g.rs"), ["src/a.rs"]);
+  assert.deepEqual(deps(graph, "src/b/h.rs"), []);
+  assert.deepEqual(deps(graph, "src/b/i.rs"), ["src/b/d.rs"]);
+  assert.deepEqual(deps(graph, "src/e/mod.rs"), ["src/a.rs"]);
+  assert.equal(deps(graph, "src/lib.rs").includes("stray.rs"), false);
+});

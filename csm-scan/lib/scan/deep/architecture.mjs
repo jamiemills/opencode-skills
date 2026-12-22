@@ -720,6 +720,26 @@ function resolveRustMod(name, file, crateRoots, repoPath) {
   return [];
 }
 
+// The directory and remaining segments of a `self::`/`super::` path: each
+// leading `super` goes up one module. Null when the path climbs past the crate
+// root. The outermost root bounds the climb, because a `[[bin]]` root can sit
+// inside the library's source tree.
+function rustRelativeModule(path, file, crateRoots) {
+  let base = rustModuleBaseDir(file, crateRoots);
+  let next = path[0] === "self" ? 1 : 0;
+  let top = null;
+  for (const root of crateRoots) {
+    const dir = dirnameOf(root);
+    const inside = dir === "" || file.startsWith(`${dir}/`);
+    if (inside && (top === null || dir.length < top.length)) top = dir;
+  }
+  for (; path[next] === "super"; next++) {
+    if (crateRoots.has(toPosix(file)) || base === "" || base === top) return null;
+    base = dirnameOf(base);
+  }
+  return { base, segs: path.slice(next) };
+}
+
 // Resolve a `self::`/`super::`-rooted path to a file by walking segments.
 function resolveRustPath(baseRel, segs, repoPath) {
   let cur = baseRel;
@@ -961,18 +981,14 @@ function parseImports(filePath, ecosystem, ctx) {
       for (const t of resolveRustCrate(path.slice(1), filePath, ctx.crateRoots, ctx.repoPath))
         add(t, "use-crate");
     }
-    if (desc.importSyntax.self) {
+    for (const head of ["self", "super"]) {
+      if (!desc.importSyntax[head]) continue;
       for (const path of paths) {
-        if (path[0] !== "self") continue;
-        const base = rustModuleBaseDir(filePath, ctx.crateRoots);
-        for (const t of resolveRustPath(base, path.slice(1), ctx.repoPath)) add(t, "use-self");
-      }
-    }
-    if (desc.importSyntax.super) {
-      for (const path of paths) {
-        if (path[0] !== "super") continue;
-        const base = dirnameOf(rustModuleBaseDir(filePath, ctx.crateRoots));
-        for (const t of resolveRustPath(base, path.slice(1), ctx.repoPath)) add(t, "use-super");
+        if (path[0] !== head) continue;
+        const resolved = rustRelativeModule(path, filePath, ctx.crateRoots);
+        if (!resolved) continue;
+        for (const t of resolveRustPath(resolved.base, resolved.segs, ctx.repoPath))
+          add(t, `use-${head}`);
       }
     }
     // Indentation only: `\s*` under `m` rescans a blank-line run from every line.
