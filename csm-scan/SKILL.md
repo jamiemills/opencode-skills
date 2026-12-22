@@ -196,7 +196,7 @@ Identical immutable inputs, a fixed clock, the same plugin set, and the same rep
 
 The JSON norms artifact contains one typed record per scanned repository with the 17 dimensions above, in canonical order, followed by the global **Cross-repository Architecture** section. Each repository also receives a **Cross-observations** record when facts from its scanned dimensions coexist in a relationship reported by enrichment. A Markdown projection may render these records for people but is not durable authority or machine input.
 
-Enrichment metadata records factual detection coverage and the observed, inferred, unverified, unsupported, or not-applicable basis of findings. The rendered `### Coverage Basis` table summarizes observed, inferred, and unverified top-level scanner fields; claim status vocabulary also includes unsupported and not-applicable.
+Enrichment metadata records factual detection coverage and the observed, inferred, unverified, unsupported, or not-applicable basis of findings. The rendered `### Coverage Basis` table summarizes observed, inferred, unverified, and incomplete top-level scanner fields; claim status vocabulary also includes unsupported and not-applicable.
 
 ## Typical workflow
 

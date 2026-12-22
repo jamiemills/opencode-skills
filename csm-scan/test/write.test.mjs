@@ -423,3 +423,26 @@ test(
     assert.equal(artifact.payloadSchema.id, "csm-norms/1");
   },
 );
+
+// G110/coverage-basis-doc: every basis the projection can print has a legend row.
+test("the Coverage Basis legend explains the incomplete basis", async () => {
+  const findings = buildFindings();
+  findings.repos[0].deep = [
+    {
+      dimension: "git",
+      signal: "low",
+      confidence: "incomplete",
+      coverage: 99,
+      findings: { isGit: false, overview: "unverified" },
+    },
+  ];
+  const out = join(tmpdir(), `norms-write-incomplete-${process.pid}-${Date.now()}.md`);
+  const content = await writeNORMS(findings, out);
+
+  assert.ok(content.includes("basis: incomplete"));
+  assert.ok(
+    content.includes(
+      "| `incomplete` | Part of the scan failed, was rejected or could not be seen |\n",
+    ),
+  );
+});

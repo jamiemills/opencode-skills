@@ -15,6 +15,7 @@ format: csm-norms/1
 | `observed` | Scanner fields reported directly from repository artifacts |
 | `inferred` | Scanner fields reported with one or more derived repository patterns |
 | `unverified` | No top-level scanner fields reported |
+| `incomplete` | Part of the scan failed, was rejected or could not be seen |
 
 ---
 
