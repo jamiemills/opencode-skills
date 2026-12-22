@@ -73,7 +73,8 @@ const SECRET_KEY_WORDS =
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i,
   /Bearer\s+/i,
-  new RegExp(`${SECRET_KEY_WORDS}\\s*[=:]\\s*[^\\s"'<>]+`, "i"),
+  // The value may be quoted: up to three quotes, each possibly backslash-escaped.
+  new RegExp(`${SECRET_KEY_WORDS}\\s*(?:=>|[=:])\\s*(?:\\\\*["']){0,3}[^\\s"'<>]+`, "i"),
   // A quoted key, including one inside an escaped JSON string (\\"authToken\\":).
   new RegExp(`["'][A-Za-z0-9_.-]*${SECRET_KEY_WORDS}\\\\*["']\\s*:\\s*\\\\*["']?[^\\s"'<>]+`, "i"),
   /sk-(?:(?:ant|proj|svcacct)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})/i,

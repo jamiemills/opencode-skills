@@ -1055,6 +1055,37 @@ test("H-07: text is scanned whatever its extension, with or without the binary a
   assert.deepEqual(missed, []);
 });
 
+test("H-07: quoted values assigned to unquoted keys are refused without the ack", async () => {
+  const pass = `pass${"word"}`;
+  const tok = `TO${"KEN"}`;
+  const cases = {
+    "python.py": `${pass} = "${filler}"`,
+    "triple.py": `${pass} = """${filler}"""`,
+    "double.sh": `${tok}="${filler}"`,
+    "single.sh": `export API_${tok}='${filler}'`,
+    "const.js": `const auth${"To"}${"ken"} = "${filler}";`,
+    "nested.js": `run("${tok}=\\"${filler}\\"");`,
+    "config.yaml": `${pass}: "${filler}"`,
+    "hash.rb": `:${pass} => "${filler}"`,
+  };
+  const missed = [];
+  for (const [name, content] of Object.entries(cases)) {
+    await withSandbox(async ({ put, run }) => {
+      const result = await run(dryRunArgs(await put(name, `${content}\n`)));
+      if (!/Content scan refused/.test(result.stderr)) missed.push(name);
+    });
+  }
+  assert.deepEqual(missed, []);
+});
+
+test("H-07: an empty quoted value is not treated as a credential", async () => {
+  await withSandbox(async ({ put, run }) => {
+    const input = await put("defaults.py", `pass${"word"} = ""\nto${"ken"} = ''\n`);
+    const result = await run(dryRunArgs(input));
+    assert.equal(result.code, 0, result.stderr);
+  });
+});
+
 test("H-07: clean text in a recognised format needs no binary ack", async () => {
   await withSandbox(async ({ put, run }) => {
     const input = await put("events.jsonl", '{"type":"click"}\n');
