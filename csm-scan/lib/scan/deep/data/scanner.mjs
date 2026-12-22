@@ -79,10 +79,6 @@ function sortedCandidates(files) {
   });
 }
 
-function isDataCandidate(path) {
-  return classifyDataPath(path).kind !== "other" && !isExcludedDataPath(path);
-}
-
 // A path the reader rejects would abort the whole read, so it is never requested.
 function isAddressable(path) {
   try {
@@ -94,19 +90,22 @@ function isAddressable(path) {
 }
 
 // Migrations, then SQL/Prisma schemas, then a bounded sample of model source,
-// cut to the read cap in that order. `readArtifacts` reads in path order, so the
-// cut has to happen here for priority to decide what is read.
+// then test/fixture files (which yield no records), cut to the read cap in that
+// order. `readArtifacts` reads in path order, so the cut has to happen here for
+// priority to decide what is read.
 function dataRequests(candidates) {
   const migrations = [];
   const sql = [];
   const source = [];
+  const excluded = [];
   for (const path of sortedCandidates(candidates.filter(isAddressable))) {
     const { kind } = classifyDataPath(path);
-    if (migrationKindOf(path) !== null) migrations.push(path);
+    if (isExcludedDataPath(path)) excluded.push(path);
+    else if (migrationKindOf(path) !== null) migrations.push(path);
     else if (kind === "sql" || kind === "prisma") sql.push(path);
     else source.push(path);
   }
-  return [...migrations, ...sql, ...source.slice(0, DATA_SOURCE_FILE_LIMIT)]
+  return [...migrations, ...sql, ...source.slice(0, DATA_SOURCE_FILE_LIMIT), ...excluded]
     .slice(0, DATA_LIMITS.maxFiles)
     .map((path) => ({ path, format: "text", sensitivity: "internal" }));
 }
@@ -148,6 +147,12 @@ function modelFromResults(results, searchSpace) {
   return buildDataModel({ records, edges, diagnostics, searchSpace: space });
 }
 
+// Skipped files that could have contributed records.
+function omittedCount(candidates, requests) {
+  const requested = new Set(requests.map(({ path }) => path));
+  return candidates.filter((path) => !requested.has(path) && !isExcludedDataPath(path)).length;
+}
+
 /**
  * `readArtifacts` only sees the requested subset, so its `searchSpace` would
  * overclaim completeness whenever eligible files were left out by the source
@@ -179,10 +184,10 @@ function discloseSampling(skipped, searchSpace) {
  */
 export async function scan(repoPath, _overview) {
   const { files } = await enumerate(repoPath);
-  const candidates = files.filter(isDataCandidate);
+  const candidates = files.filter((path) => classifyDataPath(path).kind !== "other");
   const requests = dataRequests(candidates);
   const { results, searchSpace } = await readArtifacts(repoPath, requests, READ_LIMITS);
-  const disclosedSpace = discloseSampling(candidates.length - requests.length, searchSpace);
+  const disclosedSpace = discloseSampling(omittedCount(candidates, requests), searchSpace);
   const model = modelFromResults(results, disclosedSpace);
   const recordCount =
     model.entities.length +
