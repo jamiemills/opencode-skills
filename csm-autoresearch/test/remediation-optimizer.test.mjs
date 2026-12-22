@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { optimize } from "../lib/optimizer/index.mjs";
 import { validateProducerArtifacts } from "../lib/artifacts/index.mjs";
+import { AppendOnlyLedger } from "../lib/ledger/index.mjs";
 
 const root = () => mkdtemp(join(realpathSync(tmpdir()), "csm-remediation-"));
 const ok = (metrics) => ({ status: "ok", valid: true, metrics, diagnostics: [] });
@@ -171,6 +172,29 @@ test("I-15 the report is the commit point and a missing manifest is rebuilt", as
     manifestPath: resumed.paths.manifest,
     runId: "i15",
   });
+});
+
+// Releasing early lets a second run in, and leaves a failed write unhandled meanwhile.
+test("I-15 the run lease is held until the artifacts are written", async (t) => {
+  const release = AppendOnlyLedger.prototype.releaseRunLease;
+  for (const [runId, evaluate] of [
+    ["i15-done", byTable({ baseline: 1 })],
+    ["i15-blocked", async () => ({ status: "sandbox_unavailable", valid: false, metrics: {} })],
+  ]) {
+    const dir = await root();
+    let written;
+    const spy = t.mock.method(
+      AppendOnlyLedger.prototype,
+      "releaseRunLease",
+      async function (lease) {
+        written = (await readdir(dir)).filter((name) => /-(manifest|report)\.json$/.test(name));
+        return release.call(this, lease);
+      },
+    );
+    await run(dir, contract(runId), { candidates: [], evaluate });
+    spy.mock.restore();
+    assert.equal(written.length, 2, `${runId}: ${written}`);
+  }
 });
 
 test("I-16 failed hard gates and provider diagnostics are reported", async () => {

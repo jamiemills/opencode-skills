@@ -339,7 +339,7 @@ async function optimize(options) {
         payload: { status, diagnostics, terminal: true },
       });
       const measured = baselineRecord?.payload?.metrics ?? baselineMetrics;
-      return persist(
+      return await persist(
         redact({
           format: "csm-autoresearch-report/1",
           runId: contract.runId,
@@ -363,7 +363,8 @@ async function optimize(options) {
       );
     };
     let baselineMetrics;
-    if (previousBlocked) return blockedReport(previousBlocked.payload, previousBlocked.candidateId);
+    if (previousBlocked)
+      return await blockedReport(previousBlocked.payload, previousBlocked.candidateId);
     const baseline = baselineRecord
       ? {
           ...(options.baseline ?? { id: baselineRecord.candidateId }),
@@ -375,7 +376,7 @@ async function optimize(options) {
         }
       : await establishBaseline({ evaluate, ledger, baseline: options.baseline });
     if (TERMINAL_BLOCKED.has(baseline.result?.status))
-      return blockedReport(baseline.result, baseline.id);
+      return await blockedReport(baseline.result, baseline.id);
     baselineMetrics = baseline.result.metrics;
     const candidateById = new Map([
       [(options.baseline ?? baseline).id, options.baseline ?? baseline],
@@ -498,7 +499,7 @@ async function optimize(options) {
         }
         if (result?.status === "ok" || attempts > retryLimit) break;
       }
-      if (TERMINAL_BLOCKED.has(result?.status)) return blockedReport(result, candidate.id);
+      if (TERMINAL_BLOCKED.has(result?.status)) return await blockedReport(result, candidate.id);
       const diagnostics = result?.diagnostics?.length ? result.diagnostics : undefined;
       const anomalous =
         !result ||
@@ -527,7 +528,8 @@ async function optimize(options) {
         heldOut = await timed(() =>
           options.validate(candidate, { partition: "held-out", parentId }),
         );
-        if (TERMINAL_BLOCKED.has(heldOut?.status)) return blockedReport(heldOut, candidate.id);
+        if (TERMINAL_BLOCKED.has(heldOut?.status))
+          return await blockedReport(heldOut, candidate.id);
         await ledger.append("validation", {
           candidateId: candidate.id,
           parentId,
@@ -614,7 +616,7 @@ async function optimize(options) {
       artifactRefs: [paths.ledger, paths.manifest].map((path) => path.replace(/^\//, "")),
     });
     validateReport(report, contract.runId);
-    return persist(report, incumbent);
+    return await persist(report, incumbent);
   } finally {
     await ledger.releaseRunLease(lease);
   }
