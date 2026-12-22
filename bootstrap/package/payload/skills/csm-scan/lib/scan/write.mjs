@@ -172,6 +172,7 @@ export function renderNORMS(findings, renderer = DEFAULT_EXISTING_TEN_RENDERER) 
     "| `inferred` | Scanner fields reported with one or more derived repository patterns |",
   );
   lines.push("| `unverified` | No top-level scanner fields reported |");
+  lines.push("| `incomplete` | Part of the scan failed, was rejected or could not be seen |");
   lines.push("");
   lines.push("---");
   lines.push("");
