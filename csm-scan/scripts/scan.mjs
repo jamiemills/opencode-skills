@@ -50,6 +50,7 @@ function parseArgs(argv, cwd) {
   let help = false;
   let version = false;
   let verbose = false;
+  let emptyRepos = false;
   const errors = [];
   let i = 0;
   while (i < argv.length) {
@@ -65,6 +66,7 @@ function parseArgs(argv, cwd) {
       i++;
     } else if (arg === "--repos") {
       i++;
+      if (i >= argv.length || argv[i].startsWith("--")) emptyRepos = true;
       while (i < argv.length && !argv[i].startsWith("--")) {
         repos.push(argv[i]);
         i++;
@@ -82,6 +84,8 @@ function parseArgs(argv, cwd) {
       i++;
     }
   }
+  // An unset variable (`--repos $DIRS`) must not silently scan the cwd.
+  if (emptyRepos) errors.push("--repos requires at least one path");
   return {
     repos: repos.length > 0 ? repos : [cwd],
     out: out ? resolve(cwd, out) : join(cwd, "NORMS.json"),

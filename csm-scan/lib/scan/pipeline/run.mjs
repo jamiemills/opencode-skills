@@ -1,22 +1,30 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { enrich, computeExpectedClaimCoverage } from "../enrich.mjs";
 import { createCommandBroker, commandBroker } from "../shared/command.mjs";
-import { assertLegacyPrivacySafe, assertPrivacySafe } from "../shared/privacy.mjs";
+import {
+  assertLegacyPrivacySafe,
+  assertPrivacySafe,
+  redactAbsolutePaths,
+} from "../shared/privacy.mjs";
+import { loadPlugins } from "../plugins/loader.mjs";
 import { enumerate } from "../shared/enum.mjs";
 import { survey } from "../survey.mjs";
 import { validate } from "../validate.mjs";
 import {
   assertCanonicalOutputPath,
   renderNORMS,
+  resolveOutputPath,
   writeNORMS,
   writeNormsArtifact,
   WRITE_RENDER_CONTEXT,
 } from "../write.mjs";
-import { synthesizeCrossRepository } from "../cross-repo/edges.mjs";
+import { EDGE_LIMITS, synthesizeCrossRepository } from "../cross-repo/edges.mjs";
+import { IDENTITY_LIMITS, safeToken } from "../cross-repo/identity.mjs";
 import { createCrossRepositoryRenderer } from "../cross-repo/render.mjs";
 import { DIMENSION_REGISTRY } from "../registry/dimensions.mjs";
 import { createRenderRegistry } from "../render/registry.mjs";
@@ -57,6 +65,9 @@ import { buildPracticesModel } from "../deep/practices/model.mjs";
 import { deepScan } from "./existing-ten.mjs";
 
 export const MAX_RETRIES = 2;
+
+// The trusted skill root that owns `plugins/<plugin-id>/plugin.json`.
+const SKILL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export const DEFAULT_CLOCK = () => new Date().toISOString().split("T")[0];
 
@@ -417,6 +428,17 @@ const PRIVACY_ENFORCED_DIMENSIONS = Object.freeze([
 // aborting the whole multi-repo pipeline after all other work completed.
 const DEGRADEABLE_DIMENSIONS = Object.freeze([...PRIVACY_ENFORCED_DIMENSIONS, "architecture"]);
 
+// The models are bounded by their scanners and the synthesis caps, both far
+// above the gate's default budget: a large clean repository must not be
+// reported as a privacy leak. Only the size budget differs; every string is
+// still checked.
+const MODEL_PRIVACY_LIMITS = Object.freeze({
+  maxArray: 100_000,
+  maxNodes: 2_000_000,
+  maxObjectKeys: 10_000,
+  maxString: 65_536,
+});
+
 /**
  * Fail-before-write privacy gate over an assembled `findings` envelope. The six
  * new-dimension models are T206 privacy-enforced at scan time; this validator
@@ -428,12 +450,12 @@ const DEGRADEABLE_DIMENSIONS = Object.freeze([...PRIVACY_ENFORCED_DIMENSIONS, "a
  * @param {object} findings - `{ generated, repos, global }`.
  */
 export function assertFindingsPrivacy(findings) {
-  for (const repo of findings.repos) {
+  for (const [index, repo] of findings.repos.entries()) {
     for (const entry of repo.deep) {
       if (PRIVACY_ENFORCED_DIMENSIONS.includes(entry.dimension)) {
         try {
           const { providerObservations, ...core } = entry.findings ?? {};
-          assertPrivacySafe(core);
+          assertPrivacySafe(core, MODEL_PRIVACY_LIMITS);
           // providerObservations are privacy-filtered at merge time and can carry
           // up to PROVIDER_OBSERVATIONS_BOUND records, so they are re-checked with
           // a node budget proportional to their bound instead of the default gate.
@@ -449,7 +471,7 @@ export function assertFindingsPrivacy(findings) {
         } catch {
           throw new PipelineError(
             "PRIVACY_LEAK",
-            "scanner findings contain prohibited sensitive data",
+            `scanner findings contain prohibited sensitive data (repository ${index + 1}, dimension ${entry.dimension})`,
           );
         }
       } else {
@@ -460,14 +482,14 @@ export function assertFindingsPrivacy(findings) {
         } catch {
           throw new PipelineError(
             "PRIVACY_LEAK",
-            "legacy scanner findings contain prohibited sensitive data",
+            `legacy scanner findings contain prohibited sensitive data (repository ${index + 1}, dimension ${entry.dimension})`,
           );
         }
       }
     }
   }
   try {
-    assertPrivacySafe(findings.global);
+    assertPrivacySafe(findings.global, MODEL_PRIVACY_LIMITS);
   } catch {
     throw new PipelineError("PRIVACY_LEAK", "global snapshot contains prohibited sensitive data");
   }
@@ -482,7 +504,7 @@ function scanIdFor(overview) {
 }
 
 function safeReferencePath(path) {
-  if (typeof path !== "string" || path.length === 0) return null;
+  if (!fits(path) || path.length === 0) return null;
   try {
     assertPrivacySafe(path);
     return path;
@@ -491,7 +513,19 @@ function safeReferencePath(path) {
   }
 }
 
-function collectGlobalSnapshot(scanEntries) {
+// Repository content is unbounded; the cross-repository validators throw on
+// oversized input, so bound and deduplicate it here.
+function fits(value) {
+  return typeof value === "string" && value.length <= IDENTITY_LIMITS.value;
+}
+
+function boundedTokens(values) {
+  return [...new Set(values.filter(safeToken))]
+    .toSorted(compareAscii)
+    .slice(0, IDENTITY_LIMITS.tokens);
+}
+
+function collectGlobalSnapshot(scanEntries, onTruncated = () => {}) {
   const repositories = [];
   const references = [];
   for (const { overview, deep } of scanEntries) {
@@ -502,7 +536,7 @@ function collectGlobalSnapshot(scanEntries) {
 
     const vcs =
       gitFindings &&
-      typeof gitFindings.remote === "string" &&
+      fits(gitFindings.remote) &&
       gitFindings.remote !== "N/A" &&
       gitFindings.remote.length > 0
         ? gitFindings.remote
@@ -510,11 +544,11 @@ function collectGlobalSnapshot(scanEntries) {
 
     const manifests = [];
     const manifest = overview.manifest;
-    if (manifest && typeof manifest.name === "string" && manifest.name.length > 0) {
+    if (manifest && fits(manifest.name) && manifest.name.length > 0) {
       manifests.push({
         ecosystem: overview.ecosystems?.primary ?? null,
         name: manifest.name,
-        version: typeof manifest.version === "string" ? manifest.version : null,
+        version: fits(manifest.version) ? manifest.version : null,
         root: null,
       });
     }
@@ -532,22 +566,36 @@ function collectGlobalSnapshot(scanEntries) {
       }
     }
 
+    const tokens = { contracts: boundedTokens(contracts), events: boundedTokens(events) };
+    if (
+      new Set(contracts).size > tokens.contracts.length ||
+      new Set(events).size > tokens.events.length
+    ) {
+      onTruncated(overview);
+    }
+
     repositories.push({
       scanId,
       vcs,
       componentRoots: [],
       manifests,
       workspaceNames: [],
-      contracts,
-      events,
+      ...tokens,
       iac: [],
     });
 
     if (apiFindings && Array.isArray(apiFindings.operations)) {
+      const seen = new Set();
+      const addReference = (reference) => {
+        const key = JSON.stringify(reference);
+        if (!fits(reference.value) || reference.value.length === 0 || seen.has(key)) return;
+        seen.add(key);
+        references.push(reference);
+      };
       for (const operation of apiFindings.operations) {
         const path = safeReferencePath(operation.source?.path);
         if (operation.category === "rpc" && typeof operation.details?.service === "string") {
-          references.push({
+          addReference({
             scanId,
             kind: "contract",
             value: operation.details.service,
@@ -556,7 +604,7 @@ function collectGlobalSnapshot(scanEntries) {
           });
         }
         if (operation.category === "event" && typeof operation.details?.emitter === "string") {
-          references.push({
+          addReference({
             scanId,
             kind: "event",
             value: operation.details.emitter,
@@ -953,7 +1001,8 @@ function compositeRenderer(renderRegistry, globalRenderer) {
  *   - `out`: optional output path passed to the sink.
  *   - `clock`: injectable clock returning the generated date.
  *   - `commandRunner`: injectable broker runner seam (inert like T204).
- *   - `pluginRegistry`: plugin records; declarative rules are evaluated over
+ *   - `pluginRegistry`: plugin records (default: the skill-local `plugins/`
+ *     directory; `[]` disables them); declarative rules are evaluated over
  *     the repository and the resulting plugin/generic observations are merged
  *     into provider-dimension findings before enrich/validate/render.
  *   - `sink`: default `writeNORMS`; the composite renderer is passed through.
@@ -966,15 +1015,26 @@ export async function runExpandedPipeline({
   out = undefined,
   clock = DEFAULT_CLOCK,
   commandRunner = null,
-  pluginRegistry = [],
+  pluginRegistry: suppliedPlugins = null,
   sink = DEFAULT_SINK,
   reporter = null,
 } = {}) {
   if (!Array.isArray(repos) || repos.length === 0) {
     throw new TypeError("runExpandedPipeline requires a non-empty repos array");
   }
-  if (sink === DEFAULT_SINK && typeof out === "string" && /\.json$/i.test(out))
+  if (sink === DEFAULT_SINK && typeof out === "string" && /\.json$/i.test(out)) {
     assertCanonicalOutputPath(out);
+    await resolveOutputPath(out);
+  }
+  const pluginRegistry =
+    suppliedPlugins ?? (await loadPlugins({ skillRoot: await realpath(SKILL_ROOT) }));
+  // A repository named twice (or through a link) is scanned once.
+  const uniqueRepos = new Map();
+  for (const rawPath of repos) {
+    const resolved = resolve(rawPath);
+    const identity = await realpath(resolved).catch(() => resolved);
+    if (!uniqueRepos.has(identity)) uniqueRepos.set(identity, resolved);
+  }
   const generated = clock();
   const context = createScanContext({ commandRunner, clock, pluginRegistry });
   const broker = resolveBroker(commandRunner);
@@ -995,8 +1055,7 @@ export async function runExpandedPipeline({
   let providerCapped = false;
 
   if (reporter) reporter.phase(`[CSM] survey phase`);
-  for (const [index, rawPath] of repos.entries()) {
-    const resolvedPath = resolve(rawPath);
+  for (const [index, resolvedPath] of [...uniqueRepos.values()].entries()) {
     const overview = await survey(resolvedPath, broker);
     let sourceCommit = null;
     try {
@@ -1062,6 +1121,14 @@ export async function runExpandedPipeline({
       });
     }
 
+    // F-05: redact host paths quoted by repository content instead of letting
+    // the fail-before-write gate abort the whole run.
+    processed.repo.deep = processed.repo.deep.map((entry) =>
+      PRIVACY_ENFORCED_DIMENSIONS.includes(entry.dimension)
+        ? entry
+        : { ...entry, findings: redactAbsolutePaths(entry.findings) },
+    );
+
     repoResults.push(processed.repo);
     scanEntries.push({ overview, deep: processed.repo.deep });
     semantic.push({
@@ -1078,7 +1145,9 @@ export async function runExpandedPipeline({
     assertAllDimensionsPresent(entry.deep);
   }
 
-  const global = collectGlobalSnapshot(scanEntries);
+  const global = collectGlobalSnapshot(scanEntries, () =>
+    reporter?.progress("  cross-repository identity inputs capped for one repository"),
+  );
   const findings = { generated, repos: repoResults, global };
 
   // Fail-before-write: scanner models and the global snapshot must be privacy-safe.

@@ -1,4 +1,5 @@
-import { basename, isAbsolute, relative, sep } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { atomicWrite } from "../../../lib/durable-json/index.mjs";
 
 import { createRenderContext, finalizeMarkdown } from "./render/base.mjs";
@@ -17,7 +18,39 @@ import { createNormsArtifact, createNormsEnvelope, serializeNormsArtifact } from
 // dropped by the stack renderer; Path/Git render relative/basename below.
 export const WRITE_RENDER_CONTEXT = createRenderContext({ privacyHook: sanitizeStructuredText });
 
-async function writeAtomic(outPath, content) {
+function symlinkRefusal() {
+  const error = new TypeError("output path must not contain symbolic links");
+  error.code = "symlink";
+  return error;
+}
+
+// F-015: apply the durable writer's symlink refusal before the scan runs. Only
+// root-owned links directly under a root that nobody else can write (macOS
+// /tmp, /var) are resolved; every other link in the path is refused.
+export async function resolveOutputPath(outPath) {
+  const absolute = resolve(outPath);
+  const { root } = parse(absolute);
+  const pending = absolute.slice(root.length).split(sep).filter(Boolean);
+  let current = root;
+  while (pending.length > 0) {
+    const next = join(current, pending.shift());
+    const info = await lstat(next).catch(() => null);
+    if (info === null) return resolve(next, ...pending);
+    if (info.isSymbolicLink()) {
+      const parent = await lstat(root);
+      const system =
+        dirname(next) === root && info.uid === 0 && parent.uid === 0 && !(parent.mode & 0o022);
+      if (!system) throw symlinkRefusal();
+      current = await realpath(next);
+    } else {
+      current = next;
+    }
+  }
+  return current;
+}
+
+async function writeAtomic(target, content) {
+  const outPath = await resolveOutputPath(target);
   await atomicWrite(outPath, content, { mode: 0o600, quarantine: false });
 }
 
