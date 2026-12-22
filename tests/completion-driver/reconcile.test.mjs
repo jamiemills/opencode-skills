@@ -70,3 +70,30 @@ test("a skipped test is partial, not complete", () => {
   const ledger = reconcilePlan({ plan, runSignal: () => ({ ok: true, code: 0, skipped: true }) });
   assert.equal(ledger.tasks[0].status, "partial");
 });
+
+test("E-18b: a plan signal cannot choose an arbitrary binary or inline code", () => {
+  for (const command of [
+    "rm -rf /some/dir",
+    "sh script.sh",
+    "curl http://example.test",
+    "node -e process.exit",
+    "node --import ./evil.mjs a.mjs",
+    "node --test --require ./evil.cjs a.test.mjs",
+    "node /tmp/evil.mjs",
+    "node ../evil.mjs",
+    "make -f /tmp/evil.mk",
+    "make test SHELL=/tmp/evil",
+    "rg --pre ./evil pattern",
+    "NODE_OPTIONS=--require=./evil.cjs node --test a.test.mjs",
+  ])
+    assert.throws(() => splitCommand(command), /refused|unsafe/, command);
+  for (const command of [
+    "node --test --test-concurrency=1 tests/a.test.mjs tests/b.test.mjs",
+    "node scripts/verify-completion.mjs --ci-green --sha HEAD",
+    "CSM_DECISION_LIVE_PARITY=1 node --test tests/a.test.mjs",
+    "make test-contracts",
+    "test -f docs/context-management.md",
+    'rg -q "16k tokens" csm-review/SKILL.md',
+  ])
+    assert.doesNotThrow(() => splitCommand(command), command);
+});

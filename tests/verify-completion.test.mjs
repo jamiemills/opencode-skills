@@ -113,3 +113,62 @@ test("ci-green resolves HEAD and requires a completed success run for the sha", 
   const unavailable = verifyCiGreen({ sha: "abc", run: () => ({ status: 1, stdout: "" }) });
   assert.equal(unavailable.reason, "ci-unavailable");
 });
+
+test("E-09: a verdict in which nothing was done is refused", () => {
+  const v = base();
+  v.tasks = [
+    { id: "T001", verdict: "blocked-deps", evidence: "" },
+    { id: "2", verdict: "blocked-deps", evidence: "" },
+  ];
+  assert.equal(verifyCompletion({ plan, verdict: v }).ok, false);
+  v.tasks = v.tasks.map((task) => ({ ...task, evidence: "blocked" }));
+  assert.equal(verifyCompletion({ plan, verdict: v }).reason, "no-task-complete");
+});
+
+test("E-09: blocked-deps needs evidence and an unfinished dependency", () => {
+  const v = base();
+  v.tasks[1].evidence = " ";
+  assert.deepEqual(verifyCompletion({ plan, verdict: v }).missing, ["2(no-evidence)"]);
+  const declared = {
+    ...plan,
+    tasks: [
+      { taskId: "T001", dependsOn: [] },
+      { taskId: "2", dependsOn: ["T001"] },
+    ],
+  };
+  assert.deepEqual(verifyCompletion({ plan: declared, verdict: base() }).missing, [
+    "2(unjustified-block)",
+  ]);
+});
+
+test("E-09: duplicate task verdicts are refused, not last-wins", () => {
+  const v = base();
+  v.tasks.unshift({ id: "T001", verdict: "incomplete", evidence: "broken" });
+  assert.equal(verifyCompletion({ plan, verdict: v }).reason, "duplicate-task-verdict");
+});
+
+const ghRuns = (runs) => () => ({ status: 0, stdout: JSON.stringify(runs) });
+const ran = (conclusion, extra = {}) => ({
+  headSha: "abc123",
+  status: "completed",
+  conclusion,
+  ...extra,
+});
+
+test("E-20a: one successful run does not mask another failed run for the sha", () => {
+  for (const runs of [
+    [ran("failure"), ran("success")],
+    [ran("success", { workflowName: "ci" }), ran("failure", { workflowName: "release" })],
+    [ran("skipped", { workflowName: "ci" })],
+  ])
+    assert.equal(verifyCiGreen({ sha: "abc123", run: ghRuns(runs) }).reason, "ci-not-green");
+});
+
+test("E-20a: a later run of the same workflow and event supersedes an earlier one", () => {
+  const same = { workflowName: "ci", event: "push" };
+  const runs = [
+    ran("success", { ...same, createdAt: "2026-12-02T00:00:00Z" }),
+    ran("cancelled", { ...same, createdAt: "2026-12-01T00:00:00Z" }),
+  ];
+  assert.equal(verifyCiGreen({ sha: "abc123", run: ghRuns(runs) }).ok, true);
+});

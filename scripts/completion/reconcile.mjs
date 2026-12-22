@@ -2,7 +2,10 @@
 
 // T001: reconcile a csm-plan against reality by running each task's declared
 // acceptance signal, and write a completion ledger. Signals are parsed into an
-// argv (NO shell) so a plan artifact can never inject a command; completeness is
+// argv (NO shell) and limited to an allowlist of runners: repository Node
+// scripts and tests, `make` targets, `test`, `grep` and `rg`. A plan therefore
+// cannot name another binary or inline code, but running a signal still executes
+// repository code, so reconcile only plans you trust. Completeness is
 // dependency-aware and distinguishes passes, skips, and dependency blocks.
 // Injectable `runSignal` for unit tests; the CLI runs the real commands.
 
@@ -13,6 +16,28 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const UNSAFE = /[;&|<>$`(){}[\]\n]/;
+
+const insideRepo = (arg) =>
+  !arg.startsWith("-") && !arg.startsWith("/") && !arg.split(/[\\/]/).includes("..");
+const NODE_TEST_FLAG = /^--(test|test-concurrency=\d+|test-name-pattern=.*|test-only)$/;
+
+// Which argument lists each runner accepts.
+const RUNNERS = new Map([
+  [
+    "node",
+    (args) =>
+      args[0] === "--test"
+        ? args.every((arg) => NODE_TEST_FLAG.test(arg) || insideRepo(arg))
+        : args.length > 0 && insideRepo(args[0]),
+  ],
+  ["make", (args) => args.every((arg) => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(arg))],
+  ["test", () => true],
+  ["grep", () => true],
+  [
+    "rg",
+    (args) => !args.some((arg) => arg.startsWith("--pre") || arg.startsWith("--hostname-bin")),
+  ],
+]);
 
 export function parseSignalCommand(signal) {
   const match = String(signal ?? "").match(/`([^`]+)`/);
@@ -34,9 +59,12 @@ export function splitCommand(command) {
     env[tokens[index].slice(0, eq)] = tokens[index].slice(eq + 1);
     index += 1;
   }
-  const file = tokens[index] === "node" ? process.execPath : tokens[index];
-  if (!file) throw new TypeError("empty signal command");
-  return { file, args: tokens.slice(index + 1), env };
+  const name = tokens[index];
+  if (!name) throw new TypeError("empty signal command");
+  const args = tokens.slice(index + 1);
+  if (!RUNNERS.get(name)?.(args) || !Object.keys(env).every((key) => key.startsWith("CSM_")))
+    throw new TypeError(`refused signal command: ${text}`);
+  return { file: name === "node" ? process.execPath : name, args, env };
 }
 
 export function classify(result) {

@@ -50,6 +50,9 @@ export function verifyCompletion({ plan, verdict } = {}) {
     return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-mismatch" };
 
   const byId = new Map((verdict.tasks ?? []).map((t) => [String(t.id), t]));
+  if (byId.size !== (verdict.tasks ?? []).length)
+    return { schema: VERDICT_SCHEMA, ok: false, reason: "duplicate-task-verdict" };
+  const done = (id) => byId.get(String(id))?.verdict === "complete";
   const missing = [];
   for (const task of plan.tasks ?? []) {
     const id = taskIdOf(task);
@@ -62,11 +65,19 @@ export function verifyCompletion({ plan, verdict } = {}) {
       missing.push(id);
       continue;
     }
-    if (entry.verdict === "complete" && (entry.evidence ?? "").trim().length === 0)
-      missing.push(`${id}(no-evidence)`);
+    if ((entry.evidence ?? "").trim().length === 0) missing.push(`${id}(no-evidence)`);
+    // A declared dependency list must actually contain something unfinished.
+    else if (
+      entry.verdict === "blocked-deps" &&
+      Array.isArray(task.dependsOn) &&
+      task.dependsOn.every(done)
+    )
+      missing.push(`${id}(unjustified-block)`);
   }
   if (missing.length)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "tasks-incomplete", missing };
+  if ((plan.tasks ?? []).length > 0 && !plan.tasks.some((task) => done(taskIdOf(task))))
+    return { schema: VERDICT_SCHEMA, ok: false, reason: "no-task-complete" };
   return { schema: VERDICT_SCHEMA, ok: true, reason: "ok", tasks: (plan.tasks ?? []).length };
 }
 
@@ -84,8 +95,21 @@ export function verifyGitClean({ cwd = process.cwd(), run = spawnSync } = {}) {
   return { schema: VERDICT_SCHEMA, ok: true, reason: "ok" };
 }
 
-// T015: assert the CI run for `sha` is a completed success on `branch`. Reads
-// the runs via `gh`; if `gh` is unavailable the check fails closed.
+// Only the newest run of each workflow+event pair speaks for it. Runs that name
+// no workflow cannot be shown to supersede one another, so each one counts.
+function latestPerWorkflow(runs) {
+  const latest = new Map();
+  for (const [index, entry] of runs.entries()) {
+    const key = entry.workflowName ? `${entry.workflowName}\u0000${entry.event}` : index;
+    const held = latest.get(key);
+    if (!held || String(entry.createdAt) > String(held.createdAt)) latest.set(key, entry);
+  }
+  return [...latest.values()];
+}
+
+// T015: assert CI for `sha` on `branch` is green: every workflow run for it has
+// completed successfully (or was skipped) and at least one succeeded. Reads the
+// runs via `gh`; if `gh` is unavailable the check fails closed.
 export function verifyCiGreen({ sha, branch = "main", cwd = process.cwd(), run = spawnSync } = {}) {
   let resolved = sha;
   if (!resolved || resolved === "HEAD") {
@@ -95,7 +119,16 @@ export function verifyCiGreen({ sha, branch = "main", cwd = process.cwd(), run =
   }
   const listed = run(
     "gh",
-    ["run", "list", "--branch", branch, "--limit", "30", "--json", "headSha,status,conclusion"],
+    [
+      "run",
+      "list",
+      "--branch",
+      branch,
+      "--limit",
+      "30",
+      "--json",
+      "headSha,status,conclusion,workflowName,event,createdAt",
+    ],
     { cwd, encoding: "utf8" },
   );
   if (listed.status !== 0) return { schema: VERDICT_SCHEMA, ok: false, reason: "ci-unavailable" };
@@ -108,7 +141,10 @@ export function verifyCiGreen({ sha, branch = "main", cwd = process.cwd(), run =
   const forSha = runs.filter((r) => String(r.headSha ?? "").startsWith(resolved));
   if (forSha.length === 0)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "ci-pending", sha: resolved };
-  const green = forSha.some((r) => r.status === "completed" && r.conclusion === "success");
+  const latest = latestPerWorkflow(forSha);
+  const green =
+    latest.some((r) => r.conclusion === "success") &&
+    latest.every((r) => r.status === "completed" && ["success", "skipped"].includes(r.conclusion));
   return green
     ? { schema: VERDICT_SCHEMA, ok: true, reason: "ok", sha: resolved }
     : { schema: VERDICT_SCHEMA, ok: false, reason: "ci-not-green", sha: resolved };
