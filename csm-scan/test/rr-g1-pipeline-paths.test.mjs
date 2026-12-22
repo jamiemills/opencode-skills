@@ -159,7 +159,7 @@ for (const name of [
 }
 
 test("X-G2a-1b a refused name past a file cap is counted but not repeated", async (t) => {
-  const files = ["k8s/ok.yaml", "token=abc/Dockerfile"];
+  const files = ["k8s/ok.yaml", "k8s/token=abc.yaml"];
   const repo = temp(t, Object.fromEntries(files.map((name) => [name, MANIFEST])));
   const deployment = await scanDeploymentTopology({
     root: repo,
