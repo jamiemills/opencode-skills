@@ -640,12 +640,12 @@ test("T211 extractor: WSDL operations, portTypes, bindings, services, and messag
   assert.deepEqual(result.diagnostics, []);
 });
 
-test("T211 extractor: YAML aliases and malformed contracts fail with unsupported diagnostics", () => {
+test("T211 extractor: YAML anchors and malformed contracts fail with unsupported diagnostics", () => {
   const anchored = extractTextContract(
     "openapi.yaml",
-    "openapi: 3.0.0\ndefaults: &base\n  x: 1\npaths:\n  /a: *base\n",
+    "openapi: 3.0.0\ndefaults: &base\n  x: 1\npaths:\n  /a:\n    get: *base\n",
   );
-  assert.deepEqual(signatures(anchored), ["openapi:openapi.yaml"]);
+  assert.deepEqual(anchored.operations, []);
   assert.deepEqual(anchored.diagnostics, [
     { path: "openapi.yaml", status: "unsupported", reason: "PARSE_UNSUPPORTED", line: null },
   ]);

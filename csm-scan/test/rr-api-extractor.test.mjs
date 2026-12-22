@@ -52,6 +52,19 @@ test("G1-09a OpenAPI reads block scalars, anchors, multi-line values and compact
     spec(`paths:\n  /a:\n    get: &g\n      operationId: a\n  /b:\n    get: *g\n`),
   );
   assert.deepEqual(of(anchored, "route"), ["GET:/a", "GET:/b"]);
+  // an alias of unrelated data is never turned into an operation
+  const opaque = run("openapi.yaml", spec(`x-d: &d\n  x: 1\npaths:\n  /a:\n    get: *d\n`));
+  assert.deepEqual(opaque.operations, []);
+  assert.deepEqual(reasons(opaque), ["PARSE_UNSUPPORTED"]);
+  // anchors and aliases elsewhere in the document are harmless
+  const shared = run(
+    "openapi.yaml",
+    spec(
+      `paths:\n  /a:\n    get:\n      responses: &r\n        "200": {}\n    put:\n      responses: *r\n`,
+    ),
+  );
+  assert.deepEqual(of(shared, "route"), ["GET:/a", "PUT:/a"]);
+  assert.deepEqual(shared.diagnostics, []);
 });
 
 test("G1-09a OpenAPI never drops paths silently", () => {

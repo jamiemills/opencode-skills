@@ -83,6 +83,8 @@ function logicalLines(text) {
     // Column that continuation lines must exceed to belong to this value.
     const owner = entry !== null ? indent + prefix.length : indent;
     let value = entry !== null ? entry.value : body;
+    const anchor = value.match(NODE_PROPERTIES)?.[0].match(/&([^\s[\]{},]+)/)?.[1] ?? null;
+    let alias = null;
     value = value.replace(NODE_PROPERTIES, "");
     if (value === "" || value.startsWith("#")) {
       value = "";
@@ -106,6 +108,7 @@ function logicalLines(text) {
       value = '"block"';
       skipDeeperThan(owner);
     } else if (value.startsWith("*")) {
+      alias = value.slice(1).split(/[ \t]/)[0];
       value = "null";
     } else if (/^["'[{]/.test(value)) {
       const parts = [scanFragment(value, state)];
@@ -117,7 +120,7 @@ function logicalLines(text) {
       value = scanFragment(value, state);
       skipDeeperThan(owner);
     }
-    lines.push({ indent, prefix, key: entry === null ? null : entry.key, value });
+    lines.push({ indent, prefix, key: entry === null ? null : entry.key, value, anchor, alias });
   }
   return lines;
 }
@@ -155,10 +158,12 @@ function unquote(key) {
 /**
  * Normalise a YAML contract document.
  * @param {string} text - raw document text.
- * @returns {{ text: string, keys: string[][], merged: boolean }} `keys` lists
- *   the key paths (root keys, plus two levels under `paths`/`channels`) that
- *   the parsed document must contain; `merged` is true when a merge key below
- *   one of those sections may hide entries.
+ * @returns {{ text: string, keys: string[][], merged: boolean, opaque: boolean }}
+ *   `keys` lists the key paths (root keys, plus two levels under
+ *   `paths`/`channels`) that the parsed document must contain; `merged` is true
+ *   when a merge key below one of those sections may hide entries; `opaque` is
+ *   true when a path item or operation is an alias of anything other than a
+ *   path item or operation, which is never evaluated.
  */
 export function normalizeYaml(text) {
   const lines = logicalLines(text);
@@ -166,9 +171,12 @@ export function normalizeYaml(text) {
   const keys = [];
   const stack = [];
   let merged = false;
+  let opaque = false;
+  // Anchor name -> depth of the path item or operation that declared it.
+  const anchored = new Map();
   const output = [];
   for (const line of lines) {
-    const { indent, prefix, key, value } = line;
+    const { indent, prefix, key, value, anchor, alias } = line;
     const entry = key === null ? value : `${key}:${value === "" ? "" : ` ${value}`}`;
     output.push(`${" ".repeat(indent)}${prefix}${entry}`);
     if (key === null || prefix !== "") continue;
@@ -178,12 +186,18 @@ export function normalizeYaml(text) {
     if (stack[0].indent !== 0) continue;
     if (section === "paths" || section === "channels") {
       if (key === "<<") merged = true;
-      else if (stack.length <= 3) keys.push(stack.map((item) => item.key));
+      else if (stack.length <= 3) {
+        keys.push(stack.map((item) => item.key));
+        if (stack.length > 1) {
+          if (anchor !== null) anchored.set(anchor, stack.length);
+          if (alias !== null && anchored.get(alias) !== stack.length) opaque = true;
+        }
+      }
     } else if (stack.length === 1 && key !== "<<") {
       keys.push([stack[0].key]);
     }
   }
-  return { text: output.join("\n"), keys, merged };
+  return { text: output.join("\n"), keys, merged, opaque };
 }
 
 /** True when every expected key path is present in the parsed document. */

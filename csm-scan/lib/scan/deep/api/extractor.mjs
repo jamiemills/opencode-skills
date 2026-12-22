@@ -653,6 +653,7 @@ function parseContractText(text) {
     }
   }
   const normalized = normalizeYaml(source);
+  if (normalized.opaque) throw new Error("YAML alias stands for an undeclared operation");
   const parsed = parseYamlShallow(normalized.text);
   return { parsed, complete: !normalized.merged && hasKeyPaths(parsed, normalized.keys) };
 }
