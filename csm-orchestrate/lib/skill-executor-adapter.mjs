@@ -1,8 +1,13 @@
 "use strict";
 
-import { createHostInvocationAdapter, markNotDispatched, requestDigest } from "./invocation.mjs";
-import { executeSkill } from "./skill-executor-handlers.mjs";
-import { csmBuildOwnedSkills } from "./csm-build-handoff.mjs";
+import {
+  authorizeDispatch,
+  createHostInvocationAdapter,
+  markNotDispatched,
+  requestDigest,
+} from "./invocation.mjs";
+import { executeSkill, isDefaultSessionHandler } from "./skill-executor-handlers.mjs";
+import { agentSessionRequiredMessage, csmBuildOwnedSkills } from "./csm-build-handoff.mjs";
 import canonicalCapabilities from "../capabilities.json" with { type: "json" };
 import {
   effectiveIsolationFloor,
@@ -199,6 +204,8 @@ export function createInProcessExecutorAdapter({
         });
     return descriptor;
   };
+  // One set for both routes, so an approval is used once however it is routed.
+  const consumedApprovals = new Set();
   // The callback is intentionally private: the durable adapter owns policy and
   // this callback is only the in-process execution boundary.
   const durable = createHostInvocationAdapter({
@@ -209,6 +216,13 @@ export function createInProcessExecutorAdapter({
     now,
     terminalInvocations,
     requireExecutableIdentity: true,
+    consumedApprovals,
+    // The suite's default handler cannot start a session. Refusing before the
+    // approval and idempotency key are used leaves the node resumable.
+    dispatchRefusal: (request) =>
+      isDefaultSessionHandler(resolve(request).handler)
+        ? { code: "agent-session-required", message: agentSessionRequiredMessage(request.skill) }
+        : null,
     host: {
       async invokeSiblingSkill(request, { signal } = {}) {
         const descriptor = resolve(request);
@@ -309,9 +323,15 @@ export function createInProcessExecutorAdapter({
       if (routing.action === "blocked")
         return markNotDispatched({ status: "blocked", failure: routing.failure.failure });
       if (routing.action === "sandbox") {
-        // The durable adapter, which checks approvals, is not on this route.
-        if (!boundRequest.approval)
-          return markNotDispatched(blockedResult("missing-approval", "approval is required"));
+        // The durable adapter is not on this route, so check and consume here.
+        const refused = await authorizeDispatch(boundRequest, {
+          now: now(),
+          consumed: consumedApprovals,
+          cursorStore,
+          cursorId: options.cursorId,
+          signal: options.signal,
+        });
+        if (refused) return refused;
         try {
           return await activeSandboxRuntime.invoke(
             {

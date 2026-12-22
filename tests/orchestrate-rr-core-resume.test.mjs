@@ -82,6 +82,28 @@ test("A-01: resume does not verify a run whose artifact does not exist", async (
   assert.equal(base.calls, 1);
 });
 
+// The process-local fallback is only for artifacts the live run validated.
+test("A-01: a process-local resolver does not excuse an artifact that was never validated", async () => {
+  const base = hostFixture({ ideaSlug: "exp" });
+  const host = {
+    invokeSiblingSkill: (request) => base.invokeSiblingSkill(request),
+    artifactResolver: {
+      processLocal: true,
+      async resolve() {
+        return { status: "missing", code: "missing", message: "artifact file does not exist" };
+      },
+    },
+  };
+  const store = newStore("a01-local");
+  const run = () => orchestrate(options("run-rr-a01-local", host, store));
+
+  assert.equal((await run()).outcome.status, "INCOMPLETE");
+  const resumed = await run();
+  assert.equal(resumed.outcome.status, "INCOMPLETE");
+  assert.equal(resumed.reason, "missing");
+  assert.equal(base.calls, 1);
+});
+
 test("A-01: resume applies the output size cap to the stored child response", async () => {
   const host = hostFixture({ ideaSlug: "exp" });
   const store = newStore("a01-size");
