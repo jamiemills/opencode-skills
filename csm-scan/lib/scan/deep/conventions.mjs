@@ -19,6 +19,7 @@ import { readManifest } from "../shared/manifest.mjs";
 import { countComments } from "../shared/comments.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
 import { maskJsComments } from "./architecture/js-mask.mjs";
+import { maskRustCommentsAndStrings } from "./architecture/rust-mask.mjs";
 
 // ---------------------------------------------------------------------------
 // Low-level helpers
@@ -523,8 +524,10 @@ function detectErrorHandling(repoPath, overview, files) {
 // ---------------------------------------------------------------------------
 
 // `async` functions, arrows (generic or not) and class/object methods.
+// Generic and computed-key runs are length-bounded and no two whitespace runs
+// are adjacent, so a hostile line cannot make the match super-linear.
 const JS_ASYNC_RE =
-  /\basync(?:\s+function\b|\s+\(|\s+\w+\s*=>|[\t ]*<[^()\n]*>\s*\(|[\t ]*\*?[\t ]*(?:\[[^\]\n]*\]|(?<=[\t *])#?[\w$]+)\s*(?:<[^()\n]*>\s*)?\()/g;
+  /\basync(?:\s+function\b|\s+\(|\s+\w+\s*=>|[\t ]*<[^()\n]{0,256}>\s*\(|[\t ]*(?:\*[\t ]*)?(?:\[[^\]\n]{0,256}\]|(?<=[\t *])#?[\w$]+)\s*(?:<[^()\n]{0,256}>\s*)?\()/g;
 
 function detectAsyncUsage(repoPath, overview, files) {
   const { all } = resolveEcosystems(repoPath, overview);
@@ -568,51 +571,6 @@ function detectAsyncUsage(repoPath, overview, files) {
 // ---------------------------------------------------------------------------
 // Rust `unsafe` accounting (P0-10)
 // ---------------------------------------------------------------------------
-
-// Blank out comments (block comments nest) and string/char literals, so words
-// inside them are not read as code. Lifetimes (`'a`) are left alone.
-const RUST_TOKEN_RE = /\/\/[^\n]*|\/\*|(?<![A-Za-z0-9_])[bc]?r(#*)"|"|'(?:\\[^'\n]+|[^\\'\n])'/g;
-const RUST_BLOCK_RE = /\/\*|\*\//g;
-const RUST_STRING_RE = /\\[\s\S]|"/g;
-
-function rustLiteralEnd(content, match) {
-  const [token, hashes] = match;
-  const bodyStart = match.index + token.length;
-  if (hashes !== undefined) {
-    const end = content.indexOf(`"${hashes}`, bodyStart);
-    return end < 0 ? content.length : end + hashes.length + 1;
-  }
-  if (token === "/*") {
-    let depth = 1;
-    RUST_BLOCK_RE.lastIndex = bodyStart;
-    let block;
-    while (depth > 0 && (block = RUST_BLOCK_RE.exec(content))) depth += block[0] === "/*" ? 1 : -1;
-    return depth > 0 ? content.length : RUST_BLOCK_RE.lastIndex;
-  }
-  if (token === '"') {
-    RUST_STRING_RE.lastIndex = bodyStart;
-    let part;
-    while ((part = RUST_STRING_RE.exec(content))) {
-      if (part[0] === '"') return RUST_STRING_RE.lastIndex;
-    }
-    return content.length;
-  }
-  return bodyStart; // line comment or char literal: the token is complete
-}
-
-function maskRustCommentsAndStrings(content) {
-  const tokenRe = new RegExp(RUST_TOKEN_RE);
-  let out = "";
-  let copied = 0;
-  let match;
-  while ((match = tokenRe.exec(content))) {
-    const end = rustLiteralEnd(content, match);
-    out += `${content.slice(copied, match.index)} `;
-    copied = end;
-    tokenRe.lastIndex = end;
-  }
-  return out + content.slice(copied);
-}
 
 function detectUnsafe(repoPath, overview, files) {
   const { all } = resolveEcosystems(repoPath, overview);
@@ -963,7 +921,11 @@ function jsDocPreceding(lines, i) {
   return false;
 }
 
-// Rust: a `///` doc line (or `#[doc…]`) before the item. Attributes (possibly
+// Only `#[doc = …]` is documentation; `#[doc(hidden)]`, `#[doc(alias = …)]`
+// and the other list forms are not.
+const RUST_DOC_ATTR_RE = /^#\[\s*doc\s*=/;
+
+// Rust: a `///` doc line (or `#[doc = …]`) before the item. Attributes (possibly
 // spanning lines) and plain comments may sit between the doc and the item.
 function rustDocPreceding(lines, i) {
   let open = 0; // unmatched "]" while walking up through a multi-line attribute
@@ -971,14 +933,14 @@ function rustDocPreceding(lines, i) {
     const t = lines[j].trim();
     if (open === 0) {
       if (t === "") continue;
-      if (t.startsWith("///") || t.startsWith("#[doc")) return true;
+      if (t.startsWith("///") || RUST_DOC_ATTR_RE.test(t)) return true;
       if (t.startsWith("//")) continue;
       if (!t.startsWith("#[") && !t.endsWith("]")) break;
     }
     open += t.split("]").length - t.split("[").length;
     if (open < 0) break;
     if (open === 0 && !t.startsWith("#[")) break;
-    if (t.startsWith("#[doc")) return true;
+    if (RUST_DOC_ATTR_RE.test(t)) return true;
   }
   return false;
 }

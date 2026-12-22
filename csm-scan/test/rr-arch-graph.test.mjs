@@ -175,3 +175,57 @@ test("G1-21: quotes inside regex literals do not revive commented-out imports", 
   });
   assert.deepEqual(deps(graph, "src/main.js"), ["src/live.js"]);
 });
+
+// Inputs that made an earlier `use` pattern backtrack exponentially (the first
+// two) or quadratically (the third).
+const RUST_HOSTILE = {
+  "prose 'use' line in a block comment": `/*\nuse of this\n${"// see the note here\n".repeat(7)}*/\n`,
+  "comment run after an unterminated use": `use x ${"/* a */ ".repeat(27)}\n`,
+  "many unterminated use lines": "use a\n".repeat(40000),
+  "long blank run inside a use tree": `use crate::{a${" ".repeat(200000)}};\n`,
+};
+
+for (const [name, source] of Object.entries(RUST_HOSTILE)) {
+  test(`G1-05: Rust use parsing is linear: ${name}`, async () => {
+    const files = {
+      "Cargo.toml": '[package]\nname="r"\nversion="0.1.0"\n',
+      "src/lib.rs": "mod a;\nmod b;\n",
+      "src/a.rs": `${source}use crate::b::X;\n`,
+      "src/b.rs": "",
+    };
+    await withFixture("rr-rustlinear", files, async (dir) => {
+      const started = performance.now();
+      const graph = (await scan(dir)).findings.importGraph.graph;
+      const elapsed = performance.now() - started;
+      assert.ok(deps(graph, "src/a.rs").includes("src/b.rs"));
+      assert.ok(elapsed < 5000, `scan took ${Math.round(elapsed)}ms`);
+    });
+  });
+}
+
+test("G1-05: Rust use declarations in comments and strings produce no edges", async () => {
+  const graph = await graphOf("rr-rustmasked", {
+    "Cargo.toml": '[package]\nname="r"\nversion="0.1.0"\n',
+    "src/lib.rs": "mod a;\nmod b;\nmod c;\n",
+    "src/a.rs":
+      '/*\nuse crate::c;\n/* nested */\nuse crate::c;\n*/\nconst S: &str = "\nuse crate::c;\n";\n/* x */ pub(crate) use crate::b;\n',
+    "src/b.rs": "",
+    "src/c.rs": "",
+  });
+  assert.deepEqual(deps(graph, "src/a.rs"), ["src/b.rs"]);
+});
+
+test("G1-10b: unclosed regex-like text on one long line is masked in linear time", async () => {
+  const files = {
+    "package.json": '{"name":"x"}',
+    "src/a.js": `x${"=/[".repeat(80000)}\nimport b from './b'\n`,
+    "src/b.js": "export default 1\n",
+  };
+  await withFixture("rr-regexline", files, async (dir) => {
+    const started = performance.now();
+    const graph = (await scan(dir)).findings.importGraph.graph;
+    const elapsed = performance.now() - started;
+    assert.deepEqual(deps(graph, "src/a.js"), ["src/b.js"]);
+    assert.ok(elapsed < 5000, `scan took ${Math.round(elapsed)}ms`);
+  });
+});

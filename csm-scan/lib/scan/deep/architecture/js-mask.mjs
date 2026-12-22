@@ -36,23 +36,32 @@ function regexCanStart(last, beforeLast, word, next) {
   return true;
 }
 
-// Index of the "/" closing the regex literal opened at `start`, or -1 when the
-// line ends first (so the "/" was not a regex literal after all).
-function regexEnd(chars, start) {
-  let inClass = false;
-  for (let i = start + 1; i < chars.length; i++) {
-    const char = chars[i];
-    if (char === "\n" || char === "\r") return -1;
-    if (char === "\\") i++;
-    else if (inClass) inClass = char !== "]";
-    else if (char === "[") inClass = true;
-    else if (char === "/") return i;
+// For every position, the index of the "/" that would close a regex literal
+// whose body starts there, or -1 when the line ends first. Built backwards in
+// one pass, so a line full of unclosed candidates is not rescanned for each.
+function regexClosers(content) {
+  const outside = new Int32Array(content.length + 2).fill(-1);
+  const inClass = new Int32Array(content.length + 2).fill(-1);
+  for (let i = content.length - 1; i >= 0; i--) {
+    const char = content[i];
+    if (char === "\n" || char === "\r") continue;
+    if (char === "\\") {
+      if (content[i + 1] === "\n" || content[i + 1] === "\r") continue;
+      outside[i] = outside[i + 2];
+      inClass[i] = inClass[i + 2];
+      continue;
+    }
+    inClass[i] = char === "]" ? outside[i + 1] : inClass[i + 1];
+    if (char === "/") outside[i] = i;
+    else outside[i] = char === "[" ? inClass[i + 1] : outside[i + 1];
   }
-  return -1;
+  return outside;
 }
 
 export function maskJsComments(content) {
-  const chars = String(content).split("");
+  const text = String(content);
+  const chars = text.split("");
+  let closers = null;
   let state = "code";
   let escaped = false;
   // The last two significant code characters and the trailing identifier.
@@ -120,7 +129,8 @@ export function maskJsComments(content) {
     else if (char === '"') state = "double";
     else if (char === "`") state = "template";
     else if (char === "/" && regexCanStart(last, beforeLast, word, next)) {
-      const end = regexEnd(chars, i);
+      closers ??= regexClosers(text);
+      const end = closers[i + 1];
       if (end >= 0) {
         i = end;
         inWord = false;

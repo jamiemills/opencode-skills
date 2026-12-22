@@ -50,6 +50,7 @@ import {
 import { detectDynamicIndicators } from "./architecture/indicators.mjs";
 import { scanCanonicalLayerModel } from "./architecture/canonical.mjs";
 import { maskJsComments } from "./architecture/js-mask.mjs";
+import { maskRustCommentsAndStrings } from "./architecture/rust-mask.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
 
 // ---------------------------------------------------------------------------
@@ -756,7 +757,7 @@ function splitRustGroup(body) {
 
 // Expand `a::{b::C, d::{self, e}}` into the segment lists it imports.
 function expandRustUseTree(tree, prefix, out, depth = 0) {
-  if (depth > 16) return;
+  if (depth > 16 || prefix.length > 64) return;
   const open = tree.indexOf("{");
   const head = (open < 0 ? tree : tree.slice(0, open)).replace(/\s+as\s+[\s\S]*$/, "");
   const segments = [...prefix];
@@ -777,16 +778,24 @@ function expandRustUseTree(tree, prefix, out, depth = 0) {
   }
 }
 
-function rustUsePaths(content, visibility) {
-  // The tree ends at the first `;` that is not inside a comment.
-  const useRe = new RegExp(
-    `^[\\t ]*${visibility}use\\s+((?:[^;/]|//[^\\n]*|/\\*[\\s\\S]*?\\*/)+);`,
-    "gm",
-  );
+// The `use` statements of a file. Comments and literals are masked first, then
+// each tree runs to the first `;` before the next statement starts, which keeps
+// the whole parse linear.
+const RUST_USE_RE = /^[\t ]*(?:pub(?:\s*\([^()]*\))?\s+)?use\s+/gm;
+
+function rustUsePaths(content) {
+  const source = maskRustCommentsAndStrings(content);
+  const starts = [...source.matchAll(RUST_USE_RE)];
   const out = [];
-  for (const match of content.matchAll(useRe)) {
-    const tree = match[1].replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ").trim();
-    expandRustUseTree(tree, [], out);
+  for (let i = 0; i < starts.length; i++) {
+    const statement = source.slice(
+      starts[i].index + starts[i][0].length,
+      starts[i + 1]?.index ?? source.length,
+    );
+    const end = statement.indexOf(";");
+    if (end < 0) continue;
+    // Collapsing whitespace keeps the alias pattern below linear.
+    expandRustUseTree(statement.slice(0, end).replace(/\s+/g, " ").trim(), [], out);
   }
   return out;
 }
@@ -939,7 +948,7 @@ function parseImports(filePath, ecosystem, ctx) {
     // pub-aware superset of the descriptor regexes (handles `pub use`/`pub mod`
     // re-exports, which the `^\s*(?:use|mod)` descriptor anchors would miss).
     const VIS = "(?:pub(?:\\s*\\([^)]*\\))?\\s+)?";
-    const paths = rustUsePaths(content, VIS);
+    const paths = rustUsePaths(content);
     for (const path of paths) {
       if (path[0] !== "crate") continue;
       for (const t of resolveRustCrate(path.slice(1), filePath, ctx.crateRoots, ctx.repoPath))

@@ -166,3 +166,48 @@ test("G1-21: every compose file name marks the stack as using docker", async () 
     );
   }
 });
+
+test("G1-17: only the #[doc = ...] attribute form is documentation", async () => {
+  const findings = await conventionsOf(
+    "rr-docattr",
+    {
+      "src/l.rs": [
+        "#[doc(hidden)]",
+        "pub fn a() {}",
+        "",
+        '#[doc(alias = "z")]',
+        "pub fn b() {}",
+        "",
+        "#[doc(",
+        "    hidden",
+        ")]",
+        "pub fn c() {}",
+        "",
+        '#[doc = "Real."]',
+        "#[doc(hidden)]",
+        "pub fn d() {}",
+        "",
+        '#[doc = concat!("Real",',
+        '    " too.")]',
+        "pub fn e() {}",
+        "",
+      ].join("\n"),
+    },
+    ["Rust"],
+    ["rust"],
+  );
+  assert.match(findings.docstrings.coverage.Rust, /\(2\/5 items/);
+});
+
+test("G1-17: async method matching is linear on hostile lines", async () => {
+  const files = {
+    "src/a.js": `${"async x<".repeat(40000)}\n`,
+    "src/b.js": `${"async [".repeat(40000)}\n`,
+    "src/c.js": `async /*${" ".repeat(100000)}*/ ;\nasync function f() {}\n`,
+  };
+  const started = performance.now();
+  const findings = await conventionsOf("rr-asynclinear", files, ["JavaScript"], ["javascript"]);
+  const elapsed = performance.now() - started;
+  assert.equal(findings.asyncUsage.byEcosystem.javascript.async, 1);
+  assert.ok(elapsed < 5000, `scan took ${Math.round(elapsed)}ms`);
+});
