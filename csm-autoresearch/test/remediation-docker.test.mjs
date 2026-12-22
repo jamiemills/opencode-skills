@@ -53,7 +53,13 @@ test("I-11 a container whose id was never returned is removed by name", async ()
   assert.equal(left, false);
 });
 
-test("I-12 controls that drift during execution are not verified", async () => {
-  const { result } = await evaluate("drift");
-  assert.notEqual(result.status, "ok");
-});
+// Each mode drifts a separate set of controls, so each check is proven on its own.
+for (const [mode, what] of [
+  ["drift", "hardening controls"],
+  ["privileged", "privilege"],
+])
+  test(`I-12 ${what} drifting during execution is not verified`, async () => {
+    const { result } = await evaluate(mode);
+    assert.equal(result.status, "sandbox_unavailable", JSON.stringify(result.diagnostics));
+    assert.match(result.diagnostics[0], /attestation was incomplete/);
+  });

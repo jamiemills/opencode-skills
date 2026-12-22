@@ -36,6 +36,7 @@ else if (command === "create") {
   if (mode === "daemondies" && has("dead")) fail("Cannot connect to the Docker daemon");
   if (!has("exists")) fail(`Error: No such object: ${args[1]}`);
   const drift = mode === "drift" && has("ran");
+  const privileged = mode === "privileged" && has("ran");
   const host = {
     NetworkMode: "none",
     ReadonlyRootfs: !drift,
@@ -45,7 +46,7 @@ else if (command === "create") {
     CpuQuota: 100000,
     Memory: 67108864,
     PidsLimit: 32,
-    Privileged: drift,
+    Privileged: privileged,
   };
   out(
     JSON.stringify([

@@ -50,6 +50,26 @@ test("I-20 approval is bound to the reviewed content", async () => {
   assert.equal(applied, false);
 });
 
+test("I-20 an id-derived hash does not bind an approval to content", async () => {
+  const [archived] = retain([candidate("c", 1)]);
+  const changed = candidate("c", 999, { diff: "unreviewed" });
+  for (const selected of [changed, archived, { ...changed, contentHash: "" }]) {
+    let applied = false;
+    await assert.rejects(
+      promote({
+        candidate: selected,
+        approval: { approved: true, candidateId: "c", contentHash: archived.contentHash },
+        read: async () => 0,
+        apply: async () => {
+          applied = true;
+        },
+      }),
+      /human approval/,
+    );
+    assert.equal(applied, false);
+  }
+});
+
 test("I-20 a candidate without the objective metric is never retained", () => {
   const good = candidate("good", 9);
   const none = candidate("noscore");

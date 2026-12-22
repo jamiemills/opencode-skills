@@ -254,16 +254,23 @@ function protectedPathRefusal(candidate, protectedPaths = []) {
     throw new Error(`protected paths cannot be promoted: ${forbidden.join(", ")}`);
 }
 
+// identity() falls back to a hash of the id, which says nothing about what was reviewed.
+function contentIdentity(candidate) {
+  const value = candidate.contentHash ?? candidate.patchHash;
+  return typeof value === "string" && value && value !== hash(candidate.id) ? value : null;
+}
+
 async function promote({ candidate, approval, protectedPaths = [], read, apply, validate } = {}) {
   const selected = normalize(candidate);
   if (!selected.hardGatesPassed) throw new Error("candidate failed hard gates");
   if (
     approval?.approved !== true ||
     approval.candidateId !== selected.id ||
-    approval.contentHash !== identity(selected)
+    contentIdentity(candidate) === null ||
+    approval.contentHash !== contentIdentity(candidate)
   )
     throw new Error(
-      "human approval of this candidate id and contentHash is required for promotion",
+      "human approval of this candidate id and its own contentHash or patchHash is required for promotion",
     );
   protectedPathRefusal(selected, protectedPaths);
   if (typeof apply !== "function" || typeof read !== "function")
