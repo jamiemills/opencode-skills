@@ -139,6 +139,11 @@ function parseInspect(text) {
     mounts,
     rootFilesystem: host.ReadonlyRootfs ? "read-only" : "writable",
     network: host.NetworkMode,
+    // `docker network connect` adds a NIC without changing NetworkMode, so the
+    // attached networks are read too. Null when inspect reported no settings.
+    networks: entry.NetworkSettings ? Object.keys(entry.NetworkSettings.Networks ?? {}) : null,
+    privileged: host.Privileged === true,
+    capAdd: Array.isArray(host.CapAdd) ? host.CapAdd : [],
     capDrop: Array.isArray(host.CapDrop) ? host.CapDrop : [],
     securityOpt: Array.isArray(host.SecurityOpt) ? host.SecurityOpt : [],
     env: envReadable ? config.Env : [],
@@ -209,6 +214,23 @@ function envEntryHasCredential(entry) {
   const equals = raw.indexOf("=");
   if (equals !== -1 && URL_USERINFO_RE.test(raw.slice(equals + 1))) return true;
   return false;
+}
+
+const NO_NEW_PRIVILEGES_RE = /^no-new-privileges([:=]true)?$/;
+
+// Exactly the expected network: NetworkMode and every attached NIC.
+function networkIsIsolated(inspect, expectedNetwork) {
+  const expected = expectedNetwork ?? "none";
+  if (inspect.network !== expected) return false;
+  const attached = inspect.networks ?? null;
+  if (attached === null) return true;
+  if (expectedNetwork === null) return attached.every((name) => name === "none");
+  return attached.length === 1 && attached[0] === expected;
+}
+
+function noNewPrivilegesSet(securityOpt) {
+  const declared = securityOpt.filter((opt) => String(opt).startsWith("no-new-privileges"));
+  return declared.length > 0 && declared.every((opt) => NO_NEW_PRIVILEGES_RE.test(String(opt)));
 }
 
 // Extract the `sha256:...` portion of a `name@sha256:...` RepoDigest reference.
@@ -299,10 +321,13 @@ export function attestDockerWorker(
     rootFilesystemReadOnly: inspect.rootFilesystem === "read-only",
     // With egress the worker is on the broker-only internal network; isolation
     // means exactly that network (never a routed/default network).
-    networkIsolated:
-      expectedNetwork === null ? inspect.network === "none" : inspect.network === expectedNetwork,
-    capDropAll: JSON.stringify(inspect.capDrop) === JSON.stringify(["ALL"]),
-    noNewPrivileges: inspect.securityOpt.some((opt) => opt.startsWith("no-new-privileges")),
+    networkIsolated: networkIsIsolated(inspect, expectedNetwork),
+    // Added capabilities and privileged mode undo the drop, so they fail it.
+    capDropAll:
+      JSON.stringify(inspect.capDrop) === JSON.stringify(["ALL"]) &&
+      (inspect.capAdd ?? []).length === 0 &&
+      inspect.privileged !== true,
+    noNewPrivileges: noNewPrivilegesSet(inspect.securityOpt),
     credentialsNone: inspect.envReadable !== false && !inspect.env.some(envEntryHasCredential),
     reapingInit: inspect.init === true,
     resourceEnvelope:
@@ -449,7 +474,7 @@ export function createDockerWorkerProvider({
   envelope = WORKER_ENVELOPE,
   run = runCommand,
   now = () => new Date().toISOString(),
-  anchorKey = randomBytes(32),
+  anchorKey: suppliedAnchorKey = null,
   keyId = "host-key-1",
   anchorTrustDomain = WORKER_ANCHOR_TRUST_DOMAINS.osUser,
   egressEnforcer = null,
@@ -462,6 +487,10 @@ export function createDockerWorkerProvider({
       `unsupported anchor trust domain: ${String(anchorTrustDomain)} (expected ${WORKER_ANCHOR_TRUST_DOMAINS.osUser} or ${WORKER_ANCHOR_TRUST_DOMAINS.external})`,
     );
   const hostExternal = anchorTrustDomain === WORKER_ANCHOR_TRUST_DOMAINS.external;
+  // A key generated in this process is never external, whatever is declared.
+  if (hostExternal && !suppliedAnchorKey?.length)
+    throw new TypeError("external anchor trust domain requires a caller-supplied anchorKey");
+  const anchorKey = suppliedAnchorKey ?? randomBytes(32);
   const egressById = new Map();
   const policyById = new Map();
   async function start({
@@ -647,7 +676,11 @@ export function createDockerWorkerProvider({
           : null,
       };
     } catch (error) {
-      await stop({ id });
+      try {
+        await stop({ id });
+      } catch (removal) {
+        error.teardown = { removed: false, reason: String(removal?.message ?? removal) };
+      }
       await releaseEgress();
       throw error;
     }
@@ -662,7 +695,7 @@ export function createDockerWorkerProvider({
   async function session({
     id,
     messages = [],
-    timeoutMs = envelope.sessionTimeoutMs,
+    timeoutMs = null,
     signal = null,
     onResponse = null,
     heartbeatMs = null,
@@ -678,6 +711,11 @@ export function createDockerWorkerProvider({
         ? policyHeartbeat
         : null);
     const sustained = typeof onResponse === "function" || Number.isFinite(effectiveHeartbeatMs);
+    // The policy session limit is a ceiling: a caller may only shorten it.
+    const policyTimeout = policyById.get(id)?.limits?.sessionTimeoutMs;
+    const effectiveTimeoutMs = Number.isFinite(policyTimeout)
+      ? Math.min(timeoutMs ?? policyTimeout, policyTimeout)
+      : (timeoutMs ?? envelope.sessionTimeoutMs);
     return new Promise((resolve) => {
       const child = spawn(docker, ["exec", "-i", id, "node", WORKER_ENTRY], {
         stdio: ["pipe", "pipe", "pipe"],
@@ -691,6 +729,13 @@ export function createDockerWorkerProvider({
       let heartbeatTimer = null;
       let roundTrips = 0;
       let heartbeats = 0;
+      let exitCode = null;
+      let exitSignal = null;
+      let closed = false;
+      let timedOut = false;
+      let aborted = false;
+      let handlerError = null;
+      const pending = new Set();
       const expected = messages.length;
       const write = (message) => {
         if (!child.stdin.writable) return;
@@ -707,7 +752,18 @@ export function createDockerWorkerProvider({
         clearTimeout(timer);
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         signal?.removeEventListener?.("abort", onAbort);
-        resolve({ responses, stderr, roundTrips, heartbeats, sustained });
+        resolve({
+          responses,
+          stderr,
+          roundTrips,
+          heartbeats,
+          sustained,
+          exitCode,
+          signal: exitSignal,
+          timedOut,
+          aborted,
+          handlerError,
+        });
       };
       const handleResponse = (response) => {
         responses.push(response);
@@ -716,7 +772,7 @@ export function createDockerWorkerProvider({
           return;
         }
         if (typeof onResponse !== "function") return;
-        Promise.resolve()
+        const handling = Promise.resolve()
           .then(() => onResponse(response, responses.length - 1))
           .then((next) => {
             if (next === null) {
@@ -727,7 +783,12 @@ export function createDockerWorkerProvider({
             write(next);
             roundTrips += 1;
           })
-          .catch(() => child.kill("SIGKILL"));
+          .catch((error) => {
+            handlerError ??= String(error?.message ?? error);
+            child.kill("SIGKILL");
+          })
+          .finally(() => pending.delete(handling));
+        pending.add(handling);
       };
       child.stdout.on("data", (chunk) => {
         buffer += String(chunk);
@@ -748,15 +809,31 @@ export function createDockerWorkerProvider({
       child.stderr.on("data", (chunk) => {
         stderr += String(chunk);
       });
-      timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+        if (closed) finish();
+      }, effectiveTimeoutMs);
       if (timer.unref) timer.unref();
-      const onAbort = () => child.kill("SIGKILL");
+      const onAbort = () => {
+        aborted = true;
+        child.kill("SIGKILL");
+        if (closed) finish();
+      };
       signal?.addEventListener?.("abort", onAbort, { once: true });
       child.on("error", (error) => {
         stderr = `${stderr}${error.message}`;
         finish();
       });
-      child.on("close", () => finish());
+      // A worker may exit while a mediated request is still in the host's hands:
+      // wait for it, so its failure is reported (the timeout still bounds this).
+      child.on("close", (code, signalName) => {
+        closed = true;
+        exitCode = code;
+        exitSignal = signalName;
+        if (timedOut || aborted) finish();
+        else void Promise.allSettled(pending).then(finish);
+      });
       for (const message of messages) write(message);
       if (!sustained) {
         child.stdin.end();
@@ -768,7 +845,7 @@ export function createDockerWorkerProvider({
         }, effectiveHeartbeatMs);
         if (heartbeatTimer.unref) heartbeatTimer.unref();
       }
-      if (signal?.aborted) child.kill("SIGKILL");
+      if (signal?.aborted) onAbort();
     });
   }
 
@@ -783,12 +860,18 @@ export function createDockerWorkerProvider({
         // authoritative teardown, so a failed reader removal must not block it.
       }
     }
-    await run(docker, ["rm", "-f", id], { timeoutMs: 30_000 });
+    const removed = await run(docker, ["rm", "-f", id], { timeoutMs: 30_000 });
+    const failed = removed.code !== 0 && !/no such container/i.test(removed.stderr ?? "");
+    // Release the egress path even when removal failed: a surviving worker must
+    // not keep its route to the broker.
+    if (entry) await entry.releaseEgress();
+    if (failed)
+      throw Object.assign(
+        new Error(`worker removal failed: ${removed.stderr || `exit ${String(removed.code)}`}`),
+        { code: "worker-removal-failed", workerId: id },
+      );
     policyById.delete(id);
-    if (entry) {
-      egressById.delete(id);
-      await entry.releaseEgress();
-    }
+    egressById.delete(id);
   }
 
   // T001 (AC6): re-observe a running worker's controls for periodic
@@ -957,13 +1040,15 @@ export function createReattestationMonitor({
       if (stop) {
         try {
           await stop();
-        } catch {
-          // kill is best-effort; the drift is still terminal
+        } catch (error) {
+          // The drift stays terminal; a kill that failed is reported, not hidden.
+          snapshot.killError = String(error?.message ?? error);
         }
       }
       onDrift({
         reason: snapshot.failed.includes("inspect-error") ? "inspect-error" : "attestation-drift",
         failed: snapshot.failed,
+        ...(snapshot.killError ? { killError: snapshot.killError } : {}),
       });
     }
     try {
