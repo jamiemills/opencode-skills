@@ -68,15 +68,51 @@ const SCANNED_TEXT_EXTENSIONS = new Set([
 ]);
 const SECRET_KEY_WORDS =
   "(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password|credential|private[_-]?key)";
+// Assignment operators, longest first and held atomically, so that ':=' or
+// '==' is never read as a shorter operator followed by a value.
+const OPERATOR = String.raw`(?=(?<op>=>|:=|={1,3}|:))\k<op>`;
+// A value may not begin with an empty quote pair that punctuation closes off
+// (token = ""; or f(password="", a=1)).
+const NOT_EMPTY = String.raw`(?!(?<q>\\*["'\x60])\k<q>(?:(?!\k<q>)["'\x60]|\\[nrt]|[\s,;:)\]}.+&|?<>/]|$))`;
+// "tokenValue" names the same thing as "token".
+const SINGULAR_KEY = `${SECRET_KEY_WORDS}(?:[_-]?value)?`;
+// Plural names are common in clean text (token counts, fetch's credentials
+// option), so they need a string value or a long mixed one.
+const PLURAL_KEY = `(?:api[_-]?key|access[_-]?key|token|secret|password|credential|private[_-]?key)s`;
+const PLURAL_VALUE =
+  NOT_EMPTY +
+  String.raw`(?:(?:\\*["'\x60]){1,3}(?!(?:include|omit|same-origin)\\*["'\x60])[^\s"'<>\x60\]]+|(?=[A-Za-z_+/=-]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9_+/=-]{12,})`;
 // No unbounded prefix before a key word: these tests are unanchored, so
 // "sessionToken=" already matches and a prefix would only make them quadratic.
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i,
   /Bearer\s+/i,
   // The value may be quoted: up to three quotes, each possibly backslash-escaped.
-  new RegExp(`${SECRET_KEY_WORDS}\\s*(?:=>|[=:])\\s*(?:\\\\*["']){0,3}[^\\s"'<>]+`, "i"),
+  new RegExp(
+    String.raw`${SINGULAR_KEY}\s*${OPERATOR}\s*${NOT_EMPTY}(?:\\*["']){0,3}[^\s"'<>]+`,
+    "i",
+  ),
   // A quoted key, including one inside an escaped JSON string (\\"authToken\\":).
-  new RegExp(`["'][A-Za-z0-9_.-]*${SECRET_KEY_WORDS}\\\\*["']\\s*:\\s*\\\\*["']?[^\\s"'<>]+`, "i"),
+  new RegExp(String.raw`["'][A-Za-z0-9_.-]*${SINGULAR_KEY}\\*["']\s*:\s*\\*["']?[^\s"'<>]+`, "i"),
+  // x["password"] = "v" and "password" => "v": only a quoted value counts.
+  new RegExp(
+    String.raw`["'][A-Za-z0-9_.-]*${SINGULAR_KEY}\\*["']\s*(?:\]\s*)?(?:=>|:=|=(?![=>]))\s*${NOT_EMPTY}(?:\\*["']){1,3}[^\s"'<>]+`,
+    "i",
+  ),
+  new RegExp(
+    String.raw`${PLURAL_KEY}\\*["']?\s*(?:\]\s*)?${OPERATOR}\s*(?:\[\s*)?${PLURAL_VALUE}`,
+    "i",
+  ),
+  // A YAML folded block scalar puts the value on a following indented line.
+  new RegExp(
+    String.raw`(?:${SINGULAR_KEY}|${PLURAL_KEY})["']?[ \t]*:[ \t]*>[-+0-9]{0,2}[ \t]*(?:#[^\r\n]*)?\r?\n(?:[ \t]*\r?\n){0,100}[ \t]+\S`,
+    "i",
+  ),
+  // netrc entries separate the field from its value by white space only.
+  /\bmachine\s+\S+\s+(?:(?:login|account|port)\s+\S+\s+){1,3}password\s+[^\s"'<>]+/i,
+  /\bmachine\s+\S+\s+password\s+\S+\s+login\s+\S/i,
+  /\bdefault\s+(?:(?:login|account)\s+\S+\s+){1,2}password\s+[^\s"'<>]+/i,
+  /glpat-[A-Za-z0-9_-]{20,}|xapp-\d-[A-Za-z0-9-]{10,}/i,
   /sk-(?:(?:ant|proj|svcacct)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})/i,
   /gh[pousr]_\w{16,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}/i,
   /xox[abeoprs]-[A-Za-z0-9-]{10,}/i,

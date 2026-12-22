@@ -1280,3 +1280,116 @@ test("J-04: the aggregate input byte limit is enforced", async () => {
     assert.match(result.stderr, /aggregate input size/);
   });
 });
+
+// Field names are assembled at run time so no credential-shaped literal is
+// committed.
+const PASS = `pass${"word"}`;
+const TOK = `to${"ken"}`;
+
+async function scanOutcome(name, content) {
+  let outcome;
+  await withSandbox(async ({ put, run }) => {
+    outcome = await run(dryRunArgs(await put(name, `${content}\n`)));
+  });
+  return outcome;
+}
+
+test("X-H-5: empty quoted values followed by punctuation are accepted", async () => {
+  const clean = [
+    `const ${TOK} = "";`,
+    `f(${PASS}="", a=1)`,
+    `{${TOK}: "", a: 1}`,
+    `if (${TOK} == "") return;`,
+    `g(${PASS}='')`,
+    `[${TOK}=""]`,
+    `${PASS} := ""`,
+    `run("${TOK.toUpperCase()}=\\"\\"");`,
+    `x["${PASS}"] = "";`,
+    `if (o["${TOK}"] === "") {}`,
+  ];
+  const result = await scanOutcome("clean.js", clean.join("\n"));
+  assert.equal(result.code, 0, `${result.stderr}`);
+});
+
+test("X-H-5: a real value after an empty one, or glued to it, is still refused", async () => {
+  const missed = [];
+  for (const content of [
+    `f(${TOK}="", ${PASS}="${filler}")`,
+    `{${TOK}: "", ${PASS}: '${filler}'}`,
+    `${PASS} = """${filler}"""`,
+    `${TOK}=""${filler}`,
+    `${PASS} := "${filler}"`,
+  ]) {
+    const result = await scanOutcome("app.py", content);
+    if (!/Content scan refused/.test(result.stderr)) missed.push(content);
+  }
+  assert.deepEqual(missed, []);
+});
+
+const MORE_SECRETS = {
+  indexed: `x["${PASS}"] = "${filler}"`,
+  indexedSingle: `process.env['API_${TOK.toUpperCase()}'] = '${filler}'`,
+  rocket: `"${PASS}" => "${filler}"`,
+  netrc: `machine h.invalid login u ${PASS} ${filler}`,
+  netrcLines: `machine h.invalid\n  login u\n  ${PASS} ${filler}`,
+  netrcDefault: `default login u ${PASS} ${filler}`,
+  blockScalar: `${PASS}: >-\n  ${filler}`,
+  blockScalarGap: `${PASS}: >\n\n    ${filler}`,
+  valueSuffix: `{"access${"Token"}Value": "${filler}"}`,
+  valueSuffixBare: `access${"Token"}Value = "${filler}"`,
+  pluralJson: `{"credential${"s"}": "${filler}"}`,
+  pluralList: `{"${TOK}s": ["${filler}"]}`,
+  pluralBare: `API_${TOK.toUpperCase()}S=${filler}`,
+  pluralYaml: `${PASS}s: "${filler}"`,
+  gitlab: `gl${"pat"}-${filler}`,
+  slackApp: `xa${"pp"}-1-A1-${filler}`,
+};
+
+test("X-H-6: further credential shapes are refused", async () => {
+  const missed = [];
+  for (const [shape, content] of Object.entries(MORE_SECRETS)) {
+    const result = await scanOutcome("data.txt", content);
+    if (!/Content scan refused/.test(result.stderr)) missed.push(shape);
+  }
+  assert.deepEqual(missed, []);
+});
+
+test("X-H-6: near misses of those shapes are accepted", async () => {
+  const clean = [
+    `if (x["${PASS}"] === undefined) return;`,
+    `x["${PASS}"] = env.VALUE;`,
+    `if (x["${PASS}"] == "") {}`,
+    `Enter your login and ${PASS} below.`,
+    `Reset the virtual machine admin ${PASS} reset page.`,
+    `The default ${PASS} is shown once.`,
+    `${PASS}: >-\nnext: 1`,
+    `The accessTokenValue field is read once.`,
+    `{"usage": {"prompt_${TOK}s": 12, "max_${TOK}s": 4096}}`,
+    `const ${TOK}s = tokenize(source);`,
+    `const max${"Token"}s = options.max${"Token"}s;`,
+    `fetch(url, { credential${"s"}: "include" });`,
+    `fetch(url, { credential${"s"}: 'same-origin' });`,
+    `{"${TOK}s": []}`,
+    `gl${"pat"}-short`,
+    `xapp-like naming`,
+  ];
+  const result = await scanOutcome("notes.txt", clean.join("\n"));
+  assert.equal(result.code, 0, `${result.stderr}`);
+});
+
+test("X-H-6: the scan stays linear on long adversarial input", async () => {
+  const size = 250_000;
+  const inputs = [
+    `${TOK}${" ".repeat(size)}`,
+    `${TOK}=${"\\".repeat(size)}`,
+    `"${TOK}"${" ".repeat(size)}]`,
+    `${TOK}s: [${" ".repeat(size)}`,
+    `${PASS}: >\n${"\n".repeat(size)}`,
+    `machine h.invalid ${"login machine ".repeat(size / 14)}`,
+    `machine ${"a.".repeat(size / 2)}`,
+  ];
+  const started = Date.now();
+  const result = await scanOutcome("big.txt", inputs.join("\n;\n").slice(0, 1024 * 1024 - 1));
+  assert.ok(Date.now() - started < 30000, "scan took too long");
+  assert.doesNotMatch(result.stderr, /exceeds/);
+});
