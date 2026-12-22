@@ -2,6 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { ASSURANCE_LIMITS } from "../lib/scan/deep/assurance/model.mjs";
+import { scanAssurance } from "../lib/scan/deep/assurance/scanner.mjs";
+import { DEPLOYMENT_LIMITS } from "../lib/scan/deep/deployment/model.mjs";
 import { scanDeploymentTopology } from "../lib/scan/deep/deployment/scanner.mjs";
 import { git, reasons, scanRepo, temp } from "./helpers/rr-g1-pipeline.mjs";
 
@@ -154,3 +157,23 @@ for (const name of [
     assert.ok(payload);
   });
 }
+
+test("X-G2a-1b a refused name past a file cap is counted but not repeated", async (t) => {
+  const files = ["k8s/ok.yaml", "token=abc/Dockerfile"];
+  const repo = temp(t, Object.fromEntries(files.map((name) => [name, MANIFEST])));
+  const deployment = await scanDeploymentTopology({
+    root: repo,
+    files,
+    options: { ...DEPLOYMENT_LIMITS, maxArtifacts: 1 },
+  });
+  const assurance = await scanAssurance({
+    root: repo,
+    files: ["a/LICENSE", "token=abc/LICENSE"],
+    options: { ...ASSURANCE_LIMITS, maxFiles: 1 },
+  });
+  for (const result of [deployment, assurance.model]) {
+    assert.ok(!JSON.stringify(result).includes("token=abc"));
+  }
+  assert.equal(deployment.searchSpace.omittedCount, 1);
+  assert.equal(assurance.model.searchSpace.omittedCount, 1);
+});
