@@ -1,8 +1,12 @@
-import { lstat, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { createSchemaValidator, canonicalize, digest } from "../../lib/schema-runtime/index.mjs";
-import { atomicWrite, readDurableJson } from "../../lib/durable-json/index.mjs";
+import {
+  assertNoSymlinkComponents,
+  atomicWrite,
+  readDurableJson,
+} from "../../lib/durable-json/index.mjs";
 import schema from "../schemas/csm-plan.schema.json" with { type: "json" };
 import schemaV2 from "../schemas/csm-plan.v2.schema.json" with { type: "json" };
 
@@ -84,6 +88,170 @@ const APPLICABILITY_OBLIGATIONS = new Set([
 const APPLICABILITY_MODES = new Set(["risk-first", "explicit-opt-in", "lightweight-bypass"]);
 const EVIDENCE_SOURCES = new Set(["brief", "plan", "repository", "ddd"]);
 const APPLICABILITY_DECISIONS = new Set(["lightweight", "warranted", "mixed"]);
+
+export const EVALUATOR_RECEIPT_FORMAT = "csm-plan-evaluator-receipt/1";
+
+// Terminal task and lifecycle statuses across record shapes (csm-plan/* and
+// csm-build-state/*). `blocked` is deliberately NOT terminal: it is outstanding
+// work that must surface to the user, never a silent close.
+const TERMINAL_STATUSES = new Set([
+  "complete",
+  "completed",
+  "done",
+  "closed",
+  "superseded",
+  "abandoned",
+  "skipped",
+  "verified",
+]);
+
+export const isTerminalWorkStatus = (status) => TERMINAL_STATUSES.has(status);
+
+const completionError = (code, message, details = {}) =>
+  Object.assign(new Error(message), { code, ...details });
+
+// Content binding: a receipt is only trustworthy when its stored
+// `receiptDigest` is the digest of its own body. This refuses a fabricated
+// `{ verdict: "complete" }` object and any receipt tampered with after signing.
+export function verifyEvaluatorReceipt(receipt) {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return false;
+  if (typeof receipt.receiptDigest !== "string" || receipt.receiptDigest === "") return false;
+  const { receiptDigest, ...body } = receipt;
+  return receiptDigest === digest(body);
+}
+
+// The record identity and contract an evaluator verdict is about.
+export function evaluatorReceiptInputs(value) {
+  return {
+    schema: value?.schema ?? null,
+    artifactId: value?.artifactId ?? null,
+    runId: value?.runId ?? null,
+    controlDigest: digest(value?.control ?? {}),
+    goalDigest: digest(value?.goal ?? {}),
+    acceptanceDigest: digest(value?.acceptanceCriteria ?? []),
+  };
+}
+
+function latestEvaluatorReceipt(value) {
+  const journal = value?.journal ?? [];
+  for (let index = journal.length - 1; index >= 0; index -= 1) {
+    const receipt = journal[index]?.receipt;
+    if (receipt?.format === EVALUATOR_RECEIPT_FORMAT) return receipt;
+  }
+  return null;
+}
+
+// A receipt must have been evaluated for this record. The control digest has to
+// match the current control, except for a receipt journaled in this record
+// during the current cycle: the cursor legitimately moves after journaling.
+function receiptDescribes(value, receipt) {
+  const expected = evaluatorReceiptInputs(value);
+  const actual = receipt.inputs ?? {};
+  if (
+    ["schema", "artifactId", "runId", "goalDigest", "acceptanceDigest"].some(
+      (key) => actual[key] !== expected[key],
+    )
+  )
+    return false;
+  if (actual.controlDigest === expected.controlDigest) return true;
+  return (value.journal ?? []).some(
+    (event) =>
+      event.receipt?.receiptDigest === receipt.receiptDigest && event.cycle === value.control.cycle,
+  );
+}
+
+// The receipt that permits `value` to become complete: the supplied one, else
+// the latest journaled one. Throws unless it is intact, about this record and
+// `complete`.
+export function requirePassingReceipt(value, supplied) {
+  const receipt = supplied ?? latestEvaluatorReceipt(value);
+  if (!receipt)
+    throw completionError(
+      "missing-evaluator-receipt",
+      "a plan cannot be closed without a passing evaluator receipt; run the per-cycle evaluator first",
+    );
+  if (
+    receipt.format !== EVALUATOR_RECEIPT_FORMAT ||
+    typeof receipt.verdict !== "string" ||
+    !verifyEvaluatorReceipt(receipt) ||
+    !receipt.inputs ||
+    typeof receipt.inputs !== "object"
+  )
+    throw completionError(
+      "invalid-evaluator-receipt",
+      "evaluator receipt has an invalid shape or content binding",
+    );
+  if (receipt.verdict !== "complete")
+    throw completionError(
+      "evaluator-not-passing",
+      `evaluator verdict ${receipt.verdict} does not permit closure`,
+      { verdict: receipt.verdict },
+    );
+  if (!receiptDescribes(value, receipt))
+    throw completionError(
+      "evaluator-receipt-mismatch",
+      "evaluator receipt was not evaluated for this plan in its current cycle",
+    );
+  return receipt;
+}
+
+function assertNoOpenPlanWork(value) {
+  const tasks = value.tasks ?? [];
+  if (tasks.length === 0)
+    throw completionError("empty-plan", "a plan with no tasks cannot be completed");
+  const openTasks = tasks
+    .filter((task) => !isTerminalWorkStatus(String(task.status).toLowerCase()))
+    .map((task) => ({ taskId: task.taskId, status: task.status }));
+  const activeTasks = value.control.activeTasks ?? [];
+  if (openTasks.length || activeTasks.length)
+    throw completionError(
+      "pending-work",
+      `plan work remains (tasks=${openTasks.map((task) => task.taskId).join(",")}, active=${activeTasks.length})`,
+      { openTasks, activeTasks },
+    );
+}
+
+// Dependencies must name other tasks of the same plan and form no cycle;
+// otherwise the execution graph can never be scheduled.
+function dependencyErrors(tasks) {
+  const errors = [];
+  const graph = new Map(tasks.map((task) => [task?.taskId, []]));
+  for (const [index, task] of tasks.entries()) {
+    const dependsOn = task?.dependsOn;
+    if (dependsOn === undefined || dependsOn === null) continue;
+    if (!Array.isArray(dependsOn)) {
+      errors.push(`/tasks/${index}/dependsOn must be an array of task IDs`);
+      continue;
+    }
+    for (const id of dependsOn)
+      if (id === task.taskId) errors.push(`/tasks/${index}/dependsOn names the task itself`);
+      else if (!graph.has(id))
+        errors.push(`/tasks/${index}/dependsOn ${id} does not resolve to a plan task`);
+      else graph.get(task.taskId).push(id);
+  }
+  // Repeatedly drop tasks whose dependencies are all dropped; a rest is cyclic.
+  let pending = [...graph.keys()];
+  const resolved = new Set();
+  for (let before = -1; pending.length !== before;) {
+    before = pending.length;
+    pending = pending.filter((id) => {
+      if (!graph.get(id).every((dependency) => resolved.has(dependency))) return true;
+      resolved.add(id);
+      return false;
+    });
+  }
+  if (pending.length) errors.push(`/tasks dependsOn contains a cycle: ${pending.join(", ")}`);
+  return errors;
+}
+
+// Every mutation of a digest-bearing record re-derives the digest, or the
+// persisted result would be refused by readPlanArtifact.
+function refreshDigest(value) {
+  if (value.digest === undefined) return value;
+  const { digest: _stale, ...body } = value;
+  value.digest = digest(body);
+  return value;
+}
 
 // Required obligations are derived only from the matched signals; this is the
 // single source of truth shared by validation and the closure rules so the two
@@ -405,6 +573,7 @@ function semanticErrors(value) {
     ids.add(task.taskId);
     if (task.ordinal !== index + 1) errors.push(`/tasks/${index}/ordinal must be ${index + 1}`);
   }
+  errors.push(...dependencyErrors(value?.tasks ?? []));
   const sequences = (value?.journal ?? []).map((event) => event.sequence);
   if (sequences.some((sequence, index) => sequence !== index))
     errors.push("/journal sequence must be append-only and contiguous");
@@ -532,18 +701,13 @@ export async function writePlanArtifact(path, value) {
     throw Object.assign(new TypeError("plan owner must be csm-plan"), {
       code: "ownership-mismatch",
     });
-  let current = sep;
-  for (const component of absolute.split(sep).filter(Boolean)) {
-    current = current === sep ? `${sep}${component}` : `${current}${sep}${component}`;
-    try {
-      if ((await lstat(current)).isSymbolicLink())
-        throw Object.assign(new Error("symlinked plan path is not allowed"), {
-          code: "symlink-path",
-        });
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-      break;
-    }
+  // Same rule as every durable write: user-controllable symlinks are refused,
+  // root-owned system links (macOS /tmp and /var) are not.
+  try {
+    await assertNoSymlinkComponents(absolute, { allowMissingLeaf: true });
+  } catch (error) {
+    if (error.code === "symlink") error.code = "symlink-path";
+    throw error;
   }
   await mkdir(dirname(absolute), { recursive: true });
   try {
@@ -643,8 +807,19 @@ export function appendPlanJournal(value, event) {
     throw Object.assign(new Error("journal transition does not match the lifecycle cursor"), {
       code: "invalid-transition",
     });
+  // Completion is gated on the record, not the caller: no open work on either
+  // revision, and on /2 also a passing receipt, which is journaled with it.
+  let receipt;
+  if (event.nextState === "COMPLETE") {
+    assertNoOpenPlanWork(value);
+    if (value.schema === PLAN_SCHEMA_V2) receipt = requirePassingReceipt(value, event.receipt);
+  }
   const next = structuredClone(value);
-  next.journal.push({ ...structuredClone(event), sequence: next.journal.length });
+  next.journal.push({
+    ...structuredClone(event),
+    ...(receipt ? { receipt: structuredClone(receipt) } : {}),
+    sequence: next.journal.length,
+  });
   next.control.currentState = event.nextState;
   if (event.nextState === "COMPLETE") {
     next.status = next.control.status = "complete";
@@ -661,7 +836,7 @@ export function appendPlanJournal(value, event) {
   const final = validatePlanArtifact(next);
   if (!final.valid)
     throw new TypeError(`invalid resulting plan artifact: ${final.errors.join(", ")}`);
-  return next;
+  return refreshDigest(next);
 }
 
 export function resumePlanArtifact(
@@ -688,7 +863,7 @@ export function resumePlanArtifact(
     evidence,
     nextState: "RECOVER",
   });
-  return next;
+  return refreshDigest(next);
 }
 
 export const validatePlan = validatePlanArtifact;

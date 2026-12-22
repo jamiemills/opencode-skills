@@ -9,34 +9,27 @@
 //   3. a strict acceptance-signal lint that refuses disjunctive "Either ... OR
 //      record a deferral" signals, so closure cannot be earned by an escape
 //      hatch. Genuine deferrals become `blocked` tasks with a user decision.
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { digest } from "../../lib/schema-runtime/index.mjs";
 import {
   EVALUATOR_CONTRACT,
+  EVALUATOR_RECEIPT_FORMAT,
+  PLAN_SCHEMAS,
   PLAN_SCHEMA_V2,
   appendPlanJournal,
+  evaluatorReceiptInputs,
+  isTerminalWorkStatus,
+  requirePassingReceipt,
   requiredApplicabilityObligations,
   validatePlanArtifact,
+  verifyEvaluatorReceipt,
 } from "./plan.mjs";
 
-export const EVALUATOR_RECEIPT_FORMAT = "csm-plan-evaluator-receipt/1";
 export const LOOP_GUARD_FORMAT = "csm-plan-loop-guard/1";
 export const APPLICABILITY_CLOSURE_FORMAT = "csm-applicability-closure/1";
-export { EVALUATOR_CONTRACT };
-
-// Terminal task and lifecycle statuses across record shapes (csm-plan/* and
-// csm-build-state/*). `blocked` is deliberately NOT terminal: it is outstanding
-// work that must surface to the user, never a silent close.
-const TERMINAL_STATUSES = new Set([
-  "complete",
-  "completed",
-  "done",
-  "closed",
-  "superseded",
-  "abandoned",
-  "skipped",
-  "verified",
-]);
+export { EVALUATOR_CONTRACT, EVALUATOR_RECEIPT_FORMAT, verifyEvaluatorReceipt };
 
 const DISJUNCTIVE_SIGNAL = /\beither\b[\s\S]{0,200}?\bor\b/i;
 const DEFERRAL_ALTERNATIVE =
@@ -85,18 +78,26 @@ export function outstandingWork(record) {
       taskId: String(task?.taskId ?? task?.id ?? `#${index + 1}`),
       status: normalize(task?.status),
     }))
-    .filter((task) => !TERMINAL_STATUSES.has(task.status));
+    .filter((task) => !isTerminalWorkStatus(task.status));
   const activeTasks = (
     Array.isArray(record?.control?.activeTasks) ? record.control.activeTasks : []
   ).map((taskId) => String(taskId));
   const blockedOnly = openTasks.length > 0 && openTasks.every((task) => task.status === "blocked");
   const recognizable = hasRecognizableWorkShape(record);
-  const done = recognizable && openTasks.length === 0 && activeTasks.length === 0;
+  // A plan without a single task has proved nothing; it is not complete.
+  const emptyPlan =
+    PLAN_SCHEMAS.includes(record?.schema) &&
+    Array.isArray(record.tasks) &&
+    record.tasks.length === 0 &&
+    normalize(record.status) !== "superseded";
+  const done = recognizable && !emptyPlan && openTasks.length === 0 && activeTasks.length === 0;
   const evidence = done
     ? "loop-guard: no outstanding work"
-    : recognizable
-      ? `loop-guard: work remains (tasks=${openTasks.map((task) => task.taskId).join(",")}, active=${activeTasks.length}, state=${normalize(record?.control?.status ?? record?.status)})`
-      : "loop-guard: work remains (unrecognized record)";
+    : emptyPlan
+      ? "loop-guard: work remains (plan has no tasks)"
+      : recognizable
+        ? `loop-guard: work remains (tasks=${openTasks.map((task) => task.taskId).join(",")}, active=${activeTasks.length}, state=${normalize(record?.control?.status ?? record?.status)})`
+        : "loop-guard: work remains (unrecognized record)";
   return Object.freeze({
     format: LOOP_GUARD_FORMAT,
     done,
@@ -115,7 +116,7 @@ export function loopGuard(record) {
   const lifecycleStatus = normalize(
     record?.completion?.status ?? record?.control?.status ?? record?.status,
   );
-  const lifecycleOpen = lifecycleStatus !== "" && !TERMINAL_STATUSES.has(lifecycleStatus);
+  const lifecycleOpen = lifecycleStatus !== "" && !isTerminalWorkStatus(lifecycleStatus);
   const done = work.done && !lifecycleOpen;
   return Object.freeze({
     ...work,
@@ -185,38 +186,12 @@ export function createEvaluatorReceipt(
     format: EVALUATOR_RECEIPT_FORMAT,
     verdict,
     evidence: work.evidence,
-    inputs: {
-      schema: value?.schema ?? null,
-      artifactId: value?.artifactId ?? null,
-      runId: value?.runId ?? null,
-      controlDigest: digest(value?.control ?? {}),
-      goalDigest: digest(value?.goal ?? {}),
-      acceptanceDigest: digest(value?.acceptanceCriteria ?? []),
-    },
+    inputs: evaluatorReceiptInputs(value),
     signalErrors,
     evaluator,
     createdAt: timestamp,
   };
   return { ...receipt, receiptDigest: digest(receipt) };
-}
-
-// Content binding: a receipt is only trustworthy when its stored
-// `receiptDigest` is the digest of its own body. This refuses a fabricated
-// `{ verdict: "complete" }` object and any receipt tampered with after signing.
-export function verifyEvaluatorReceipt(receipt) {
-  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return false;
-  if (typeof receipt.receiptDigest !== "string" || receipt.receiptDigest === "") return false;
-  const { receiptDigest, ...body } = receipt;
-  return receiptDigest === digest(body);
-}
-
-function latestEvaluatorReceipt(value) {
-  const journal = value?.journal ?? [];
-  for (let index = journal.length - 1; index >= 0; index -= 1) {
-    const receipt = journal[index]?.receipt;
-    if (receipt?.format === EVALUATOR_RECEIPT_FORMAT) return receipt;
-  }
-  return null;
 }
 
 function withFreshDigest(value) {
@@ -415,27 +390,12 @@ export function closePlan(
       errors: signalErrors,
     });
 
-  const resolved = receipt ?? latestEvaluatorReceipt(value);
-  if (!resolved)
-    throw Object.assign(
-      new Error(
-        "a plan cannot be closed without a passing evaluator receipt; run the per-cycle evaluator first",
-      ),
-      { code: "missing-evaluator-receipt" },
-    );
-  if (
-    resolved.format !== EVALUATOR_RECEIPT_FORMAT ||
-    typeof resolved.verdict !== "string" ||
-    !verifyEvaluatorReceipt(resolved)
-  )
-    throw Object.assign(new Error("evaluator receipt has an invalid shape or content binding"), {
-      code: "invalid-evaluator-receipt",
+  if (value.tasks.length === 0)
+    throw Object.assign(new Error("a plan with no tasks cannot be completed"), {
+      code: "empty-plan",
     });
-  if (resolved.verdict !== "complete")
-    throw Object.assign(
-      new Error(`evaluator verdict ${resolved.verdict} does not permit closure`),
-      { code: "evaluator-not-passing", verdict: resolved.verdict },
-    );
+
+  const resolved = requirePassingReceipt(value, receipt);
 
   const work = outstandingWork(value);
   if (!work.done)
@@ -578,8 +538,15 @@ async function traceVerdict({ record, target, action, outcome, justification }) 
   await emitTrace("decision", { ...base, action: `${action}-decision` });
 }
 
+// Compare real paths: argv[1] may reach this file through a symlink (a linked
+// skills directory), and a guard that silently does not run reads as a pass.
 function isMain() {
-  return process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
 async function readRecord(recordPath) {
