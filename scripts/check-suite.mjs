@@ -735,6 +735,17 @@ function mappedSources(rootDir, src, issues) {
   });
 }
 
+// L-08c: a single-file mapping must be in the same source set as a mapped dir.
+// Unlike a dir, an ignored file does not just drop out: the packer refuses any
+// single-file source that git does not track.
+function checkSingleSource(rootDir, src, issues) {
+  const before = issues.length;
+  const files = mappedSources(rootDir, src, issues);
+  if (files.includes(src) || issues.length > before) return;
+  if (fs.existsSync(path.join(rootDir, src.split("/").join(path.sep))))
+    issues.push(`UNTRACKED-SOURCE ${src} (git add it, then repack)`);
+}
+
 // Expands the authoritative pack-bootstrap mapping (single source of truth
 // for what ships under bootstrap/package/payload) into dest -> repo-root src.
 // Only the payload/skills/** dests are checked; metadata (e.g. LICENSE at the
@@ -743,6 +754,7 @@ function buildPayloadSrcMap(rootDir, issues) {
   const map = new Map();
   const manifest = loadSkillManifest(rootDir);
   for (const skill of manifest.skills ?? []) {
+    checkSingleSource(rootDir, `${skill}/SKILL.md`, issues);
     map.set(`payload/skills/${skill}/SKILL.md`, `${skill}/SKILL.md`);
   }
   for (const item of mapping.supportingFiles) {
@@ -756,7 +768,7 @@ function buildPayloadSrcMap(rootDir, issues) {
       }
     } else {
       const src = toPosix(item.src);
-      if (isSymlink(path.join(rootDir, item.src))) issues.push(`SYMLINK-SOURCE ${src}`);
+      checkSingleSource(rootDir, src, issues);
       map.set(toPosix(item.dest), src);
     }
   }
@@ -932,8 +944,7 @@ function checkMetadataDrift(rootDir) {
           `${destDir}/${rel}`,
         );
     } else {
-      if (isSymlink(path.join(rootDir, item.src)))
-        issues.push(`SYMLINK-SOURCE ${toPosix(item.src)}`);
+      checkSingleSource(rootDir, toPosix(item.src), issues);
       compare(path.join(rootDir, item.src), path.join(outputRoot, item.dest), toPosix(item.dest));
     }
   }

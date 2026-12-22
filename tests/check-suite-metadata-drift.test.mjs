@@ -134,6 +134,60 @@ test("L-08c: an untracked, unignored file in a mapped source dir still fails", (
   );
 });
 
+// Single-file mappings: a supporting file, a SKILL.md, and both metadata files.
+const SINGLE_SOURCES = [
+  "csm-scan/scripts/scan.mjs",
+  "csm-scan/SKILL.md",
+  "lib/progress-tracker.mjs",
+  "LICENSE",
+];
+
+function singleSourceFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "csm-single-source-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const rel of SINGLE_SOURCES) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), "x\n");
+  }
+  mkdirSync(join(root, "bootstrap", "package", "payload", "skills"), { recursive: true });
+  writeFileSync(join(root, "bootstrap", "skill-manifest.json"), '{"skills":["csm-scan"]}\n');
+  git(root, ["init", "-q"]);
+  git(root, ["add", "-A"]);
+  const issues = () =>
+    [...checkPayloadDrift(root), ...checkMetadataDrift(root)].filter(
+      (issue) =>
+        /^(UNTRACKED|SYMLINK)-SOURCE /.test(issue) &&
+        SINGLE_SOURCES.some((rel) => issue.split(" ")[1] === rel),
+    );
+  return { root, issues };
+}
+
+const untracked = (rel) => `UNTRACKED-SOURCE ${rel} (git add it, then repack)`;
+
+test("L-08c: an untracked single-file source is reported, ignored or not", (t) => {
+  const { root, issues } = singleSourceFixture(t);
+  assert.deepEqual(issues(), []);
+  git(root, ["rm", "-q", "--cached", ...SINGLE_SOURCES]);
+  const expected = SINGLE_SOURCES.map(untracked).toSorted();
+  assert.deepEqual([...new Set(issues())].toSorted(), expected);
+  // The packer refuses an ignored single-file source too: it is not tracked.
+  writeFileSync(join(root, ".gitignore"), `${SINGLE_SOURCES.join("\n")}\n`);
+  assert.deepEqual([...new Set(issues())].toSorted(), expected);
+});
+
+test("L-08c: a symlinked single-file source is reported", (t) => {
+  const { root, issues } = singleSourceFixture(t);
+  for (const rel of SINGLE_SOURCES) {
+    rmSync(join(root, rel));
+    symlinkSync("elsewhere", join(root, rel));
+  }
+  git(root, ["add", "-A"]);
+  assert.deepEqual(
+    [...new Set(issues())].toSorted(),
+    SINGLE_SOURCES.map((rel) => `SYMLINK-SOURCE ${rel}`).toSorted(),
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Gate fail-open regressions: one git copy of the tracked tree, several planted
 // defects, one gate run. Assertions name specific FAIL lines, so they do not
