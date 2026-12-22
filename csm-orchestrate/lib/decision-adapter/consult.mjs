@@ -15,10 +15,10 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { redactTraceValue } from "../recovery.mjs";
 import { createProviderRegistry } from "./providers/index.mjs";
 import { createDecisionTransport } from "./transport.mjs";
 import { resolveApiKey } from "./key-resolution.mjs";
+import { redactDecisionState } from "./redaction.mjs";
 
 export const CONSULT_CLI_GATE_ENV = "CSM_DECISION_CLI";
 export const CONSULT_DEFAULTS = Object.freeze({ mode: "live" });
@@ -40,7 +40,7 @@ function adviceSummary(advice) {
 }
 
 // Wrap an adapter in the skill-facing seam. Returns the advisory map only.
-export function createConsultSeam({ adapter, redact = redactTraceValue } = {}) {
+export function createConsultSeam({ adapter, redact = redactDecisionState } = {}) {
   if (!adapter || typeof adapter.decideBatch !== "function")
     throw new TypeError("consult seam requires a decision adapter");
   return Object.freeze({

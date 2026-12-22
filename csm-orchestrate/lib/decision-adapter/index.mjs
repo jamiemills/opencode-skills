@@ -13,8 +13,9 @@
 // run); there is no module-level mutable state.
 
 import { createHash } from "node:crypto";
-import { getDecisionPoint } from "./points.mjs";
+import { getDecisionPoint, pointForState } from "./points.mjs";
 import { buildQuestions } from "./question-protocol.mjs";
+import { redactDecisionState } from "./redaction.mjs";
 
 export const DECISION_ADAPTER_MODES = Object.freeze(["off", "shadow", "live"]);
 export const DECISION_BASELINE_SOURCE = "deterministic-baseline";
@@ -140,10 +141,14 @@ function mayApply(point) {
   return point.safetyClass === "non-safety" && point.applyVsAdvisory === "apply";
 }
 
-function transportInput(pointId, state, point) {
+// Everything handed to the transport leaves the process, so the state is
+// redacted here, for every entry point. A state that cannot be redacted throws
+// and the call fails open without being sent.
+function transportInput(pointId, rawState, point, env) {
+  const state = redactDecisionState(rawState, { env });
   let questions;
   try {
-    questions = buildQuestions([point], { idOf: () => pointId });
+    questions = buildQuestions([pointForState(point, state)], { idOf: () => pointId });
   } catch {
     questions = {};
   }
@@ -387,7 +392,7 @@ export function createDecisionAdapter({
       let result;
       try {
         result = await withDeadline(
-          transport.send(transportInput(pointId, state, point)),
+          transport.send(transportInput(pointId, state, point, env)),
           boundDeadlineMs,
         );
       } catch (error) {
@@ -527,9 +532,21 @@ export function createDecisionAdapter({
       selected.push(point);
     }
     if (selected.length === 0) return Object.freeze(output);
+    const fail = (failure) => {
+      for (const point of selected) recordFailure(point.id, failure);
+      return Object.freeze(output);
+    };
+    const size = stateByteSize(state);
+    if (size !== null && size > boundMaxStateBytes)
+      return fail({ class: "payload_too_large", retryable: false });
+    let safeState;
     let questions;
     try {
-      questions = buildQuestions(selected, { idOf: (point) => point.id });
+      safeState = redactDecisionState(state, { env });
+      questions = buildQuestions(
+        selected.map((point) => pointForState(point, safeState)),
+        { idOf: (point) => point.id },
+      );
     } catch {
       return Object.freeze(output);
     }
@@ -543,7 +560,7 @@ export function createDecisionAdapter({
       outcome = await withDeadline(
         transport.send({
           pointId: null,
-          state,
+          state: safeState,
           questions,
           points: selected.map((point) => point.id),
         }),
@@ -554,11 +571,11 @@ export function createDecisionAdapter({
     }
     if (outcome === DEADLINE)
       outcome = { status: "failure", failure: { class: "timeout", retryable: true } };
-    if (outcome === null || typeof outcome !== "object" || outcome.ok !== true) {
-      for (const point of selected)
-        recordFailure(point.id, outcome?.failure ?? { class: "unmapped", retryable: true });
-      return Object.freeze(output);
-    }
+    if (outcome === null || typeof outcome !== "object" || outcome.ok !== true)
+      return fail(outcome?.failure ?? { class: "unmapped", retryable: true });
+    const cost = outcome.decision?.usage?.cost;
+    if (boundMaxCost !== null && Number.isFinite(cost) && cost > boundMaxCost)
+      return fail({ class: "unmapped", retryable: false });
     consecutiveFailures = 0;
     succeeded += 1;
     const latencyMs = Math.max(0, Date.now() - startedAt);

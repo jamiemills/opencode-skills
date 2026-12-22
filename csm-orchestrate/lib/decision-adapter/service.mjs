@@ -46,15 +46,25 @@ export function createDecisionService({
 
   async function consult(pointIds, state = null) {
     if (!seam) return Object.freeze({});
-    const ids = (Array.isArray(pointIds) ? pointIds : []).filter((id) => guard.allowCall(id));
+    // Count each point as it is admitted so one consult cannot overrun a cap.
+    const ids = [];
+    for (const id of Array.isArray(pointIds) ? pointIds : []) {
+      if (!guard.allowCall(id)) continue;
+      guard.noteCall(id);
+      ids.push(id);
+    }
     if (ids.length === 0) return Object.freeze({});
-    for (const id of ids) guard.noteCall(id);
     const startedAt = Date.now();
     const advice = await seam.consultPoints(ids, state);
     const latencyMs = Date.now() - startedAt;
+    // A batch shares one usage record across its points: charge it once.
+    const charged = new Set();
     for (const id of ids) {
       const answer = advice?.[id];
-      if (Number.isFinite(answer?.usage?.cost)) guard.noteCost(answer.usage.cost);
+      if (Number.isFinite(answer?.usage?.cost) && !charged.has(answer.usage)) {
+        charged.add(answer.usage);
+        guard.noteCost(answer.usage.cost);
+      }
       telemetry.push(
         decisionTelemetry({
           pointId: id,

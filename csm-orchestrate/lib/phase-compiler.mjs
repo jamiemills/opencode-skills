@@ -36,8 +36,8 @@ export function isNoRouteError(error) {
   return error instanceof TypeError && /no route selected/.test(String(error?.message ?? ""));
 }
 
-// The provider response is keyed by the route-classification criteria
-// (route/deterministic-match/explicit-mode): the choice may arrive as
+// The route-classification options offered to the provider are the candidate
+// skill names (see points.mjs pointForState): the choice may arrive as
 // answer.route, answer.choice, or a bare string. Extraction is pure; the
 // routingBand hold-gate happens in guardRouteDecision.
 export function decisionRouteChoice(decision) {
