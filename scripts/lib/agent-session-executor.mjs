@@ -6,7 +6,7 @@ import path from "node:path";
 import process from "node:process";
 import { execFileSync, spawn as defaultSpawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { digest, parseJson } from "../../lib/schema-runtime/index.mjs";
 import { scrubChildEnv } from "../../csm-orchestrate/lib/env-scrub.mjs";
@@ -616,10 +616,19 @@ function completedResult(request, child) {
   };
 }
 
+// Moves an earlier output out of the way and keeps it as evidence.
+async function setAside(file) {
+  try {
+    await rename(file, `${file}.stale-${Date.now()}-${randomUUID()}`);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
 async function runAgentSession(config, request, layout) {
   // Nothing written before this attempt may stand in for its outcome.
-  await rm(layout.childOutputPath, { force: true });
-  await rm(layout.durableOutputPath, { force: true });
+  await setAside(layout.childOutputPath);
+  await setAside(layout.durableOutputPath);
   const { child, output } = launch(
     config.spawn,
     config.agentCli,

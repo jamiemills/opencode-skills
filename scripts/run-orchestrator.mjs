@@ -13,7 +13,12 @@
 //            [--verified-sandbox <config.json|config.mjs>]  (T012/N1: pass a
 //                                              verified-sandbox runtime config through to
 //                                              orchestrate(); a .mjs must default-export it so
-//                                              function fields can be supplied)
+//                                              function fields can be supplied. The default
+//                                              sandbox produces no artifacts itself:
+//                                              publishOutput({ request, output }) ->
+//                                              { outputArtifactRefs, evidence } must come from
+//                                              an .mjs config (a .json config cannot supply it);
+//                                              without it a run ends `no-artifacts`)
 //            [--use-jev]  (T009: opt in to the provider-pluggable typed-decision layer;
 //                                              dormant — no adapter, no network — without the
 //                                              flag and without a resolved provider + key)
@@ -39,7 +44,7 @@
 "use strict";
 
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile, copyFile } from "node:fs/promises";
-import { existsSync, renameSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -83,9 +88,9 @@ import {
   createTelemetryEmitter,
   repairTelemetryJsonlTail,
 } from "../csm-orchestrate/lib/telemetry.mjs";
-import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digest } from "../lib/schema-runtime/index.mjs";
+import { randomUUID } from "node:crypto";
 import { createCsmBuildAgentSessionExecutor } from "./lib/agent-session-executor.mjs";
 
 const args = process.argv.slice(2);
@@ -169,7 +174,10 @@ async function loadHostModule(hostPath, runId, skillProgressDir) {
 // config, so the driver only loads it and passes it through. A `.json` path is
 // parsed as a plain config; any other path must default-export a config object
 // (or a ready runtime) so function-valued fields — provider, forward,
-// sandboxExecutor — can be supplied. An enabled config that cannot be
+// sandboxExecutor, publishOutput — can be supplied. publishOutput({ request,
+// output }) -> { outputArtifactRefs, evidence } is how a sandbox run gets its
+// artifacts: it comes from an .mjs config, a .json config cannot supply it, and
+// without it a run ends `no-artifacts`. An enabled config that cannot be
 // constructed still resolves to a fail-closed runtime, never a silent
 // unmediated sandbox.
 async function loadVerifiedSandboxConfig(configPath) {
@@ -180,6 +188,19 @@ async function loadVerifiedSandboxConfig(configPath) {
   if (config === null || typeof config !== "object")
     throw new TypeError("--verified-sandbox module must default-export a config object");
   return config;
+}
+
+// Why a sandbox run without a publisher failed, in the operator's terms. A ready
+// runtime (`invoke`) owns its publisher, so nothing is claimed about it.
+export function sandboxNoArtifactsHint(reason, config) {
+  if (reason !== "no-artifacts" || config?.enabled !== true) return null;
+  if (typeof config.invoke === "function" || typeof config.publishOutput === "function")
+    return null;
+  return (
+    "no-artifacts: the --verified-sandbox config has no publishOutput, and the sandbox produces " +
+    "no artifacts itself. Supply publishOutput({ request, output }) -> { outputArtifactRefs, " +
+    "evidence } from an .mjs config; a .json config cannot supply it."
+  );
 }
 
 // T009: optional Jev typed-decision opt-in. The layer is dormant by default:
@@ -435,7 +456,8 @@ function fabricateBypassApproval({ runId, childRunId, phaseId, edgeId, capabilit
   const expiresAt = new Date(approvedAt.getTime() + 3_600_000);
   return Object.freeze({
     schema: "csm-orchestrate-approval/2",
-    approvalId: `approval-bypass-${childRunId}`,
+    // A new grant for every attempt: a consumed id is never accepted again.
+    approvalId: `approval-bypass-${childRunId}-${randomUUID()}`,
     binding: { parentRunId: runId, childRunId, phaseId, edgeId },
     scope: [...capability.permissions],
     approvedDigest: capability.digest,
@@ -454,6 +476,8 @@ function bypassApprovalFailure(approval, { binding, capability }) {
     return ["approval-revoked", "approval was revoked"];
   if (approval.status === "consumed" || approval.consumedAt !== undefined)
     return ["approval-consumed", "approval was already consumed"];
+  if (typeof approval.approvalId !== "string" || approval.approvalId === "")
+    return ["approval-not-approved", "approval carries no approvalId"];
   if (!(Date.parse(approval.expiresAt) > Date.now()))
     return ["approval-expired", "approval has expired or carries no valid expiry"];
   if (approval.status !== "approved") return ["approval-not-approved", "approval is not approved"];
@@ -475,7 +499,8 @@ function bypassApprovalFailure(approval, { binding, capability }) {
 // (an external --approvals module is the real grant authority). When no module
 // is provided the documented CSM_AGENT_SESSION_APPROVED=1 test hook stands in as
 // the approval; otherwise the gate denies exactly like orchestrate's
-// missing-approval hard block. Returns the refusal [code, message], or null.
+// missing-approval hard block. Returns { refusal: [code, message] | null,
+// approvalId }.
 async function resolveBypassRefusal({ runId, childRunId, phaseId, edgeId, approvalsModule }) {
   const capabilities = await loadCapabilities();
   const manifest = Array.isArray(capabilities) ? capabilities : capabilities.skills;
@@ -499,7 +524,30 @@ async function resolveBypassRefusal({ runId, childRunId, phaseId, edgeId, approv
     approval = await createAutonomyPolicy(capabilities)({ phase, node, childRunId });
   }
   const binding = { parentRunId: runId, childRunId, phaseId, edgeId };
-  return bypassApprovalFailure(approval, { binding, capability });
+  return {
+    refusal: bypassApprovalFailure(approval, { binding, capability }),
+    approvalId: approval?.approvalId ?? null,
+  };
+}
+
+// One approval authorises one spawn. The record is created exclusively and
+// flushed before the spawn, so neither a second process, a --resume nor a crash
+// in between can use the id again. Returns false when it was already used.
+async function consumeBypassApproval({ approvalId, runId, childRunId }) {
+  const dir = join(".agents", "evidence", "orchestrator", "consumed-approvals");
+  await mkdir(dir, { recursive: true });
+  const record = { approvalId, runId, childRunId, consumedAt: new Date().toISOString() };
+  try {
+    await writeFile(
+      join(dir, `${digest(approvalId).replace("sha256:", "")}.json`),
+      `${JSON.stringify(record)}\n`,
+      { flag: "wx", flush: true },
+    );
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+  return true;
 }
 
 const bypassDenialMessage = ({ runId, skill, phaseId, edgeId, childRunId, refusal }) =>
@@ -599,17 +647,6 @@ async function readBypassResult(resultPath) {
   }
 }
 
-// The executor accepts child-output.json as soon as it exists, so a file left by
-// an earlier dispatch is set aside (kept as evidence) before each agent launch.
-function spawnSettingAsideStaleOutput(agentCli) {
-  return (file, spawnArgs, options) => {
-    const outputPath = options?.env?.CSM_AGENT_SESSION_CHILD_OUTPUT;
-    if (file === agentCli && outputPath && existsSync(outputPath))
-      renameSync(outputPath, `${outputPath}.stale-${Date.now()}`);
-    return spawn(file, spawnArgs, options);
-  };
-}
-
 // T004/T006 realMode bypass for plan/request intakes (approach keeps the
 // orchestrate() flow above; --host is approach-only). The driver classifies the
 // request and, unless the env gate CSM_AGENT_SESSION_EXEC=1 is on AND the route
@@ -693,22 +730,21 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
     const approvalsModule = approvalsModulePath
       ? await import(pathToFileURL(path.resolve(approvalsModulePath)).href)
       : null;
-    const refusal = await resolveBypassRefusal({
+    const { refusal: denied, approvalId } = await resolveBypassRefusal({
       runId,
       childRunId,
       phaseId,
       edgeId,
       approvalsModule,
     });
+    let refusal = denied;
+    if (!refusal && !(await consumeBypassApproval({ approvalId, runId, childRunId })))
+      refusal = ["approval-consumed", "approval was already consumed"];
     if (refusal)
       throw new Error(
         bypassDenialMessage({ runId, skill: "csm-build", phaseId, edgeId, childRunId, refusal }),
       );
-    const executorOptions = agentSessionExecutorOptions();
-    const executor = createCsmBuildAgentSessionExecutor({
-      ...executorOptions,
-      spawn: spawnSettingAsideStaleOutput(executorOptions.agentCli),
-    });
+    const executor = createCsmBuildAgentSessionExecutor(agentSessionExecutorOptions());
     const handoff = createCsmBuildHandoff({ skill: "csm-build", execute: executor.execute });
     const result = await handoff.execute({
       invocationId,
@@ -1221,15 +1257,26 @@ async function realMode() {
     console.log("reason:", result.reason ?? "none");
     console.log("evidence:", evidenceDir);
     if (result.reason === "unhandled-exception") await reportCrash(telemetryEmitter);
+    const hint = sandboxNoArtifactsHint(result.reason, verifiedSandboxConfig);
+    if (hint) console.error(hint);
     return SUCCESSFUL_OUTCOMES.has(result.receipt.outcome.status) ? 0 : 1;
   } finally {
     await lease.release();
   }
 }
 
-const isMain =
-  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (isMain) {
+// Real paths on both sides: node resolves symlinks in import.meta.url but not in
+// argv[1], so a symlinked checkout would otherwise do nothing and exit 0.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   (async () => {
     if (args[0] === "--fixture") process.exit(await fixtureMode());
     if (["--approach", "--plan", "--request"].includes(args[0])) process.exit(await realMode());
@@ -1238,6 +1285,9 @@ if (isMain) {
     );
     console.error(
       "       --host is required for --approach only; --plan/--request route by schema marker (blocked agent-session-required unless CSM_AGENT_SESSION_EXEC=1 + a csm-build route, when an agent session runs under an approvals gate)",
+    );
+    console.error(
+      "       --verified-sandbox: the sandbox produces no artifacts itself. publishOutput({ request, output }) -> { outputArtifactRefs, evidence } comes from an .mjs config (a .json config cannot supply it); without it a run ends no-artifacts",
     );
     console.error(
       "       --thin-worker-handler is approach-only and opt-in: with CSM_AGENT_SESSION_EXEC=1 the named child-side handler module dispatches csm-build-owned skills through scripts/run-worker.mjs (default skills: all csm-build-owned; narrow with --thin-worker-skills); without the gate it is ignored and default blocked handoffs stay in place",

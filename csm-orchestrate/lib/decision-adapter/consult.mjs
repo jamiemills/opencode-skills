@@ -12,8 +12,8 @@
 // `createConsultCli` exists for the env-gated one-off/direct path and reuses
 // the existing provider registry + key resolution.
 
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { createProviderRegistry } from "./providers/index.mjs";
 import { createDecisionTransport } from "./transport.mjs";
@@ -119,14 +119,20 @@ export function createConsultCli({
   return Object.freeze({ run });
 }
 
+// Real paths on both sides, so that a symlinked checkout runs too.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
 // T002: direct-invocation entry so a prose-only skill step can consult the seam:
 //   CSM_DECISION_CLI=1 CSM_DECISION_STATE='<json>' node consult.mjs <point...>
 // Gated by the existing CSM_DECISION_CLI=1 env; never prints a key.
-if (
-  process.env[CONSULT_CLI_GATE_ENV] === "1" &&
-  typeof process.argv[1] === "string" &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
+if (process.env[CONSULT_CLI_GATE_ENV] === "1" && isMainModule()) {
   void createConsultCli()
     .run(process.argv.slice(2))
     .catch(() => {

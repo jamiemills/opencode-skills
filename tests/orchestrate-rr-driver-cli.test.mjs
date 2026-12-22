@@ -5,7 +5,7 @@
 // evidence and trace files never land in the repository.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -200,6 +200,91 @@ test("A-09: the bypass gate rejects approvals that do not authorise this dispatc
   });
 });
 
+// The same id on every call, bound to whatever run asks.
+const FIXED_APPROVAL = approvalsModule("");
+
+test("A-09: an approval that authorised a spawn is refused on --resume and by other runs", async () => {
+  await withSandbox(async (dir) => {
+    const { env, spawns } = await bypassSandbox(dir);
+    await writeFile(join(dir, "approvals.mjs"), FIXED_APPROVAL);
+    const args = ["--plan", "plan.json", "--approvals", "approvals.mjs"];
+    await writeFile(join(dir, "plan.json"), JSON.stringify(plan("run-rr-once")));
+    const first = await runDriver(dir, args, { ...env, AGENT_MODE: "silent" });
+    assert.equal(first.code, 1);
+    assert.equal(await spawns(), 1);
+    const resumed = await runDriver(dir, [...args, "--resume"], env);
+    assert.equal(resumed.code, 1, resumed.stdout);
+    assert.match(resumed.stderr, /approval-consumed/);
+    await writeFile(join(dir, "plan.json"), JSON.stringify(plan("run-rr-once-other")));
+    const other = await runDriver(dir, args, env);
+    assert.match(other.stderr, /approval-consumed/);
+    assert.equal(await spawns(), 1);
+  });
+});
+
+test("A-09: two processes cannot both consume one approval", async () => {
+  await withSandbox(async (dir) => {
+    const { env, spawns } = await bypassSandbox(dir);
+    await writeFile(join(dir, "approvals.mjs"), FIXED_APPROVAL);
+    const results = await Promise.all(
+      ["a", "b", "c", "d"].map(async (name) => {
+        await writeFile(join(dir, `${name}.json`), JSON.stringify(plan(`run-rr-race-${name}`)));
+        const args = ["--plan", `${name}.json`, "--approvals", "approvals.mjs"];
+        return runDriver(dir, args, env);
+      }),
+    );
+    assert.equal(await spawns(), 1);
+    assert.equal(results.filter((r) => /approval-consumed/.test(r.stderr)).length, 3);
+  });
+});
+
+test("A-09: the approval test hook grants a new id for every attempt", async () => {
+  await withSandbox(async (dir) => {
+    const { env, spawns } = await bypassSandbox(dir);
+    env.CSM_AGENT_SESSION_APPROVED = "1";
+    await writeFile(join(dir, "plan.json"), JSON.stringify(plan("run-rr-hook")));
+    await runDriver(dir, ["--plan", "plan.json"], { ...env, AGENT_MODE: "silent" });
+    const resumed = await runDriver(dir, ["--plan", "plan.json", "--resume"], env);
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.equal(await spawns(), 2);
+    const records = await readdir(
+      join(dir, ".agents", "evidence", "orchestrator", "consumed-approvals"),
+    );
+    assert.equal(records.length, 2);
+  });
+});
+
+test("X-C-1: the driver behaves the same through a symlinked checkout path", async () => {
+  await withSandbox(async (dir) => {
+    const link = join(dir, "checkout");
+    await symlink(repoRoot, link);
+    const run = (script) =>
+      exec(process.execPath, [script], { cwd: dir, encoding: "utf8" }).then(
+        () => ({ code: 0, stderr: "" }),
+        (error) => ({ code: error.code, stderr: error.stderr }),
+      );
+    const real = await run(driverPath);
+    const linked = await run(join(link, "scripts", "run-orchestrator.mjs"));
+    assert.equal(real.code, 1);
+    assert.equal(linked.code, 1);
+    assert.match(linked.stderr, /usage: run-orchestrator\.mjs/);
+  });
+});
+
+test("B-17: the driver says why a sandbox run without a publisher has no artifacts", async () => {
+  const { sandboxNoArtifactsHint } = await import("../scripts/run-orchestrator.mjs");
+  const config = { enabled: true, workerSource: "x" };
+  assert.match(sandboxNoArtifactsHint("no-artifacts", config), /publishOutput.*\.mjs.*\.json/s);
+  assert.equal(sandboxNoArtifactsHint("tests-failed", config), null);
+  assert.equal(sandboxNoArtifactsHint("no-artifacts", null), null);
+  assert.equal(
+    sandboxNoArtifactsHint("no-artifacts", { ...config, publishOutput: async () => ({}) }),
+    null,
+  );
+  const usage = await runDriver(repoRoot, []);
+  assert.match(usage.stderr, /publishOutput.*\.mjs.*no-artifacts/);
+});
+
 test("A-10a: --resume of a completed bypass run does not dispatch again", async () => {
   await withSandbox(async (dir) => {
     const { env, spawns } = await bypassSandbox(dir);
@@ -247,6 +332,14 @@ test("A-10a: --resume never accepts the child output of an earlier dispatch", as
       ),
     );
     assert.equal(result.failure.code, "agent-session-exited", "the new session's outcome counts");
+    const evidence = join(dir, "wt", ".agents", "evidence", "run-rr-resume-stale-child");
+    const stale = (await readdir(evidence)).filter((name) =>
+      name.startsWith("child-output.json.stale-"),
+    );
+    assert.equal(stale.length, 1, "the earlier output is kept as evidence");
+    const kept = JSON.parse(await readFile(join(evidence, stale[0]), "utf8"));
+    assert.equal(kept.status, "failed");
+    assert.ok(!(await readdir(evidence)).includes("child-output.json"));
   });
 });
 
