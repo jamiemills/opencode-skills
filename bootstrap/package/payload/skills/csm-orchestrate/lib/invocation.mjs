@@ -66,6 +66,16 @@ function failure(status, failureClass, code, message) {
   return { status, failure: { class: failureClass, code, message } };
 }
 
+// Failures returned before the host was ever called. The mark lives outside the
+// object so that it never reaches a persisted record.
+const notDispatched = new WeakSet();
+function preDispatchFailure(...args) {
+  const result = failure(...args);
+  notDispatched.add(result);
+  return result;
+}
+export const wasNotDispatched = (result) => notDispatched.has(result);
+
 function omitUndefined(value) {
   if (Array.isArray(value)) return value.map(omitUndefined);
   if (value && typeof value === "object")
@@ -287,7 +297,7 @@ export async function validateChildResult(
   return null;
 }
 
-export async function validateDurableTerminalRecords(records, request) {
+export async function validateDurableTerminalRecords(records, request, resolvers = {}) {
   if (!Array.isArray(records)) return "terminal records must be an array";
   const statuses = new Set(["completed", "failed", "blocked", "incomplete"]);
   for (const record of records) {
@@ -302,7 +312,7 @@ export async function validateDurableTerminalRecords(records, request) {
     if (!statuses.has(record.status) || !record.result || typeof record.result !== "object")
       return "malformed durable terminal record";
     if (record.result.status !== record.status) return "durable terminal status mismatch";
-    const resultError = await validateChildResult(record.result, request);
+    const resultError = await validateChildResult(record.result, request, resolvers);
     if (resultError) return resultError;
     const identityError = childIdentityFailure(record.result, request);
     if (identityError) return identityError;
@@ -328,18 +338,18 @@ export function createHostInvocationAdapter({
       try {
         await assertRequest(request, { requireExecutableIdentity });
       } catch (error) {
-        return failure("blocked", "policy", "invalid-invocation", error.message);
+        return preDispatchFailure("blocked", "policy", "invalid-invocation", error.message);
       }
       const capability = capabilityBySkill.get(request.skill);
       if (!capability || request.skill === "csm-orchestrate")
-        return failure(
+        return preDispatchFailure(
           "blocked",
           "policy",
           "unauthorized-skill",
           "skill is not an authorized sibling",
         );
       if (request.skillDigest !== capability.digest)
-        return failure(
+        return preDispatchFailure(
           "blocked",
           "policy",
           "skill-digest-mismatch",
@@ -409,16 +419,17 @@ export function createHostInvocationAdapter({
         `cursor-${request.parentRunId}-${request.phaseId}-${request.edgeId.replace(/^edge-/, "")}`;
       const current = new Date(now());
       const approvalError = approvalFailure(request.approval, request, current, consumedApprovals);
-      if (approvalError) return failure("blocked", "policy", approvalError[0], approvalError[1]);
+      if (approvalError)
+        return preDispatchFailure("blocked", "policy", approvalError[0], approvalError[1]);
       if (!host || typeof host.invokeSiblingSkill !== "function")
-        return failure(
+        return preDispatchFailure(
           "blocked",
           "transport",
           "unavailable-host",
           "host invocation API is unavailable",
         );
       if (request.cancellation.requested || signal?.aborted)
-        return failure(
+        return preDispatchFailure(
           "rejected",
           "timeout",
           "cancelled",
