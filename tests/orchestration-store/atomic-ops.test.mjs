@@ -190,12 +190,15 @@ for (const backend of backends) {
       );
       assert.equal(intent.created, true, "dispatch is allowed after reconciliation");
       await assert.rejects(
-        store.recordReconciliation("run-unknown-child", "UNKNOWN", {}),
-        (error) => error instanceof MonotonicTerminalError,
-      );
-      await assert.rejects(
         store.recordReconciliation("run-unknown-child", "RESOLVED-FAILED", {}),
         (error) => error instanceof MonotonicTerminalError,
+      );
+      // C-16: a later unknown outcome opens a new record that blocks again.
+      const reopened = await store.recordReconciliation("run-unknown-child", "UNKNOWN", {});
+      assert.notEqual(reopened.reconciliationId, resolved.reconciliationId);
+      await assert.rejects(
+        store.createDispatchIntent(cursor.cursorId, "run-unknown-child", claim.fencingToken),
+        (error) => error instanceof ReconciliationRequiredError,
       );
     });
   });
