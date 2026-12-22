@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { loadSchemaRegistry, digest } from "../../lib/schema-runtime/index.mjs";
-import { readDurableJson, writeDurableJson } from "../../lib/durable-json/index.mjs";
+import {
+  assertNoSymlinkComponents,
+  readDurableJson,
+  writeDurableJson,
+} from "../../lib/durable-json/index.mjs";
 
 const registry = await loadSchemaRegistry();
 
@@ -90,8 +94,16 @@ export async function snapshotPublicationInputs(descriptor, { root }) {
     const linkInfo = await lstat(path);
     if (linkInfo.isSymbolicLink())
       throw error("unsafe-artifact", `input is not a regular file: ${input.path}`);
+    // Refuses user-controllable symlinks anywhere above the input while
+    // tolerating root-owned system links (macOS /tmp and /var), so both sides
+    // of the containment check must be canonical.
+    await assertNoSymlinkComponents(path).catch((cause) => {
+      throw Object.assign(error("unsafe-path", `input path has a symlink: ${input.path}`), {
+        cause,
+      });
+    });
     const target = await realpath(path);
-    const within = relative(resolve(root), target);
+    const within = relative(await realpath(root), target);
     if (isAbsolute(within) || within.split("/").includes(".."))
       throw error("unsafe-path", `input escapes source root: ${input.path}`);
     const info = await lstat(target);
@@ -127,6 +139,16 @@ export async function publishPublicationDescriptor(
         cleanup: { status: "not-needed", path: null },
       };
     await executor.publish({ descriptor, files });
+    // A URL only says where the publication should appear. It counts as
+    // deployed only when the executor's verifier confirms it; a failed check
+    // must not turn a completed publication into a failure.
+    const url = executor.url ?? null;
+    let verified = false;
+    if (url && executor.verify) {
+      try {
+        verified = (await executor.verify({ descriptor, files, url })) === true;
+      } catch {}
+    }
     let cleanupState = { status: "not-needed", path: null };
     if (cleanup !== undefined) {
       try {
@@ -139,11 +161,9 @@ export async function publishPublicationDescriptor(
     const published = {
       ...descriptor,
       status: "published",
-      deployment: {
-        status: executor.url ? "published" : "unknown",
-        url: executor.url ?? null,
-        ...(executor.url ? { verifiedAt: new Date().toISOString() } : {}),
-      },
+      deployment: verified
+        ? { status: "published", url, verifiedAt: new Date().toISOString() }
+        : { status: url ? "pending" : "unknown", url },
       cleanup: cleanupState,
     };
     delete published.descriptorDigest;
