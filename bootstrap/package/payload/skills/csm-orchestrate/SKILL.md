@@ -53,6 +53,12 @@ approach, an explicitly injected executor, capability metadata, and edge-bound a
 - An explicitly injected executor and an approval bound to every edge are
   required. Missing executor, capability metadata, approval, or evidence fails
   closed; this repository provides no default process or model runtime.
+- A verified-sandbox dispatch needs the same approval as any other: present,
+  approved, unexpired, matching the skill digest, binding and scope, and used
+  once.
+- A run `BLOCKED` with `agent-session-required` by the built-in handler started
+  nothing and can be resumed under the same run ID with `--resume`; a session
+  that ran and ended blocked or failed stays `durable-terminal-child`.
 - Sibling skills retain their own lifecycle, artifacts, permissions, and side
   effect authority. The coordinator records references and receipts only.
 - Technical, functional, adversarial, and mandatory final review gates run
