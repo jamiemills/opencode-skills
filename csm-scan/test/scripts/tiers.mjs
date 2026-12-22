@@ -70,6 +70,8 @@ export const M = [
   "test/rr-deploy-extractor.test.mjs",
   "test/rr-arch-conventions-git-stack.test.mjs",
   "test/rr-arch-graph.test.mjs",
+  "test/rr-maint-bounds.test.mjs",
+  "test/rr-maint-tokenizer.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
