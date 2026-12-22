@@ -40,7 +40,9 @@ metrics, so treat those metrics as candidate-reported.
   `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-ledger.jsonl`, and an atomic report
   at `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json` (the date is the
   day the run started; a resume keeps it), validated by
-  `csm-autoresearch-report/1` (`schemas/report.schema.json`).
+  `csm-autoresearch-report/1` (`schemas/report.schema.json`). A run blocked
+  before its baseline was measured writes `csm-autoresearch-report/2`
+  (`schemas/report.v2.schema.json`), which carries the real baseline status.
 - Hands off: a rejected, quarantined, or approval-ready artifact set; protected
   promotion remains a separate human decision.
 - Never invokes: csm-bdd-tdd, csm-browse, csm-build, csm-grill, csm-plan, csm-review, csm-scan, csm-upload, csm-deep-research, csm-make-tests, csm-review-python, csm-ddd

@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { verifyCiGreen, verifyCompletion, verifyGitClean } from "../scripts/verify-completion.mjs";
+import { digest, loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
 
 const plan = { schema: "csm-plan/1", planId: "p1", tasks: [{ taskId: "T001" }, { ordinal: 2 }] };
 const base = () => ({
@@ -24,6 +29,7 @@ test("a complete multi-reviewer verdict with per-task evidence passes", () => {
     ok: true,
     reason: "ok",
     tasks: 2,
+    planBound: false,
   });
 });
 
@@ -188,5 +194,83 @@ test("E-09: a plan that names no planId or no tasks cannot be completed", () => 
     const result = verifyCompletion({ plan: vacuous, verdict });
     assert.equal(result.reason, "no-task-complete", JSON.stringify(vacuous));
     assert.equal(result.ok, false);
+  }
+});
+
+const bound = (over = {}) => ({
+  ...base(),
+  schema: "csm-completion-verdict/2",
+  schemaRevision: 2,
+  planDigest: digest(plan),
+  ...over,
+});
+
+test("E-09: a /2 verdict is bound to the plan it reviewed", () => {
+  assert.deepEqual(verifyCompletion({ plan, verdict: bound() }), {
+    schema: "csm-completion-verdict/2",
+    ok: true,
+    reason: "ok",
+    tasks: 2,
+    planBound: true,
+  });
+  const edited = { ...plan, tasks: [{ taskId: "T001", title: "changed" }, { ordinal: 2 }] };
+  assert.equal(verifyCompletion({ plan: edited, verdict: bound() }).reason, "plan-digest-mismatch");
+  const { planDigest: _planDigest, ...unbound } = bound();
+  assert.equal(verifyCompletion({ plan, verdict: unbound }).reason, "verdict-schema-invalid");
+});
+
+test("E-09: both verdict revisions are registered", async () => {
+  const registry = await loadSchemaRegistry();
+  assert.deepEqual(registry.validate("csm-completion-verdict/1", base()).errors, []);
+  assert.deepEqual(registry.validate("csm-completion-verdict/2", bound()).errors, []);
+});
+
+test("E-09: the CLI says that a /1 verdict is not bound to the plan content", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "verify-completion-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const run = (verdict) => {
+    writeFileSync(join(directory, "plan.json"), JSON.stringify(plan));
+    writeFileSync(join(directory, "verdict.json"), JSON.stringify(verdict));
+    const cli = join(import.meta.dirname, "..", "scripts", "verify-completion.mjs");
+    return spawnSync(
+      process.execPath,
+      [cli, "--plan", join(directory, "plan.json"), "--verdict", join(directory, "verdict.json")],
+      { encoding: "utf8" },
+    );
+  };
+  const first = run(base());
+  assert.equal(first.status, 0);
+  assert.match(first.stdout, /not bound to the plan's content/);
+  assert.equal(run(bound()).stdout, "verify-completion: ok\n");
+});
+
+const circular = (tasks) => ({
+  plan: { planId: "p1", tasks: [{ taskId: "T1", dependsOn: [] }, ...tasks] },
+  ids: ["T1", ...tasks.map((task) => task.taskId)],
+});
+
+test("E-09: blocked tasks cannot justify each other", () => {
+  for (const [tasks, expected] of [
+    [
+      [
+        { taskId: "T2", dependsOn: ["T3"] },
+        { taskId: "T3", dependsOn: ["T2"] },
+        { taskId: "T4", dependsOn: ["T2"] },
+      ],
+      ["T2(blocked-cycle)", "T3(blocked-cycle)", "T4(blocked-cycle)"],
+    ],
+    [[{ taskId: "T2", dependsOn: ["T2"] }], ["T2(blocked-cycle)"]],
+  ]) {
+    const { plan: looped, ids } = circular(tasks);
+    const entries = ids.map((id) => ({
+      id,
+      verdict: id === "T1" ? "complete" : "blocked-deps",
+      evidence: "seen",
+    }));
+    for (const verdict of [
+      { ...base(), tasks: entries },
+      bound({ tasks: entries, planDigest: digest(looped) }),
+    ])
+      assert.deepEqual(verifyCompletion({ plan: looped, verdict }).missing, expected);
   }
 });

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { optimize } from "../lib/optimizer/index.mjs";
 import { validateProducerArtifacts } from "../lib/artifacts/index.mjs";
 import { AppendOnlyLedger } from "../lib/ledger/index.mjs";
+import { loadSchemaRegistry } from "../../lib/schema-runtime/index.mjs";
 
 const root = () => mkdtemp(join(realpathSync(tmpdir()), "csm-remediation-"));
 const ok = (metrics) => ({ status: "ok", valid: true, metrics, diagnostics: [] });
@@ -294,4 +295,62 @@ test("I-17 declared changes outside the mutation boundary are not evaluated", as
     ["reject", "reject", "reject"],
   );
   assert.equal(report.trials[0].status, "policy_violation");
+});
+
+test("I-16 a run blocked before its baseline reports the real baseline status in report/2", async () => {
+  const registry = await loadSchemaRegistry();
+  for (const status of ["sandbox_unavailable", "blocked", "policy_violation"]) {
+    const ledgerRoot = await root();
+    const c = contract(`i16-${status.replaceAll("_", "-")}`);
+    const evaluate = async () => ({ status, valid: false, metrics: {} });
+    const first = await run(ledgerRoot, c, { candidates: [], evaluate });
+    assert.equal(first.report.format, "csm-autoresearch-report/2");
+    assert.deepEqual(first.report.baseline, { metrics: {}, status });
+    assert.deepEqual(registry.validate("csm-autoresearch-report/2", first.report).errors, []);
+    await validateProducerArtifacts({
+      ledgerPath: first.paths.ledger,
+      reportPath: first.paths.report,
+      manifestPath: first.paths.manifest,
+      runId: c.runId,
+    });
+  }
+  // A measured baseline is truthfully "ok", which report/1 can say.
+  const { report } = await run(await root(), contract("i16-later"), {
+    candidates: [{ id: "A" }],
+    evaluate: async ({ id }) =>
+      id === "baseline" ? ok({ score: 1 }) : { status: "blocked", valid: false, metrics: {} },
+  });
+  assert.equal(report.format, "csm-autoresearch-report/1");
+  assert.equal(report.baseline.status, "ok");
+});
+
+test("I-16 an undeclared held-out rejection is named in the report", async () => {
+  const { report } = await run(await root(), contract("i16-heldout"), {
+    candidates: [{ id: "A" }],
+    evaluate: byTable({ baseline: 1, A: 9 }),
+    validate: async () => ({ status: "failed", valid: false, metrics: {} }),
+  });
+  assert.equal(report.trials[0].decision, "reject");
+  assert.deepEqual(report.gates, { hardPassed: false, failed: ["held_out_validation"] });
+  assert.match(report.trials[0].diagnostics.join(" "), /held-out validation rejected/);
+});
+
+test("I-17 allowedPaths '.' and './' mean the whole workspace", async () => {
+  for (const [index, allowed] of [".", "./"].entries()) {
+    const { report } = await run(
+      await root(),
+      contract(`i17-dot-${index}`, { mutation: { mode: "diff", allowedPaths: [allowed] } }),
+      {
+        candidates: [
+          { id: "A", changedPaths: ["src/a.mjs"] },
+          { id: "B", changedPaths: ["../out.mjs"] },
+        ],
+        evaluate: byTable({ baseline: 1, A: 2, B: 3 }),
+      },
+    );
+    assert.deepEqual(
+      report.trials.map((trial) => trial.decision),
+      ["keep", "reject"],
+    );
+  }
 });

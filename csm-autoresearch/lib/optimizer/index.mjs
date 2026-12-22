@@ -132,7 +132,10 @@ function outsideMutationBoundary(candidate, mutation) {
   const changed = [...(candidate.changedPaths ?? []), ...(candidate.paths ?? [])];
   const escapes = changed.some((value) => {
     const path = containedPath(value);
-    return !path || !allowed.some((base) => path === base || path.startsWith(`${base}/`));
+    // "." is the whole workspace; containedPath has already refused an escape.
+    return (
+      !path || !allowed.some((base) => base === "." || path === base || path.startsWith(`${base}/`))
+    );
   });
   const bytes = Math.max(
     candidate.changedBytes ?? 0,
@@ -339,16 +342,17 @@ async function optimize(options) {
         payload: { status, diagnostics, terminal: true },
       });
       const measured = baselineRecord?.payload?.metrics ?? baselineMetrics;
+      // With no measured baseline, the blocked result is the baseline's own.
+      const baselineStatus = measured ? "ok" : status;
       return await persist(
         redact({
-          format: "csm-autoresearch-report/1",
+          // report/1 can only say the baseline was "ok"; /2 carries the real status.
+          format: `csm-autoresearch-report/${measured ? 1 : 2}`,
           runId: contract.runId,
           status: "blocked",
           mode: policy.mode,
           sourceMode: contract.source.mode,
-          // report/1 fixes baseline.status to "ok", so a baseline that never ran is
-          // marked in the failed gates instead.
-          baseline: { metrics: measured ?? {}, status: "ok" },
+          baseline: { metrics: measured ?? {}, status: baselineStatus },
           trials:
             candidateId === undefined
               ? trials
@@ -541,11 +545,12 @@ async function optimize(options) {
         (policy.hardGates ?? []).filter((gate) => gate.kind === "hidden-validation"),
         { heldOut },
       );
-      const allGates =
-        gates.passed &&
-        hiddenGates.passed &&
-        (!heldOut ||
-          (heldOut.status === "ok" && heldOut.valid === true && finiteMetrics(heldOut.metrics)));
+      // A held-out check the caller supplied rejects even when no gate declares it.
+      const heldOutRejected =
+        Boolean(heldOut) &&
+        !(heldOut.status === "ok" && heldOut.valid === true && finiteMetrics(heldOut.metrics));
+      const undeclaredHeldOutFailed = heldOutRejected && !needsHeldOut;
+      const allGates = gates.passed && hiddenGates.passed && !heldOutRejected;
       const value = result.metrics[metric.name];
       const meetsTarget = policy.mode === "target" && targetPassed(value, policy.target);
       // A target reached only on the training partition has not been reached.
@@ -558,7 +563,17 @@ async function optimize(options) {
           : better(value, incumbent.result.metrics[metric.name], metric.direction, margin));
       const decision = wins ? "keep" : "reject";
       if (wins) incumbent = { ...candidate, result };
-      const failedGates = [...gates.failed, ...hiddenGates.failed];
+      const failedGates = [
+        ...gates.failed,
+        ...hiddenGates.failed,
+        ...(undeclaredHeldOutFailed ? ["held_out_validation"] : []),
+      ];
+      const notes = [
+        ...(heldOutMissed ? ["held-out target not met"] : []),
+        ...(undeclaredHeldOutFailed
+          ? [`held-out validation rejected the candidate (status ${heldOut.status})`]
+          : []),
+      ];
       await decide(
         "decision",
         decision,
@@ -569,9 +584,7 @@ async function optimize(options) {
             ? { status: heldOut.status, valid: heldOut.valid, metrics: heldOut.metrics }
             : undefined,
           gates: { passed: allGates, failed: failedGates },
-          diagnostics: heldOutMissed
-            ? [...(diagnostics ?? []), "held-out target not met"]
-            : diagnostics,
+          diagnostics: notes.length ? [...(diagnostics ?? []), ...notes] : diagnostics,
           attempts,
           runHash: hash({ candidate, result }),
           trialHash: hash({ candidate, result, parentId }),

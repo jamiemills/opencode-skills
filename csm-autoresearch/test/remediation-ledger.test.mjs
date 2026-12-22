@@ -20,3 +20,18 @@ test("I-14 every record after a corrupt one stays recoverable", async () => {
   const quarantined = (await readdir(dir)).find((name) => name.includes("corrupt-ledger"));
   assert.equal(await readFile(join(dir, quarantined), "utf8"), `${lines.slice(1).join("\n")}\n`);
 });
+
+test("quarantine keeps the rejected suffix byte for byte, invalid UTF-8 included", async () => {
+  const directory = await mkdtemp(join(realpathSync(tmpdir()), "csm-ledger-bytes-"));
+  const path = join(directory, "ledger.jsonl");
+  const ledger = new AppendOnlyLedger(path, { runId: "x" });
+  for (let index = 0; index < 3; index += 1)
+    await ledger.append("evaluation", { candidateId: `c${index}` });
+  const bytes = await readFile(path);
+  bytes[bytes.indexOf('"c1"') + 1] = 0xff;
+  await writeFile(path, bytes);
+  await new AppendOnlyLedger(path, { runId: "x" }).open();
+  const name = (await readdir(directory)).find((file) => file.endsWith(".quarantine"));
+  const suffix = bytes.subarray(bytes.indexOf(10) + 1);
+  assert.deepEqual(await readFile(join(directory, name)), suffix);
+});

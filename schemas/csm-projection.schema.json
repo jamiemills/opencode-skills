@@ -52,7 +52,12 @@
         "binding": { "$ref": "#/$defs/approvalBinding" },
         "status": { "enum": ["pending", "approved", "rejected", "expired"] },
         "approvedBy": { "type": "string", "minLength": 1 },
-        "approvedAt": { "type": "string", "format": "date-time" }
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z$"
+        }
       }
     },
     "expiresAt": { "type": "string", "format": "date-time" },

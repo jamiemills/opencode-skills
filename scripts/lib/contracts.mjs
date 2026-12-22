@@ -467,6 +467,7 @@ const FORMAT_VERSIONS = {
   "csm-grill": 1,
   "csm-norms": 1,
   "csm-deep-research": 1,
+  "csm-completion-verdict": 2,
   "csm-make-tests": 1,
   "csm-review-python": 1,
   "csm-ddd-report": 1,
@@ -476,7 +477,7 @@ const FORMAT_VERSIONS = {
   "csm-autoresearch-evaluator-request": 1,
   "csm-autoresearch-evaluator-response": 1,
   "csm-autoresearch-ledger": 1,
-  "csm-autoresearch-report": 1,
+  "csm-autoresearch-report": 2,
   "csm-autoresearch-manifest": 1,
   "csm-autoresearch-llm-adapter": 1,
 };

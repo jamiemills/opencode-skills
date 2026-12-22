@@ -15,6 +15,7 @@ import {
   validateApproval,
   validateProjectionDescriptor,
 } from "../lib/publication/index.mjs";
+import { loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
 
 const source = {
   artifactId: "art-demo",
@@ -387,4 +388,37 @@ test("approval expiresAt must be a UTC timestamp everywhere it is read", () => {
     () => approveProjection({ ...base }, { approvedBy: "human", expiresAt: "2099-01-01" }),
     { code: "invalid-projection" },
   );
+});
+
+test("the registered schema and the validator agree on approval.expiresAt", async () => {
+  const registry = await loadSchemaRegistry();
+  const approval = approveProjection(
+    { ...base },
+    { approvedBy: "human", expiresAt: "2099-01-01T00:00:00.000Z" },
+  );
+  for (const expiresAt of [
+    "2099-01-01T00:00:00.000Z",
+    "2099-01-01T00:00:00Z",
+    "2099-01-01T00:00:00+01:00",
+    "2099-02-30T00:00:00.000Z",
+    "2099-01-01",
+    "not-a-date",
+    "",
+    0,
+    null,
+  ]) {
+    const descriptor = { ...base, approval: { ...approval, expiresAt } };
+    let accepted = true;
+    try {
+      validateProjectionDescriptor(descriptor);
+    } catch {
+      accepted = false;
+    }
+    assert.equal(
+      registry.validate("csm-projection/1", descriptor).valid,
+      accepted,
+      `expiresAt ${JSON.stringify(expiresAt)}`,
+    );
+  }
+  assert.deepEqual(registry.validate("csm-projection/1", { ...base, approval }).errors, []);
 });

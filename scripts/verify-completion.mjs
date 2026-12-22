@@ -4,24 +4,48 @@
 // T013: deterministic completion verifier. Given a csm plan and a typed
 // multi-reviewer verdict, it asserts (a) >= 2 independent reviewers all return
 // `complete`, and (b) every plan task carries a terminal per-task verdict with
-// evidence. `--git-clean` asserts the tree has no uncommitted changes; a CI
+// evidence. A /2 verdict also carries the digest of the plan it reviewed; a /1
+// verdict is not bound to the plan's content and the output says so. `--git-clean` asserts the tree has no uncommitted changes; a CI
 // mode is deferred to the landing step. Exit codes: 0 ok, 2 not-ok, 1 usage.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-import { createSchemaValidator } from "../lib/schema-runtime/index.mjs";
+import { createSchemaValidator, digest } from "../lib/schema-runtime/index.mjs";
 
 export const VERDICT_SCHEMA = "csm-completion-verdict/1";
 export const TERMINAL_TASK_VERDICTS = Object.freeze(["complete", "blocked-deps"]);
-const VERDICT_SCHEMA_PATH = "schemas/csm-completion-verdict.schema.json";
+export const BOUND_VERDICT_SCHEMA = "csm-completion-verdict/2";
+const VERDICT_SCHEMA_PATHS = Object.freeze({
+  [VERDICT_SCHEMA]: "schemas/csm-completion-verdict.schema.json",
+  [BOUND_VERDICT_SCHEMA]: "schemas/csm-completion-verdict.v2.schema.json",
+});
 
-function loadVerdictValidator() {
+function loadVerdictValidator(id) {
   const schema = JSON.parse(
-    readFileSync(new URL(`../${VERDICT_SCHEMA_PATH}`, import.meta.url), "utf8"),
+    readFileSync(new URL(`../${VERDICT_SCHEMA_PATHS[id]}`, import.meta.url), "utf8"),
   );
   return createSchemaValidator({ schemas: [schema] });
+}
+
+// Blocked tasks in or behind a dependency cycle among blocked tasks: nothing
+// outside the cycle is unfinished, so the block justifies itself.
+function selfBlocked(tasks, byId) {
+  const blocked = new Map(
+    tasks
+      .filter((task) => byId.get(taskIdOf(task))?.verdict === "blocked-deps")
+      .map((task) => [taskIdOf(task), [task.dependsOn ?? []].flat().map(String)]),
+  );
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [id, deps] of blocked) {
+      if (deps.some((dep) => blocked.has(dep))) continue;
+      blocked.delete(id);
+      changed = true;
+    }
+  }
+  return blocked;
 }
 
 function taskIdOf(task) {
@@ -35,7 +59,8 @@ export function verifyCompletion({ plan, verdict } = {}) {
   if (!verdict || typeof verdict !== "object")
     return { schema: VERDICT_SCHEMA, ok: false, reason: "verdict-missing" };
 
-  const valid = loadVerdictValidator().validate(VERDICT_SCHEMA, verdict);
+  const revision = verdict.schema === BOUND_VERDICT_SCHEMA ? BOUND_VERDICT_SCHEMA : VERDICT_SCHEMA;
+  const valid = loadVerdictValidator(revision).validate(revision, verdict);
   if (!valid.valid) return { schema: VERDICT_SCHEMA, ok: false, reason: "verdict-schema-invalid" };
 
   const reviewers = verdict.reviewers ?? [];
@@ -50,12 +75,16 @@ export function verifyCompletion({ plan, verdict } = {}) {
     return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-missing" };
   if (verdict.planId !== plan.planId)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-mismatch" };
+  const planBound = revision === BOUND_VERDICT_SCHEMA;
+  if (planBound && verdict.planDigest !== digest(plan))
+    return { schema: revision, ok: false, reason: "plan-digest-mismatch" };
 
   const byId = new Map((verdict.tasks ?? []).map((t) => [String(t.id), t]));
   if (byId.size !== (verdict.tasks ?? []).length)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "duplicate-task-verdict" };
   const done = (id) => byId.get(String(id))?.verdict === "complete";
   const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  const circular = selfBlocked(tasks, byId);
   const missing = [];
   for (const task of tasks) {
     const id = taskIdOf(task);
@@ -69,6 +98,7 @@ export function verifyCompletion({ plan, verdict } = {}) {
       continue;
     }
     if ((entry.evidence ?? "").trim().length === 0) missing.push(`${id}(no-evidence)`);
+    else if (circular.has(id)) missing.push(`${id}(blocked-cycle)`);
     // A declared dependency list must actually contain something unfinished.
     else if (
       entry.verdict === "blocked-deps" &&
@@ -82,7 +112,7 @@ export function verifyCompletion({ plan, verdict } = {}) {
   // A plan with no tasks has had nothing done either.
   if (!tasks.some((task) => done(taskIdOf(task))))
     return { schema: VERDICT_SCHEMA, ok: false, reason: "no-task-complete" };
-  return { schema: VERDICT_SCHEMA, ok: true, reason: "ok", tasks: tasks.length };
+  return { schema: revision, ok: true, reason: "ok", tasks: tasks.length, planBound };
 }
 
 export function verifyGitClean({ cwd = process.cwd(), run = spawnSync } = {}) {
@@ -188,15 +218,26 @@ export function runVerifyCompletionCli({ argv = process.argv.slice(2), cwd = pro
   return verifyCompletion({ plan, verdict });
 }
 
-function isDirectInvocation() {
-  return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
-if (isDirectInvocation()) {
+if (isMain()) {
   try {
     const result = runVerifyCompletionCli({});
     process.stdout.write(
-      `verify-completion: ${result.reason}${result.missing ? ` (${result.missing.join(", ")})` : ""}\n`,
+      `verify-completion: ${result.reason}${result.missing ? ` (${result.missing.join(", ")})` : ""}${
+        result.planBound === false
+          ? ` (${VERDICT_SCHEMA} is not bound to the plan's content: a plan changed after review is not detected; use ${BOUND_VERDICT_SCHEMA} with planDigest)`
+          : ""
+      }\n`,
     );
     process.exit(result.ok ? 0 : 2);
   } catch (error) {

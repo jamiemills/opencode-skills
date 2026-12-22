@@ -265,3 +265,56 @@ test("forged generated attestation and producer paths fail closed", async () => 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a candidate that declares an in-bounds change is evaluated and kept", async () => {
+  const root = await mkdtemp(join(tmpdir(), "orchestrate-autoresearch-"));
+  try {
+    const native = "native-declared-change";
+    const seen = [];
+    const provider = registeredProvider();
+    const evaluate = provider.evaluate;
+    provider.evaluate = async (request) => {
+      seen.push(request.candidate);
+      const response = await evaluate(request);
+      return { ...response, metrics: { score: request.candidate.id === "A" ? 2 : 1 } };
+    };
+    const adapter = createCsmAutoresearchAdapter({ providers: { registered: provider } });
+    const identity = { parentId: null, sourceHash: hash("s"), patchHash: hash("p") };
+    const result = await adapter.execute({
+      context: context(native),
+      input: {
+        contract: contractFor(native),
+        artifactRoot: root,
+        baseline: { id: "baseline", ...identity },
+        candidates: [
+          {
+            id: "A",
+            ...identity,
+            changedPaths: ["src/target.mjs"],
+            paths: ["src/target.mjs"],
+            changedBytes: 5,
+            diff: "+x",
+          },
+          { id: "B", ...identity, changedPaths: ["lib/other.mjs"] },
+        ],
+      },
+    });
+    assert.deepEqual(
+      result.output.report.trials.map((trial) => [trial.candidateId, trial.decision]),
+      [
+        ["A", "keep"],
+        ["B", "reject"],
+      ],
+    );
+    for (const candidate of seen)
+      assert.deepEqual(Object.keys(candidate).toSorted(), [
+        "id",
+        "parentId",
+        "patchHash",
+        "sourceHash",
+      ]);
+    assert.equal(seen.length, 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
