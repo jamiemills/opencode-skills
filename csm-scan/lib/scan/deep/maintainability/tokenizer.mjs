@@ -425,21 +425,6 @@ function typeReader(stream) {
   return { end, angles };
 }
 
-// True when the `>` before the `{` at `index` closes an old-style cast
-// (`<any>{ ... }`): its `<` sits where an expression starts.
-function followsCast(stream, index) {
-  let depth = 0;
-  const limit = Math.max(0, index - MAX_TYPE_ARGUMENT_TOKENS);
-  for (let cursor = index - 1; cursor >= limit; cursor--) {
-    depth -= ANGLE_STEPS.get(stream[cursor].value) ?? 0;
-    if (depth === 0) {
-      const before = previousTokenValue(stream, cursor);
-      return before === undefined || before === "=>" || BEFORE_OBJECT.has(before);
-    }
-  }
-  return false;
-}
-
 // Words after which a `!` starts an expression rather than asserting a value.
 const EXPRESSION_KEYWORDS = new Set(
   "return yield await typeof case throw delete void in of instanceof else do default extends".split(
@@ -456,6 +441,30 @@ function isNegation(stream, index) {
   return before !== ")" && before !== "]" && !NAME_TOKEN_PATTERN.test(before ?? "");
 }
 
+// Punctuation, besides BEFORE_OBJECT, after which a `<` can only open a cast.
+const BEFORE_CAST = new Set("=> ) ; { } + - * / % ** & | ^ ~ < <= >= += -= *= /=".split(" "));
+
+// True when the `>` before the `{` at `index` closes an old-style cast
+// (`<any>{ ... }`, `<any><unknown>{ ... }`): the `<` sits where an expression
+// starts. `expressionColons` holds the indexes of the `:` tokens that are
+// followed by a value rather than a type.
+function followsCast(stream, index, expressionColons) {
+  let depth = 0;
+  const limit = Math.max(0, index - MAX_TYPE_ARGUMENT_TOKENS);
+  for (let cursor = index - 1; cursor >= limit; cursor--) {
+    depth -= ANGLE_STEPS.get(stream[cursor].value) ?? 0;
+    if (depth !== 0) continue;
+    const before = previousTokenValue(stream, cursor);
+    // Another cast closes here: look in front of that one.
+    if ((ANGLE_STEPS.get(before) ?? 0) < 0) continue;
+    if (before === ":") return expressionColons.has(cursor - 1);
+    if (isNegation(stream, cursor - 1)) return true;
+    if (EXPRESSION_KEYWORDS.has(before)) return ![".", "?."].includes(stream[cursor - 2]?.value);
+    return before === undefined || BEFORE_OBJECT.has(before) || BEFORE_CAST.has(before);
+  }
+  return false;
+}
+
 // Adds the tokens of every type annotation, `as`/`satisfies` operand and
 // type-argument list to `inside`. A `:` is an annotation unless it closes a
 // ternary, a `case` or statement label, or an object-literal property.
@@ -464,6 +473,7 @@ function addTypescriptAnnotationIndexes(stream, inside) {
   const frames = [{ kind: "block", ternary: 0, isCase: false }];
   let classHeader = false;
   let colon = null;
+  const expressionColons = new Set();
   const mark = (from, to) => {
     for (let index = from; index < to; index++) inside.add(index);
   };
@@ -482,7 +492,7 @@ function addTypescriptAnnotationIndexes(stream, inside) {
           (previous === ":" && colon === "value") ||
           (previous === "{" && frame.kind === "object") ||
           isNegation(stream, index - 1) ||
-          ((ANGLE_STEPS.get(previous) ?? 0) < 0 && followsCast(stream, index))
+          ((ANGLE_STEPS.get(previous) ?? 0) < 0 && followsCast(stream, index, expressionColons))
         )
           kind = "object";
         else kind = "block";
@@ -505,10 +515,13 @@ function addTypescriptAnnotationIndexes(stream, inside) {
       if (previous !== "?" && frame.ternary > 0) {
         frame.ternary--;
         colon = "value";
+        expressionColons.add(index);
       } else if (frame.isCase) {
         frame.isCase = false;
+        expressionColons.add(index);
       } else if (previous !== ")" && frame.kind === "object") {
         colon = "value";
+        expressionColons.add(index);
       } else if (
         !(
           frame.kind === "block" &&
@@ -1207,7 +1220,6 @@ const SHELL_COMMENT_STARTERS = new Set([" ", "\t", "\n", ";", "&", "|", "("]);
 // double quotes (pattern removal, replacement and case modification).
 const SHELL_PATTERN_EXPANSION =
   /[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:\[[^\]\n]{0,128}\])?[/#%^,]/y;
-// `r"`, `r#"`, `br"`, `cr#"` and friends.
 // `case` followed by the word it matches, not `case)` or a longer name.
 const SHELL_CASE_HEAD = /case(?=[ \t]+[^\s|)]|[ \t]*\\\n)/y;
 // Reserved words that are followed by another command.
@@ -1221,6 +1233,7 @@ const SHELL_COMMAND_PREFIXES = new Set([
   "until",
   "time",
 ]);
+// `r"`, `r#"`, `br"`, `cr#"` and friends.
 const RUST_RAW_PREFIX = /(?:b|c)?r(#*)"/y;
 // Longest rust char escape body is `\u{10FFFF}`.
 const MAX_RUST_CHAR_ESCAPE = 12;

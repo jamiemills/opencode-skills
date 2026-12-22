@@ -430,6 +430,44 @@ test("G2-20: an object after a cast or '!' keeps its callbacks", () => {
     const source = `${head}{ k: (x) => {\n  if (x) return 1;\n} };\n`;
     assert.deepEqual(functionsOf(source, "typescript"), [["anonymous", 1, 3, 1]], head);
   }
+  const literal = "{ k: (x) => {\n  if (x) {}\n} }";
+  for (const [head, tail] of [
+    ["f({ provide: X, useValue: <Foo>", " });"],
+    ["const o = { z: <any>", " };"],
+    ["const o = { a: 1, 'z': <any>", " };"],
+    ["const o = a ? 1 : <any>", ";"],
+    ["const o = { z: a ? 1 : <any>", " };"],
+    ["const o = <any><unknown>", ";"],
+    ["const o = <A><Record<string, B<C>>><unknown>", ";"],
+    ["const o = !<any>", ";"],
+    ["const o = { z: !!<any>", " };"],
+    ["return !<any>", ";"],
+    ["for (const a of <any>", ") {}"],
+    ["switch (a) { case 1: <any>", " }"],
+    ["switch (a) { default: <any>", " }"],
+    ["else <any>", ";"],
+    ["const o = 1 + <any>", ";"],
+    ["g(); <any>", ";"],
+    ["if (a) <any>", ";"],
+  ]) {
+    const callbacks = functionsOf(`${head}${literal}${tail}\n`, "typescript");
+    assert.deepEqual(
+      callbacks.map(([name, from, to]) => [name, from, to]),
+      [["anonymous", 1, 3]],
+      head,
+    );
+  }
+  // A `>` that closes a type annotation still opens a block, not an object.
+  for (const head of [
+    "function f(): Foo<Bar> {",
+    "const o = { m(): Foo<Bar> {",
+    "const o = a ? { m(): Promise<Array<B>> {",
+    "class C { m(): x is Foo<Bar> {",
+  ]) {
+    const source = `${head} label: for (;;) { const k = () => {}; } } };\n`;
+    const names = functionsOf(source, "typescript").map(([name]) => name);
+    assert.deepEqual(names.toSorted(), ["anonymous", head.includes("f()") ? "f" : "m"], head);
+  }
 });
 
 test("G2-20: a '!' after an expression keyword negates the object that follows", () => {
