@@ -1,0 +1,210 @@
+// Regression tests for the csm-build loop guard and state transitions
+// (review findings E-02a, E-03, E-04, E-05a, E-19).
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+import {
+  completeBuild,
+  createBuildState,
+  createEvaluatorReceipt,
+  recordEvaluatorReceipt,
+  transitionBuildState,
+  validateBuildState,
+} from "../csm-build/lib/state.mjs";
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const SOURCE_PLAN = { artifactId: "art-plan", digest: `sha256:${"a".repeat(64)}` };
+const RUN_ID = "run-rr-build";
+const PENDING = [{ taskId: "T001", status: "pending" }];
+
+function checkpoint(schemaRevision = 2) {
+  let state = createBuildState({
+    runId: RUN_ID,
+    artifactId: "art-rr-build",
+    sourcePlan: SOURCE_PLAN,
+    schemaRevision,
+  });
+  for (const to of ["VALIDATE", "SELECT", "CHECKPOINT"]) state = transitionBuildState(state, to);
+  return state;
+}
+
+const receipt = (over = {}) =>
+  createEvaluatorReceipt({
+    verdict: "complete",
+    evidence: "all acceptance checks pass",
+    runId: RUN_ID,
+    ...over,
+  });
+
+const anotherCycle = (state) => {
+  let next = state;
+  for (const to of ["SELECT", "DISPATCH", "INTEGRATE", "VERIFY", "REVIEW", "CHECKPOINT"])
+    next = transitionBuildState(next, to, { evidence: "new work" });
+  return next;
+};
+
+// ── E-02a ────────────────────────────────────────────────────────────────────
+
+test("E-02a: the build loop guard still runs when invoked through a symlinked path", () => {
+  const dir = mkdtempSync(join(tmpdir(), "csm-rr-build-link-"));
+  try {
+    symlinkSync(ROOT, join(dir, "repo"), "dir");
+    const record = join(dir, "record.json");
+    writeFileSync(record, JSON.stringify({ status: "blocked", control: { activeTasks: [] } }));
+    const result = spawnSync(
+      process.execPath,
+      [join(dir, "repo/csm-build/lib/loop-guard.mjs"), "--record", record],
+      { encoding: "utf8", env: { ...process.env, CSM_TRACE_LOG: join(dir, "trace.jsonl") } },
+    );
+    assert.equal(result.status, 2, `stdout=${result.stdout} stderr=${result.stderr}`);
+    assert.match(result.stderr, /work remains/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── E-03 ─────────────────────────────────────────────────────────────────────
+
+test("E-03: completeBuild honours the plan option", () => {
+  assert.throws(
+    () => completeBuild(checkpoint(), { plan: { tasks: PENDING }, evaluatorReceipt: receipt() }),
+    { code: "loop-guard" },
+  );
+  assert.throws(() => completeBuild(checkpoint(1), { plan: { tasks: PENDING } }), {
+    code: "loop-guard",
+  });
+  // An empty tasks list must not mask the plan's open tasks.
+  assert.throws(() => completeBuild(checkpoint(1), { tasks: [], plan: { tasks: PENDING } }), {
+    code: "loop-guard",
+  });
+});
+
+// ── E-04 ─────────────────────────────────────────────────────────────────────
+
+test("E-04: a hand-made or edited evaluator receipt is refused", () => {
+  assert.throws(
+    () =>
+      completeBuild(checkpoint(), {
+        evaluatorReceipt: { verdict: "complete", receiptDigest: SOURCE_PLAN.digest },
+      }),
+    { code: "invalid-evaluator-receipt" },
+  );
+  const edited = { ...receipt({ verdict: "continue" }), verdict: "complete" };
+  assert.throws(() => completeBuild(checkpoint(), { evaluatorReceipt: edited }), {
+    code: "invalid-evaluator-receipt",
+  });
+  assert.throws(() => recordEvaluatorReceipt(checkpoint(), edited), {
+    code: "invalid-evaluator-receipt",
+  });
+});
+
+test("E-04: a receipt for another run is neither journaled nor accepted", () => {
+  const foreign = receipt({ runId: "run-other" });
+  assert.throws(() => recordEvaluatorReceipt(checkpoint(), foreign), {
+    code: "evaluator-receipt-run-mismatch",
+  });
+  assert.throws(() => completeBuild(checkpoint(), { evaluatorReceipt: foreign }), {
+    code: "evaluator-receipt-run-mismatch",
+  });
+});
+
+test("E-04: a verdict from before later work is stale", () => {
+  const old = receipt({ cycle: 0 });
+  const journaled = anotherCycle(recordEvaluatorReceipt(checkpoint(), old));
+  assert.throws(() => completeBuild(journaled), { code: "stale-evaluator-receipt" });
+  assert.throws(() => completeBuild(anotherCycle(checkpoint()), { evaluatorReceipt: old }), {
+    code: "stale-evaluator-receipt",
+  });
+  // A caller-inflated cycle number does not keep a journaled verdict fresh.
+  const inflated = anotherCycle(recordEvaluatorReceipt(checkpoint(), receipt({ cycle: 99 })));
+  assert.throws(() => completeBuild(inflated), { code: "stale-evaluator-receipt" });
+  // A receipt older than the state's declared cycle is stale too.
+  const declared = checkpoint();
+  declared.control.cycle = 3;
+  assert.throws(() => completeBuild(declared, { evaluatorReceipt: old }), {
+    code: "stale-evaluator-receipt",
+  });
+  // A fresh verdict for the new cycle completes.
+  const fresh = recordEvaluatorReceipt(journaled, receipt({ cycle: 1 }));
+  assert.equal(completeBuild(fresh).status, "complete");
+});
+
+test("E-04: a verdict journaled at REVIEW survives the checkpoint that follows it", () => {
+  let state = anotherCycle(checkpoint());
+  for (const to of ["SELECT", "DISPATCH", "INTEGRATE", "VERIFY", "REVIEW"])
+    state = transitionBuildState(state, to);
+  state = recordEvaluatorReceipt(state, receipt({ cycle: 2 }));
+  assert.equal(completeBuild(transitionBuildState(state, "CHECKPOINT")).status, "complete");
+});
+
+// ── E-05a ────────────────────────────────────────────────────────────────────
+
+test("E-05a: transitionBuildState cannot reach COMPLETE around the gate", () => {
+  assert.throws(() => transitionBuildState(checkpoint(), "COMPLETE"), {
+    code: "completion-gate-required",
+  });
+  const busy = checkpoint(1);
+  busy.control.activeTasks = ["T001"];
+  assert.throws(() => transitionBuildState(busy, "COMPLETE"), { code: "loop-guard" });
+  // /1 stays guard-only.
+  assert.equal(transitionBuildState(checkpoint(1), "COMPLETE").status, "complete");
+  assert.throws(() => completeBuild(checkpoint(), { requireEvaluator: false }), {
+    code: "evaluator-verdict-required",
+  });
+});
+
+test("E-05a: a /2 record claiming COMPLETE without a receipt does not validate", () => {
+  const done = completeBuild(recordEvaluatorReceipt(checkpoint(), receipt()));
+  assert.deepEqual(validateBuildState(done), { valid: true, errors: [] });
+
+  const noCompletion = { ...structuredClone(done), completion: null };
+  assert.equal(validateBuildState(noCompletion).valid, false);
+  const noReceipt = structuredClone(done);
+  noReceipt.completion.evidence = [];
+  assert.equal(validateBuildState(noReceipt).valid, false);
+  const early = structuredClone(checkpoint());
+  early.completion = structuredClone(done.completion);
+  assert.equal(validateBuildState(early).valid, false);
+});
+
+// ── E-19 ─────────────────────────────────────────────────────────────────────
+
+test("E-19: a journal event leaving a terminal state is rejected in both revisions", () => {
+  for (const revision of [1, 2]) {
+    const state = checkpoint(revision);
+    state.journal[1] = { ...state.journal[1], from: "COMPLETE", to: "BLOCKED" };
+    assert.equal(validateBuildState(state).valid, false, `revision ${revision}`);
+    const reopened = checkpoint(revision);
+    reopened.journal[1] = { ...reopened.journal[1], to: "COMPLETE" };
+    assert.equal(validateBuildState(reopened).valid, false, `revision ${revision}`);
+  }
+});
+
+test("E-19: a rewritten /2 journal event breaks the chain or the lifecycle", () => {
+  const gap = checkpoint();
+  gap.journal[1] = { ...gap.journal[1], to: "REPAIR" };
+  assert.equal(validateBuildState(gap).valid, false, "broken chain");
+  const illegal = checkpoint();
+  illegal.journal[1] = { ...illegal.journal[1], to: "REVIEW" };
+  illegal.journal[2] = { ...illegal.journal[2], from: "REVIEW" };
+  assert.equal(validateBuildState(illegal).valid, false, "illegal edge");
+  const origin = checkpoint();
+  origin.journal[0] = { ...origin.journal[0], from: "VALIDATE" };
+  assert.equal(validateBuildState(origin).valid, false, "rewritten origin");
+});
+
+test("E-05a/E-19: /2 history from before these rules stays readable", () => {
+  const old = checkpoint();
+  old.journal[0].timestamp = "2026-09-06T00:00:00Z";
+  old.journal[3] = { ...old.journal[3], from: "DISPATCH", to: "COMPLETE" };
+  old.control = { ...old.control, currentState: "COMPLETE", nextTransition: "none (terminal)" };
+  old.status = "complete";
+  assert.deepEqual(validateBuildState(old), { valid: true, errors: [] });
+  old.journal[0].timestamp = "2026-12-22T00:00:00Z";
+  assert.equal(validateBuildState(old).valid, false);
+});

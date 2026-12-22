@@ -405,12 +405,12 @@ authority.
    acceptance: where an orchestrator, user, or plan criterion owns final
    acceptance, that authority is unchanged.
 2. **Journal the binding receipt.** Turn the verdict into a receipt with
-   `createEvaluatorReceipt(...)` and journal it into the build state's
+   `createEvaluatorReceipt({ runId, cycle: buildCycle(state), ... })` and journal it into the build state's
    `artifacts[]` with `recordEvaluatorReceipt(state, receipt)` before the cursor
    advances (both from `lib/state.mjs`, re-exported from `lib/loop-guard.mjs`).
    The receipt is content-bound — its digest is revalidated by
    `validateBuildState` — and a `/2` build cannot reach `COMPLETE` without a
-   journaled `complete` verdict (`completeBuild` refuses otherwise).
+   journaled `complete` verdict (`completeBuild` refuses otherwise, including an edited, foreign-run or stale receipt).
 3. **Deterministic loop guard (obedience-independent veto).** Run the guard over
    the durable records every cycle, before choosing the next transition:
 
