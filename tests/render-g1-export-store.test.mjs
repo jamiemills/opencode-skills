@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,

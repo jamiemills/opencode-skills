@@ -188,18 +188,17 @@ async function browseRoot(t, overrides = {}) {
     ...overrides,
   };
   const record = { ...body, descriptorDigest: descriptorDigest(body) };
-  const schemaRegistry = await loadSchemaRegistry();
   const resolve = async (value = record) => {
     await writeFile(join(root, "evidence.json"), JSON.stringify(value));
     return createArtifactResolver({ root, schemaRegistry }).resolve("evidence.json", {
       expectedOwner: "csm-browse",
     });
   };
-  return { root, record, resolve, schemaRegistry };
+  return { root, record, resolve };
 }
 
 test("W04: schema-valid browse evidence resolves and its digest is verified", async (t) => {
-  const { record, resolve, schemaRegistry } = await browseRoot(t);
+  const { record, resolve } = await browseRoot(t);
   assert.ok(schemaRegistry.validate("csm-browse-evidence/1", record).valid);
   const result = await resolve();
   assert.equal(result.status, "resolved", `${result.code} ${result.message}`);
@@ -232,16 +231,15 @@ test("W04: an undeclared top-level digest stays an ambiguous legacy digest", asy
   );
   const result = await createArtifactResolver({
     root,
-    schemaRegistry: await loadSchemaRegistry(),
+    schemaRegistry,
   }).resolve("artifact.json");
   assert.equal(result.code, "ambiguous-legacy-digest");
 });
 
 test("W04: the accepted digest field is declared by the record's registered schema", async () => {
-  const registry = await loadSchemaRegistry();
   for (const id of DECLARED_DIGEST_SCHEMAS) {
     const [name, revision] = id.split("/");
-    const { schemaPath } = registry.resolve(name, Number(revision));
+    const { schemaPath } = schemaRegistry.resolve(name, Number(revision));
     const schema = JSON.parse(await readFile(new URL(`../${schemaPath}`, import.meta.url), "utf8"));
     assert.ok(schema.properties.digest, id);
   }
