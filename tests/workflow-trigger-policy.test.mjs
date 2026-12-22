@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,4 +41,12 @@ test("any future workflow containing publication is manually triggerable only", 
     assert.match(content, /\n  workflow_dispatch:\s*(?:#.*)?\n/);
     assert.doesNotMatch(content, /\n  push:\s*(?:#.*)?\n|\n  pull_request:\s*(?:#.*)?\n/);
   }
+});
+
+test("J-05c: the macOS portability target runs a real pack", () => {
+  const recipe = execFileSync("make", ["-n", "test-macos-portability"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.match(recipe, /tests\/integration\/pack-sources\.test\.mjs/);
 });

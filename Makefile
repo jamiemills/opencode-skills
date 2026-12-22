@@ -25,12 +25,15 @@ fmt-check: ## verify formatting, no writes (CI gate)
 	pnpm exec oxfmt $(OXFMT_ARGS) --check .
 
 fmt-staged: ## format + re-stage + verify staged files (pre-commit hook parity)
-	files=$$(git diff --cached --name-only --diff-filter=ACM); \
-	if [ -n "$$files" ]; then \
-	  pnpm exec oxfmt $(OXFMT_ARGS) --write $$files && \
-	  git add $$files && \
-	  pnpm exec oxfmt $(OXFMT_ARGS) --check $$files; \
-	fi
+	@set -euo pipefail; \
+	git diff --cached --name-only -z --diff-filter=ACMR -- . ':(exclude).agents' ':(exclude)README.md' | \
+	OXFMT_CONFIG="$(OXFMT_CONFIG)" xargs -0 -r sh -c '\
+	  set -e; \
+	  for file do set -- "$$@" "./$$file"; shift; done; \
+	  oxfmt() { pnpm exec oxfmt --config="$$OXFMT_CONFIG" --ignore-path=.oxfmtignore --no-error-on-unmatched-pattern "$$@"; }; \
+	  oxfmt --write "$$@"; \
+	  git --literal-pathspecs add -- "$$@"; \
+	  oxfmt --check "$$@"' sh
 
 regen: ## regenerate generated mirrors and capability payloads (scripts/regen.mjs)
 	node scripts/regen.mjs
@@ -51,7 +54,7 @@ ci-mirror: ## full local mirror of the CI Repository-gates steps (bounded precom
 	make lint
 	make check
 	make test
-	git diff --check
+	CSM_WS_BEFORE="$$(git rev-parse -q --verify refs/remotes/origin/main || git rev-parse -q --verify refs/heads/main || true)" bash .github/scripts/check-whitespace.sh
 
 audit: ## non-mutating dependency audit via pinned OSV-Scanner; any finding or invalid evidence fails
 	node scripts/osv-audit.mjs
@@ -234,7 +237,8 @@ test-macos-portability: ## path/tmpdir-sensitive suites run by the informational
 	  tests/artifact-resolver*.test.mjs \
 	  tests/wt-session.test.mjs \
 	  tests/wt-session-cleanup.test.mjs \
-	  tests/temp-registry.test.mjs
+	  tests/temp-registry.test.mjs \
+	  tests/integration/pack-sources.test.mjs
 
 test-patch-context: ## patch-context guidance contract tests
 	node --test --test-concurrency=1 tests/patch-context-guidance.test.mjs
