@@ -1639,6 +1639,12 @@
         "mode": "0644"
       },
       {
+        "path": "payload/skills/csm-scan/lib/config.mjs",
+        "sha256": "6f47fed89fbecfb765a81073415109113568a5af5dee9f7057f84538bde546af",
+        "bytes": 2490,
+        "mode": "0644"
+      },
+      {
         "path": "payload/skills/csm-scan/lib/scan/contracts/dimension.mjs",
         "sha256": "1cd5ee7157daf3ee9bb87b1eb55ec54f5127ae9f4ec0baeff7aee128e87ebf91",
         "bytes": 22610,
@@ -2377,6 +2383,12 @@
         "path": "payload/lib/compatibility-runtime/index.mjs",
         "sha256": "72fa61f24ed5bd93bad0e5c5549a282ce85dfdec98c00c4866577a3293f11e5d",
         "bytes": 13846,
+        "mode": "0644"
+      },
+      {
+        "path": "payload/lib/config/index.mjs",
+        "sha256": "69fe2ae02c84aa120de18eef7668bc10b4cacb5841df336241299941e986c1fd",
+        "bytes": 12574,
         "mode": "0644"
       },
       {
