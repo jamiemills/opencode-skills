@@ -211,9 +211,11 @@ The order is fixed by dependency, and each step is independently mergeable:
    dual-revision readers, and the migrated corpus land before any loop change,
    so the new record shapes are readable everywhere they are written (T002,
    T003, T004).
-2. **One skill's loop at a time.** csm-plan, csm-build, csm-review, and
-   csm-orchestrate are changed in file-disjoint tasks; each is independently
-   testable and each carries its own guard/receipt tests (T005-T008).
+2. **One skill at a time.** csm-plan, csm-build, csm-review, and
+   csm-orchestrate are changed in file-disjoint tasks (T005-T008), each
+   independently testable. The csm-plan, csm-build, and csm-review loops carry
+   their own guard/receipt tests; csm-orchestrate carries tests for its
+   failure-path remainder and supersession record instead.
 3. **Serialized regeneration.** The `bootstrap/package/**` mirrors and
    `csm-orchestrate/capabilities.json` are regenerated only by the serialized
    integration tasks, never hand-edited (T011/T012).

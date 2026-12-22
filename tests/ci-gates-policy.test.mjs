@@ -302,6 +302,10 @@ test("A-17: docs do not claim an orchestrator evaluator, receipt or loop guard",
   assert.doesNotMatch(agents, /csm-review, and csm-orchestrate each enforce completion/);
   assert.match(model, /csm-orchestrate has no per-cycle independent evaluator/);
   assert.match(agents, /csm-orchestrate has no per-cycle evaluator/);
+  const spike = await read("docs/enforcement-evaluator-spike.md");
+  assert.doesNotMatch(spike, /csm-orchestrate\s+over\s+its\s+cursor\s+and\s+per-node\s+receipts/);
+  assert.match(spike, /csm-orchestrate\s+has\s+no\s+per-cycle\s+loop\s+guard/);
+  assert.doesNotMatch(model, /each carries its own guard\/receipt tests/);
   // Ground truth for the corrected text: the only call site is the failure path.
   const orchestrator = await read("csm-orchestrate/lib/index.mjs");
   assert.equal(orchestrator.match(/evaluateRunRemainder\(/g).length, 1);
@@ -310,7 +314,7 @@ test("A-17: docs do not claim an orchestrator evaluator, receipt or loop guard",
 test("D-13b: docs describe owned-path commits and do not offer a hook bypass", async () => {
   for (const name of ["AGENTS.md", "README.md", "docs/worktree-hygiene.md"]) {
     const doc = await read(name);
-    assert.doesNotMatch(doc, /expects a fully staged tree/, name);
+    assert.doesNotMatch(doc, /(expects|requires) a fully staged tree/, name);
     assert.doesNotMatch(doc, /bypass(?:ing)? with\s+`?(?:git commit )?--no-verify/, name);
     assert.match(doc, /git commit --only -- <(?:owned )?paths>/, name);
   }

@@ -162,10 +162,11 @@ failure throws (`1`) and therefore also blocks termination — fail-closed.
 **Where it lands.** The loop tasks promote this prototype to
 `node csm-build/lib/loop-guard.mjs --record <path> --plan <plan>` with identical semantics; the inline
 form above is the runnable prototype verified by
-`tests/enforcement-evaluator-spike.test.mjs`. Each covered loop calls it every
-cycle: csm-plan over its own plan record, csm-build over its build-state record,
-csm-review over its findings/closure record, csm-orchestrate over its cursor and
-per-node receipts.
+`tests/enforcement-evaluator-spike.test.mjs`. Each covered loop calls its
+own guard every cycle: csm-plan over its own plan record, csm-build over its
+build-state record, csm-review over its findings/closure record.
+csm-orchestrate has no per-cycle loop guard; see section 2 of
+`docs/enforcement-model.md` for its failure-path check.
 
 **Worked examples from the live corpus** (evidence for the predicate, checked
 read-only; no records were modified by this spike):
