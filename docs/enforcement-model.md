@@ -2,7 +2,9 @@
 
 A csm session must not end while work in its own durable record is still
 outstanding. That is the failure this model removes: a run that stops with
-pending tasks because the primary agent judged itself finished. opencode has no
+pending tasks because the primary agent judged itself finished. The three layers
+below apply to csm-plan, csm-build, and csm-review. csm-orchestrate implements a
+narrower, deterministic check on phase failure only (see section 2). opencode has no
 Stop hook, so the decision cannot be enforced from outside the loop. Enforcement
 therefore lives **inside each csm skill's loop**, once per cycle, and is
 per-run.
@@ -25,10 +27,10 @@ the shared contract:
 csm-evaluator-contract/1: continue | complete | blocked   (evidence required)
 ```
 
-csm-orchestrate adds a bounded `remainder` output at the run boundary. The
-contract is frozen in each skill (`EVALUATOR_CONTRACT` in
-`csm-plan/lib/plan.mjs`, `csm-review/lib/loop-closure.mjs`, and
-`RUN_EVALUATOR_CONTRACT` in `csm-orchestrate/lib/recovery.mjs`).
+The contract is frozen in each skill (`EVALUATOR_CONTRACT` in
+`csm-plan/lib/plan.mjs` and `csm-review/lib/loop-closure.mjs`).
+`csm-orchestrate/lib/recovery.mjs` also declares a `RUN_EVALUATOR_CONTRACT`, but
+no evaluator subagent is dispatched for it (see section 2).
 
 The evaluator's **dispatch** is feasible; its **efficacy** is a CONDITIONAL GO —
 independent obedience has not been demonstrated (`docs/enforcement-evaluator-spike.md`).
@@ -59,14 +61,16 @@ a non-terminal lifecycle status. Terminal task statuses are
 verified`; `blocked` is deliberately **not** terminal — it is outstanding work
 that must surface to the user, never a silent close.
 
-## 2. Scope: the four covered skills
+## 2. Scope: the covered skills
 
-| Skill           | Per-cycle guard command                                            | Receipt / contract                                            |
-| --------------- | ------------------------------------------------------------------ | ------------------------------------------------------------- |
-| csm-plan        | `node csm-plan/lib/loop-evaluator.mjs guard --record <plan>`       | `csm-plan-evaluator-receipt/1`, `csm-evaluator-contract/1`    |
-| csm-build       | `node csm-build/lib/loop-guard.mjs --record <state> --plan <plan>` | `csm-evaluator-receipt/1`, descriptor `evaluator-verdict/<v>` |
-| csm-review      | `node csm-review/lib/loop-closure.mjs --record <report>`           | `csm-evaluator-receipt/1`, `csm-review-closure/1`             |
-| csm-orchestrate | node/run-boundary evaluator at each phase/node boundary            | `csm-evaluator-contract/1`, `csm-orchestrate-supersession/1`  |
+| Skill      | Per-cycle guard command                                            | Receipt / contract                                            |
+| ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------- |
+| csm-plan   | `node csm-plan/lib/loop-evaluator.mjs guard --record <plan>`       | `csm-plan-evaluator-receipt/1`, `csm-evaluator-contract/1`    |
+| csm-build  | `node csm-build/lib/loop-guard.mjs --record <state> --plan <plan>` | `csm-evaluator-receipt/1`, descriptor `evaluator-verdict/<v>` |
+| csm-review | `node csm-review/lib/loop-closure.mjs --record <report>`           | `csm-evaluator-receipt/1`, `csm-review-closure/1`             |
+
+csm-orchestrate has no per-cycle independent evaluator, no journaled evaluator
+receipt, and no loop guard; its failure-path check is described below.
 
 - **csm-plan** — the guard runs in DRAFT through any closure; `closePlan`
   refuses without a journaled, content-bound `verdict: complete` receipt and a
@@ -91,13 +95,25 @@ record/defer/waive/skip` escape-hatch pattern. It does **not** reject every
   tolerated: mandatory closure applies only to the additive `/2` revision (or a
   finding that already carries a `closure` object), so reverting a `/2` writer
   cannot invalidate an existing `/1` record.
-- **csm-orchestrate** — at every node/run boundary the orchestrator evaluates
-  the run against its declared control, goal, and acceptance state. A hard node
-  failure always fails closed: it is never superseded into `VERIFIED`, and the
-  abandoned work is recorded as a typed, resumable
-  `csm-orchestrate-supersession/1` pointer (with pending nodes and phases). The
-  evaluator may direct at most one bounded remainder phase within the per-run
-  `remainderPolicy` budget; a spent budget makes later failure terminal.
+- **csm-orchestrate** — every phase passes through its deterministic technical
+  and functional gates and review acceptance. In addition, only when a phase
+  fails, `evaluateRunRemainder` (`csm-orchestrate/lib/recovery.mjs`) computes a
+  verdict from the failure and the pending work. It is a pure function, not an
+  independent evaluator:
+  - it records the abandoned work as a `csm-orchestrate-supersession/1` pointer
+    in the cursor store, in telemetry, and (when the run stops there) on the run
+    result. If the cursor-store write fails, the run emits a `telemetry_loss`
+    event and carries on; the pointer is not guaranteed to be durable;
+  - the pointer is labelled `resumable`, but that label does not guarantee that
+    a resume can continue the run: resume classification applies its own rules
+    and blocks a child with a durable failed record;
+  - it may direct at most one bounded remainder phase within the caller's
+    `remainderPolicy`. The default is `maxRemainders: 0`, and
+    `scripts/run-orchestrator.mjs` passes no policy, so none is directed unless a
+    library caller asks for it. Without a remainder, the failed phase ends the
+    run as `FAILED`, `BLOCKED`, or `INCOMPLETE`. With one, the run continues and
+    its final status comes from the later gates and the independent final
+    review.
 
 csm-orchestrate remains the single coordination entry point. This enforcement
 adds **no new acceptance authority**: the evaluator and guard constrain each

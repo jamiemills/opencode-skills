@@ -4,15 +4,16 @@ OXFMT_ARGS := --config=$(OXFMT_CONFIG) --ignore-path=.oxfmtignore
 SANDBOX_IMAGE_TAG := node:22.22.0-bookworm-slim
 SANDBOX_IMAGE_DIGEST := sha256:dd9d21971ec4395903fa6143c2b9267d048ae01ca6d3ea96f16cb30df6187d94
 SANDBOX_IMAGE := node@$(SANDBOX_IMAGE_DIGEST)
-.PHONY: help install lint fmt fmt-check fmt-staged regen regen-check precommit ci-mirror audit trace check check-anthropic-mapping test-corpus test test-hooks test-policy test-bootstrap test-orchestrate test-worker-runtime test-contracts test-enforcement test-completion-supervisor test-suite-tooling test-package-index test-deterministic test-pack-concurrency test-gen-capabilities test-scan test-browse test-browse-unit test-upload test-review-render test-ddd test-autoresearch test-e2e test-e2e-required test-generated-sandbox-required test-adapter-integrations test-adapter-integrations-required test-patch-context test-decision-live-parity test-osv-audit test-progress-tracker analyze
+.PHONY: help test-macos-portability install lint fmt fmt-check fmt-staged regen regen-check precommit ci-mirror audit trace check check-anthropic-mapping test-corpus test test-hooks test-policy test-bootstrap test-orchestrate test-worker-runtime test-contracts test-enforcement test-completion-supervisor test-suite-tooling test-package-index test-deterministic test-pack-concurrency test-gen-capabilities test-scan test-browse test-browse-unit test-upload test-review-render test-ddd test-autoresearch test-e2e test-e2e-required test-generated-sandbox-required test-adapter-integrations test-adapter-integrations-required test-patch-context test-decision-live-parity test-osv-audit test-progress-tracker analyze
 
 help: ## show all targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
 	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
+# --ignore-workspace: a pnpm-workspace.yaml in a parent directory (e.g. $$HOME) would otherwise capture these installs.
 install: ## install all deps (pnpm frozen, no lifecycle scripts)
-	pnpm install --frozen-lockfile --ignore-scripts
-	cd csm-browse && pnpm install --frozen-lockfile --ignore-scripts
+	pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace
+	cd csm-browse && pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace
 
 lint: ## oxlint repo-wide, warnings fail (quality bar: .oxlintrc.json correctness+suspicious)
 	pnpm exec oxlint --deny-warnings
@@ -77,6 +78,7 @@ test-hooks: ## lefthook/pre-commit test suites (integration + hermetic shim norm
 
 test-policy: ## workflow/release/toolchain trigger-policy suites (CI gate guardrails)
 	node --test --test-concurrency=1 tests/workflow-trigger-policy.test.mjs \
+	  tests/ci-gates-policy.test.mjs \
 	  tests/release-policy.test.mjs \
 	  tests/toolchain-policy.test.mjs
 
@@ -184,9 +186,13 @@ test-gen-capabilities: ## capabilities template-based digest regenerator suite
 	node --test --test-concurrency=1 tests/gen-capabilities.test.mjs
 
 test-deterministic: ## deterministic package summary and offline evaluation suites
-	@set -eu; first=$$(mktemp); second=$$(mktemp); trap 'rm -f "$$first" "$$second"' EXIT; \
-		node scripts/pack-bootstrap.mjs | awk '/^(sha256|bytes|files):/{print}' >"$$first"; \
-		node scripts/pack-bootstrap.mjs | awk '/^(sha256|bytes|files):/{print}' >"$$second"; \
+	@set -euo pipefail; first=$$(mktemp); second=$$(mktemp); raw=$$(mktemp); \
+		trap 'rm -f "$$first" "$$second" "$$raw"' EXIT; \
+		for summary in "$$first" "$$second"; do \
+			node scripts/pack-bootstrap.mjs >"$$raw"; \
+			awk '/^(sha256|bytes|files):/{print}' "$$raw" >"$$summary"; \
+			test "$$(grep -c . "$$summary")" -eq 3; \
+		done; \
 		cmp "$$first" "$$second"
 	node --test --test-concurrency=1 tests/evals/*.test.mjs
 
@@ -204,18 +210,28 @@ test-browse: ## csm-browse fast sanity (no Docker)
 
 test-browse-unit: ## csm-browse unit suite (offline-safe; needs pnpm install in csm-browse)
 	@if [ ! -d csm-browse/node_modules/ws ]; then \
-	  echo "csm-browse deps missing — run: cd csm-browse && pnpm install --frozen-lockfile" >&2; exit 1; fi
+	  echo "csm-browse deps missing — run: cd csm-browse && pnpm install --frozen-lockfile --ignore-workspace" >&2; exit 1; fi
 	cd csm-browse && npm test
 
 test-upload: ## csm-upload upload-script tests (offline; stubbed git/gh)
 	node --test csm-upload/tests/upload.test.mjs
 
-test-review-render: ## csm-review human Markdown/HTML projection tests
+test-review-render: ## csm-review projection and review producer-validation tests
 	node scripts/with-node22.mjs --exec node --test --test-concurrency=1 \
 	  csm-review/test/findings-render-profile.test.mjs \
 	  csm-review/test/findings-render.test.mjs \
 	  csm-review/test/human-projection.test.mjs \
+	  csm-review/test/producer-validation.test.mjs \
+	  csm-review-python/test/producer-validation.test.mjs \
 	  tests/review-render.test.mjs
+
+test-macos-portability: ## path/tmpdir-sensitive suites run by the informational macOS CI job
+	node scripts/with-node22.mjs --exec node --test --test-concurrency=1 \
+	  tests/durable-json-safety.test.mjs \
+	  tests/artifact-resolver*.test.mjs \
+	  tests/wt-session.test.mjs \
+	  tests/wt-session-cleanup.test.mjs \
+	  tests/temp-registry.test.mjs
 
 test-patch-context: ## patch-context guidance contract tests
 	node --test --test-concurrency=1 tests/patch-context-guidance.test.mjs

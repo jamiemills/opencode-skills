@@ -37,9 +37,15 @@ Base checklist: `bootstrap/release-checklist.md` (authoritative).
    (ceremony-strict; recorded deviation vs F-045 default-on), or instruct the
    default-on flip for the next version.
 6. **Provenance (optional, separate approval)**: run
-   `.github/workflows/release-provenance-check.yml` (workflow_dispatch) with
-   `artifact_path` under `.release-staging/` and `approved_artifact_digest`;
-   requires the `release` environment's required reviewers and a clean checkout.
+   `.github/workflows/release-provenance-check.yml` (workflow_dispatch) on the
+   release SHA with `artifact_path`
+   `.release-staging/jamiemills-csm-skills-bootstrap-0.1.0.tgz` and
+   `approved_artifact_digest` set to the sha256 recorded in step 4. The
+   workflow packs that file itself with `pack-bootstrap.mjs --release` (nothing
+   is uploaded), fails if the committed `bootstrap/` mirror differs, and then
+   checks the digest and package structure. It therefore proves the release SHA
+   reproduces the approved bytes. It requires the `release` environment's
+   required reviewers and a clean checkout.
 7. **Publish (user only)**: `npm publish` the exact audited tarball bytes from
    the release environment with the user's npm credentials (2FA). Record the
    registry URL + resolved digest.

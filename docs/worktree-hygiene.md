@@ -50,9 +50,9 @@ when `--warn-uncommitted` is passed and never fails the default gate.
    `git checkout --` in the shared checkout.
 4. Stage only owned paths and commit with `git commit --only -- <owned paths>`
    (never a bare `git add -A`/`git add .`). Keeping the commit to exactly the
-   paths you own is what keeps foreign uncommitted work out of it, so the
-   standing `--no-verify` bypass is no longer needed — do not reach for
-   `--no-verify` to force a dirty-main commit or merge through.
+   paths you own is what keeps foreign uncommitted work out of it, and the
+   pre-commit unstaged guard allows this form. Do not reach for `--no-verify` to
+   force a dirty-main commit or merge through.
 5. Do parallel write work in a `wt/<slug>` worktree, merge serially, and re-run
    the gate after merging.
 
@@ -86,9 +86,9 @@ node scripts/wt-session.mjs merge <goal-slug> [--push] [--reconcile]
 
 ## Owned-path commits and CI validation
 
-- Commit only the paths you own: `git commit --only -- <paths>`. This is the
-  discipline that makes the `--no-verify` bypass unnecessary; a commit that
-  contains only owned paths passes the pre-commit gate on its own merits.
+- Commit only the paths you own: `git commit --only -- <paths>`. The pre-commit
+  unstaged guard allows this form even when other tracked files have uncommitted
+  changes, so no hook bypass is needed; the remaining gates still run.
 - `.github/workflows/ci.yml` sets `branches-ignore: wt/**` on `push`, so a
   pushed `wt/<slug>` branch is intentionally **not** CI-validated; only
   `pull_request` runs for it. The authoritative CI run is the **merged commit

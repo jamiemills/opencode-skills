@@ -1,4 +1,4 @@
-# skills.sh publishing — defects to fix before the build
+# skills.sh publishing — source defects and their status
 
 - Date: 2026-09-13
 - Repo: `jamiemills/opencode-skills` (this working tree)
@@ -11,6 +11,9 @@
 ---
 
 ## D1 — `csm-plan` has invalid YAML frontmatter (skill is silently dropped)
+
+**Status: fixed.** The `description` scalar in `csm-plan/SKILL.md` (and its
+payload copy) is quoted. The text below records the original defect.
 
 **Symptom.** The skills CLI skips the skill entirely:
 
@@ -55,6 +58,10 @@ description: "CSM planning only: research, critique, verify a plan; never implem
 ---
 
 ## D2 — Hardcoded absolute skill paths
+
+**Status: fixed.** The paths now use the `${CSM_SKILLS_DIR}` convention,
+guarded by `tests/no-hardcoded-skill-paths.test.mjs`. The text below records the
+original defect.
 
 **Symptom.** Several skills hardcode the OpenCode global install path
 `$HOME/.config/opencode/skills/...`, which does not exist for other agents
@@ -141,7 +148,7 @@ pipeline's job.
 
 ## Fix checklist
 
-- [ ] D1 `csm-plan` description quoted (source); payload regenerated.
+- [x] D1 `csm-plan` description quoted (source); payload regenerated.
 - [x] D2 `$HOME/.config/opencode/skills` references replaced with the portable `${CSM_SKILLS_DIR}` convention (csm-browse, csm-upload, csm-deep-research), guarded by `tests/no-hardcoded-skill-paths.test.mjs`.
 - [ ] D3 runtime deps declared in source (bundle handled by the publish build).
 - [ ] D4 `node scripts/pack-bootstrap.mjs` + `node scripts/gen-capabilities.mjs` + `make check` green.

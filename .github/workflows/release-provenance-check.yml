@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       artifact_path:
-        description: Relative path to the pre-built artifact under .release-staging/
+        description: Relative path to the artifact this run packs, e.g. .release-staging/jamiemills-csm-skills-bootstrap-0.1.0.tgz
         required: true
         type: string
       approved_artifact_digest:
@@ -38,6 +38,15 @@ jobs:
           node-version-file: .node-version
       - name: Verify clean checkout
         run: test -z "$(git status --porcelain)"
+      # Nothing else delivers an artifact into a fresh checkout: re-pack the
+      # checked-out release bytes so the approved digest is verified against them.
+      - name: Build the release artifact into the staging tree
+        run: |
+          set -euo pipefail
+          mkdir -p .release-staging
+          node scripts/pack-bootstrap.mjs --release | tee "$RUNNER_TEMP/pack.log"
+          cp "$(sed -n 's/^tarball: //p' "$RUNNER_TEMP/pack.log")" .release-staging/
+          git diff --exit-code -- bootstrap
       - name: Verify artifact digest
         env:
           GITHUB_WORKSPACE: ${{ github.workspace }}

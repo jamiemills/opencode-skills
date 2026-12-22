@@ -1,0 +1,317 @@
+// Guards for CI/Makefile gates that must be able to fail, suites that must be
+// wired, and documentation statements that must match the code.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (name) => readFile(path.join(ROOT, name), "utf8");
+
+// An outer `make test` exports MAKEFLAGS and friends; a nested make must not
+// inherit them. Git variables from hooks must not redirect temp repositories.
+const cleanEnv = (extra = {}) => {
+  const env = { ...process.env, ...extra };
+  for (const name of Object.keys(env))
+    if (/^(MAKE|MFLAGS|GIT_)/.test(name) && !(name in extra)) delete env[name];
+  return env;
+};
+
+const dryRun = (target) =>
+  execFileSync("make", ["-n", target], { cwd: ROOT, env: cleanEnv(), encoding: "utf8" });
+
+// Minimal reader for the two-space job layout these workflows use.
+function jobBlock(workflow, job) {
+  const lines = workflow.split("\n");
+  const start = lines.indexOf(`  ${job}:`);
+  if (start === -1) return null;
+  let end = start + 1;
+  while (end < lines.length && !/^ {2}[a-zA-Z]/.test(lines[end])) end += 1;
+  return lines.slice(start, end).join("\n");
+}
+
+function stepRun(workflow, stepName) {
+  const lines = workflow.split("\n");
+  const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`);
+  if (start === -1) return null;
+  const indent = lines[start].indexOf("-");
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (lines[i].trim() && lines[i].search(/\S/) <= indent) break;
+    const match = /^(\s*)run:\s*(.*)$/.exec(lines[i]);
+    if (!match) continue;
+    if (match[2] !== "|") return match[2];
+    const body = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (lines[j].trim() && lines[j].search(/\S/) <= match[1].length) break;
+      body.push(lines[j].slice(match[1].length + 2));
+    }
+    return body.join("\n");
+  }
+  return null;
+}
+
+async function withTempDir(run) {
+  const dir = await mkdtemp(path.join(tmpdir(), "ci-gates-"));
+  try {
+    return await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function stubNode(dir, packBody) {
+  const bin = path.join(dir, "bin");
+  await mkdir(bin);
+  const file = path.join(bin, "node");
+  await writeFile(
+    file,
+    `#!/bin/sh\ncase "$1" in\n  scripts/pack-bootstrap.mjs)\n${packBody}\n    ;;\n  *) exit 0 ;;\nesac\n`,
+  );
+  await chmod(file, 0o755);
+  return bin;
+}
+
+const runDeterministic = (packBody) =>
+  withTempDir(async (dir) => {
+    const bin = await stubNode(dir, packBody);
+    return spawnSync("make", ["test-deterministic"], {
+      cwd: ROOT,
+      env: cleanEnv({ PATH: `${bin}:${process.env.PATH}`, COUNTER: path.join(dir, "count") }),
+      encoding: "utf8",
+    });
+  });
+
+const SUMMARY = `    printf 'tarball: x\\nsha256: abc\\nbytes: 1\\nfiles: 1\\n'`;
+
+test("J-02: test-deterministic passes for a stable packer", async () => {
+  const result = await runDeterministic(SUMMARY);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("J-02: test-deterministic fails when the packer crashes", async () => {
+  const result = await runDeterministic("    echo 'pack refused' >&2; exit 1");
+  assert.notEqual(result.status, 0, "a crashing packer must fail the gate");
+});
+
+test("J-02: test-deterministic fails when the packer crashes after its summary", async () => {
+  const result = await runDeterministic(`${SUMMARY}\n    exit 1`);
+  assert.notEqual(result.status, 0);
+});
+
+test("J-02: test-deterministic fails when the packer prints no summary", async () => {
+  const result = await runDeterministic("    exit 0");
+  assert.notEqual(result.status, 0, "two empty summaries must not compare as deterministic");
+});
+
+test("J-02: test-deterministic fails when two packs differ", async () => {
+  const result = await runDeterministic(
+    `    echo x >>"$COUNTER"\n    printf 'sha256: %s\\nbytes: 1\\nfiles: 1\\n' "$(wc -l <"$COUNTER")"`,
+  );
+  assert.notEqual(result.status, 0);
+});
+
+test("J-05c: an informational macOS job runs the portability smoke subset", async () => {
+  const workflow = await read(".github/workflows/ci.yml");
+  const job = jobBlock(workflow, "macos-portability");
+  assert.ok(job, "ci.yml must define the macos-portability job");
+  assert.match(job, /runs-on: macos-\d+/);
+  assert.match(job, /permissions:\n\s+contents: read/);
+  assert.match(job, /timeout-minutes: \d+/);
+  assert.match(job, /continue-on-error: true/);
+  assert.match(job, /run: make test-macos-portability\n/);
+  assert.match(job, /run: make regen-check(\n|$)/);
+  for (const use of job.match(/uses: \S+/g)) assert.match(use, /@[0-9a-f]{40}$/);
+  assert.doesNotMatch(jobBlock(workflow, "required"), /macos/);
+  const recipe = dryRun("test-macos-portability");
+  for (const file of [
+    "tests/durable-json-safety.test.mjs",
+    "tests/artifact-resolver*.test.mjs",
+    "tests/wt-session.test.mjs",
+    "tests/wt-session-cleanup.test.mjs",
+    "tests/temp-registry.test.mjs",
+  ])
+    assert.ok(recipe.includes(file), `smoke subset must run ${file}`);
+});
+
+test("J-12b: make test runs both producer-validation suites", () => {
+  const recipe = dryRun("test");
+  assert.ok(recipe.includes("csm-review/test/producer-validation.test.mjs"));
+  assert.ok(recipe.includes("csm-review-python/test/producer-validation.test.mjs"));
+});
+
+test("J-10: the provenance workflow builds the artifact it verifies", async () => {
+  const workflow = await read(".github/workflows/release-provenance-check.yml");
+  const build = stepRun(workflow, "Build the release artifact into the staging tree");
+  assert.ok(build, "a step must create the artifact under .release-staging");
+  assert.ok(
+    workflow.indexOf("Verify clean checkout") < workflow.indexOf("Build the release artifact") &&
+      workflow.indexOf("Build the release artifact") < workflow.indexOf("Verify artifact digest"),
+  );
+  await withTempDir(async (dir) => {
+    const name = "jamiemills-csm-skills-bootstrap-0.1.0.tgz";
+    const bin = await stubNode(
+      dir,
+      `    printf bytes >"$STUB_TARBALL"; printf 'tarball: %s\\n' "$STUB_TARBALL"`,
+    );
+    await writeFile(path.join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", build], {
+      cwd: dir,
+      env: cleanEnv({
+        PATH: `${bin}:${process.env.PATH}`,
+        STUB_TARBALL: path.join(dir, name),
+        RUNNER_TEMP: dir,
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await readdir(path.join(dir, ".release-staging")), [name]);
+  });
+  const runbook = await read("bootstrap/publication-runbook.md");
+  assert.match(runbook, /\.release-staging\/jamiemills-csm-skills-bootstrap-0\.1\.0\.tgz/);
+});
+
+// Run the CI whitespace step exactly as written, inside a throwaway repository.
+async function whitespaceGate(scenario) {
+  const workflow = await read(".github/workflows/ci.yml");
+  const run = stepRun(workflow, "Check patch whitespace");
+  return withTempDir(async (dir) => {
+    const git = (...args) =>
+      execFileSync("git", args, { cwd: dir, env: cleanEnv(), encoding: "utf8" }).trim();
+    const commit = async (file, content) => {
+      await writeFile(path.join(dir, file), content);
+      git("add", "--", file);
+      git("commit", "-qm", file);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "t");
+    git("config", "user.email", "t@example.invalid");
+    git("config", "commit.gpgsign", "false");
+    await cp(path.join(ROOT, "Makefile"), path.join(dir, "Makefile"));
+    await cp(path.join(ROOT, ".github"), path.join(dir, ".github"), { recursive: true });
+    const env = await scenario({ git, commit });
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", run], {
+      cwd: dir,
+      env: cleanEnv(env),
+      encoding: "utf8",
+    });
+    return { status: result.status, output: `${result.stdout}${result.stderr}` };
+  });
+}
+
+const DIRTY = "x = 1   \n";
+const CLEAN = "x = 1\n";
+const ZERO = "0".repeat(40);
+
+test("J-15: a pushed range with a whitespace error fails", async () => {
+  const result = await whitespaceGate(async ({ commit }) => {
+    const before = await commit("base", CLEAN);
+    await commit("bad", DIRTY);
+    await commit("tip", CLEAN);
+    return { CSM_WS_EVENT: "push", CSM_WS_BEFORE: before };
+  });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /bad:1: trailing whitespace/);
+});
+
+test("J-15: pre-existing whitespace history does not fail a clean push", async () => {
+  const result = await whitespaceGate(async ({ commit }) => {
+    const before = await commit("old-bad", DIRTY);
+    await commit("tip", CLEAN);
+    return { CSM_WS_EVENT: "push", CSM_WS_BEFORE: before };
+  });
+  assert.equal(result.status, 0, result.output);
+});
+
+test("J-15: a new branch is checked from its merge base with the default branch", async () => {
+  const result = await whitespaceGate(async ({ git, commit }) => {
+    const base = await commit("old-bad", DIRTY);
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("checkout", "-qb", "topic");
+    await commit("bad", DIRTY);
+    await commit("tip", CLEAN);
+    return { CSM_WS_EVENT: "push", CSM_WS_BEFORE: ZERO, CSM_WS_DEFAULT_BRANCH: "main" };
+  });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /bad:1:/);
+  assert.doesNotMatch(result.output, /old-bad/);
+});
+
+test("J-15: an unknown before-commit still checks the tip commit", async () => {
+  const result = await whitespaceGate(async ({ commit }) => {
+    await commit("base", CLEAN);
+    await commit("bad", DIRTY);
+    return { CSM_WS_EVENT: "push", CSM_WS_BEFORE: "1".repeat(40) };
+  });
+  assert.notEqual(result.status, 0, result.output);
+});
+
+test("J-15: a pull request merge ref is checked against its base parent only", async () => {
+  for (const [content, expected] of [
+    [DIRTY, false],
+    [CLEAN, true],
+  ]) {
+    const result = await whitespaceGate(async ({ git, commit }) => {
+      await commit("base", CLEAN);
+      git("checkout", "-qb", "topic");
+      await commit("topic", content);
+      git("checkout", "-q", "main");
+      await commit("main-bad", DIRTY);
+      git("merge", "-q", "--no-ff", "-m", "merge", "topic");
+      return { CSM_WS_EVENT: "pull_request" };
+    });
+    assert.equal(result.status === 0, expected, result.output);
+  }
+});
+
+test("J-15: the gates job fetches the history the range check needs", async () => {
+  const job = jobBlock(await read(".github/workflows/ci.yml"), "gates");
+  assert.match(job, /fetch-depth: 0/);
+});
+
+test("L-05a: every frozen install ignores a parent pnpm workspace", async () => {
+  const recipe = dryRun("install");
+  const sources = [recipe];
+  for (const name of await readdir(path.join(ROOT, ".github", "workflows")))
+    sources.push(await read(path.join(".github", "workflows", name)));
+  const installs = sources.join("\n").match(/pnpm install --[^\n&|]*/g);
+  assert.ok(installs.length >= 3);
+  for (const command of installs) assert.match(command, /--ignore-workspace/, command);
+});
+
+test("J-16: the publishing defect list records D1 and D2 as fixed", async () => {
+  const doc = await read("PUBLISHING-DEFECTS.md");
+  for (const id of ["D1", "D2"]) {
+    const section = new RegExp(`^## ${id} [\\s\\S]*?(?=^## )`, "m").exec(doc)?.[0];
+    assert.match(section ?? "", /\*\*Status: fixed\.\*\*/, `${id} must be marked fixed`);
+  }
+  assert.match(doc, /- \[x\] D1 /);
+  // The status is only true while the source stays fixed.
+  assert.match(await read("csm-plan/SKILL.md"), /^description: "/m);
+});
+
+test("A-17: docs do not claim an orchestrator evaluator, receipt or loop guard", async () => {
+  const model = await read("docs/enforcement-model.md");
+  const agents = await read("AGENTS.md");
+  assert.doesNotMatch(model, /node\/run-boundary evaluator at each phase\/node boundary/);
+  assert.doesNotMatch(model, /at every node\/run boundary the orchestrator evaluates/);
+  assert.doesNotMatch(agents, /csm-review, and csm-orchestrate each enforce completion/);
+  assert.match(model, /csm-orchestrate has no per-cycle independent evaluator/);
+  assert.match(agents, /csm-orchestrate has no per-cycle evaluator/);
+  // Ground truth for the corrected text: the only call site is the failure path.
+  const orchestrator = await read("csm-orchestrate/lib/index.mjs");
+  assert.equal(orchestrator.match(/evaluateRunRemainder\(/g).length, 1);
+});
+
+test("D-13b: docs describe owned-path commits and do not offer a hook bypass", async () => {
+  for (const name of ["AGENTS.md", "README.md", "docs/worktree-hygiene.md"]) {
+    const doc = await read(name);
+    assert.doesNotMatch(doc, /expects a fully staged tree/, name);
+    assert.doesNotMatch(doc, /bypass(?:ing)? with\s+`?(?:git commit )?--no-verify/, name);
+    assert.match(doc, /git commit --only -- <(?:owned )?paths>/, name);
+  }
+});

@@ -117,8 +117,9 @@
   delete a path you did not create (see `docs/worktree-hygiene.md`).
 - Commit OWNED paths only: `git commit --only -- <paths>` (never a bare
   `git add -A`/`git add .`). Staging exactly your paths keeps foreign
-  uncommitted work out of the commit, so the standing `--no-verify` bypass is no
-  longer needed; do not use `--no-verify` to push a dirty-main merge through.
+  uncommitted work out of the commit, and the pre-commit unstaged guard allows
+  this form. Do not use `--no-verify`, including to push a dirty-main merge
+  through.
 - `wt-session merge` refuses a merge whose paths collide with uncommitted main
   edits (fail-closed). The explicit `--reconcile` opt-in stashes tracked foreign
   edits to a named `wt-session reconcile <slug> <ts>` stash, merges, and
@@ -131,11 +132,13 @@
 
 ## In-loop completion enforcement
 
-- csm-plan, csm-build, csm-review, and csm-orchestrate each enforce completion
-  inside their own loop: a per-cycle independent evaluator verdict journaled as
-  a binding receipt, plus a deterministic loop guard that fails closed while any
-  work remains. `/2` schemas are additive and `/1` stays frozen; readers accept
-  both. See `docs/enforcement-model.md`.
+- csm-plan, csm-build, and csm-review each enforce completion inside their own
+  loop: a per-cycle independent evaluator verdict journaled as a binding
+  receipt, plus a deterministic loop guard that fails closed while any work
+  remains. `/2` schemas are additive and `/1` stays frozen; readers accept
+  both. csm-orchestrate has no per-cycle evaluator, receipt, or loop guard: it
+  has deterministic phase gates and, on phase failure, a supersession record
+  with an opt-in bounded remainder. See `docs/enforcement-model.md`.
 
 ## Dynamic worker runtime (child seam)
 

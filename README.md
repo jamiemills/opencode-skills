@@ -511,7 +511,7 @@ make fmt-check
 | Repository analyzers | `make test-scan`, `make test-ddd` |
 | Browser | `make test-browse`, `make test-browse-unit` |
 | Publishing | `make test-upload` |
-| Review rendering | `make test-review-render` |
+| Review rendering and producer validation | `make test-review-render` |
 | Autoresearch | `make test-autoresearch` |
 | Suite tooling and worktrees | `make test-suite-tooling` |
 | Bootstrap and payload contracts | `make test-bootstrap` |
@@ -599,7 +599,7 @@ For publication, check `gh auth status`, the configured Pages destination, and t
 
 Use `tmux ls` and `tmux attach-session -t <name>`; the skill prints its session name. Add "no tmux" to future invocations to stay in your current session.
 
-For local gates, check Node `>=22 <25`, pnpm `10.34.5`, and a frozen `make install`. The pre-commit unstaged guard expects a fully staged tree; use an isolated worktree when unrelated edits are present.
+For local gates, check Node `>=22 <25`, pnpm `10.34.5`, and a frozen `make install`. The pre-commit unstaged guard rejects unstaged tracked changes in an ordinary commit; when unrelated edits are present, commit only your own files with `git commit --only -- <paths>` or work in an isolated worktree.
 
 </details>
 

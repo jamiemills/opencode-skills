@@ -67,6 +67,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The whitespace gate diffs the pushed range or the PR base.
+          fetch-depth: 0
       - name: Install repository CLI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y ripgrep
       - name: Set up Node 22
@@ -102,7 +105,11 @@ jobs:
       - name: Run default test suites
         run: make test
       - name: Check patch whitespace
-        run: git diff --check
+        env:
+          CSM_WS_EVENT: ${{ github.event_name }}
+          CSM_WS_BEFORE: ${{ github.event.before }}
+          CSM_WS_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/check-whitespace.sh
 
   adapter-integrations:
     name: Adapter integrations
@@ -287,6 +294,37 @@ jobs:
           test "$GATES_RESULT" = success
           test "$ADAPTER_INTEGRATIONS_RESULT" = success
 
+  # Informational only (deliberately absent from `required.needs`): surfaces
+  # macOS path and tmpdir breakage that the Linux jobs cannot see.
+  macos-portability:
+    name: macOS portability smoke
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install pinned pnpm through Corepack
+        env:
+          COREPACK_DEFAULT_TO_LATEST: 0
+        run: |
+          corepack install --global pnpm@10.34.5
+          test "$(pnpm --version)" = "10.34.5"
+      - name: Install dependencies without lifecycle scripts
+        run: make install
+      - name: Run portability smoke suites
+        run: make test-macos-portability
+      - name: Verify generated mirrors are fresh
+        run: make regen-check
+
   node24-canary:
     runs-on: ubuntu-24.04
     continue-on-error: true
@@ -295,5 +333,6 @@ jobs:
       - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a
         with:
           node-version: 24
-      - run: npm install -g pnpm@10 && pnpm install --frozen-lockfile --ignore-scripts
+      # --ignore-workspace: never let a parent pnpm-workspace.yaml capture the install.
+      - run: npm install -g pnpm@10 && pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace
       - run: node --test --test-concurrency=1 tests/orchestrate-capabilities.test.mjs tests/orchestrate-migration.test.mjs
