@@ -1,6 +1,6 @@
 "use strict";
 
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -1047,6 +1047,26 @@ export function createEgressBrokerListener({
   };
 }
 
+// A relay bound beyond loopback is reachable by any peer on that network (every
+// container on the default bridge), so it serves only connections that open with
+// its per-relay token. The token is looked up by the relay script generator and
+// is added by the broker container; the worker never sees it.
+export const RELAY_AUTH_PREFIX = "CSM_EGRESS_RELAY_AUTH ";
+const RELAY_AUTH_TIMEOUT_MS = 10_000;
+const relayTokens = new Map();
+
+export function relayAuthToken(host, port) {
+  return relayTokens.get(`${host}:${port}`) ?? null;
+}
+
+function sameSecret(left, right) {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const isLoopbackAddress = (address) => address === "::1" || address.startsWith("127.");
+
 // N5: the host-side wire listener. The broker container relays raw bytes from
 // the worker to this server; it frames newline-delimited JSON requests and
 // delegates every decision to the policy-bound broker listener. Only
@@ -1068,6 +1088,7 @@ export function createEgressBrokerRelayServer({
     throw new EgressPolicyError("egress relay server requires a listener with handle");
   const connections = new Set();
   const peers = [];
+  let authLine = null;
   const server = net.createServer((socket) => {
     if (connections.size >= MAX_RELAY_CONNECTIONS) {
       if (!socket.destroyed)
@@ -1088,6 +1109,13 @@ export function createEgressBrokerRelayServer({
     let buffer = "";
     let chain = Promise.resolve();
     let pending = 0;
+    let authenticated = authLine === null;
+    let rejected = false;
+    const authTimer = authenticated
+      ? null
+      : setTimeout(() => socket.destroy(), RELAY_AUTH_TIMEOUT_MS);
+    authTimer?.unref();
+    socket.once("close", () => clearTimeout(authTimer));
     const sendError = (reasonCode, id = null) => {
       if (!socket.destroyed)
         socket.write(`${JSON.stringify({ id, decision: "denied", reasonCode, upstream: null })}\n`);
@@ -1134,6 +1162,7 @@ export function createEgressBrokerRelayServer({
       if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
     };
     socket.on("data", (chunk) => {
+      if (rejected) return;
       buffer += chunk.toString("utf8");
       if (Buffer.byteLength(buffer, "utf8") > MAX_RELAY_BUFFER_BYTES) {
         sendError(EGRESS_ERROR_REASONS.bufferOverflow);
@@ -1143,6 +1172,19 @@ export function createEgressBrokerRelayServer({
       }
       let newline;
       while ((newline = buffer.indexOf("\n")) !== -1) {
+        if (!authenticated) {
+          if (!sameSecret(buffer.slice(0, newline), authLine)) {
+            rejected = true;
+            buffer = "";
+            sendError(EGRESS_ERROR_REASONS.unauthorizedPeer);
+            socket.end();
+            return;
+          }
+          authenticated = true;
+          clearTimeout(authTimer);
+          buffer = buffer.slice(newline + 1);
+          continue;
+        }
         if (pending >= MAX_RELAY_QUEUE) {
           sendError(EGRESS_ERROR_REASONS.queueOverflow);
           buffer = "";
@@ -1166,13 +1208,22 @@ export function createEgressBrokerRelayServer({
     server.once("error", reject);
     server.listen(port, host, () => {
       const address = server.address();
+      const tokenKey = `${address.address}:${address.port}`;
+      let authToken = null;
+      if (!isLoopbackAddress(address.address)) {
+        authToken = randomBytes(32).toString("hex");
+        authLine = `${RELAY_AUTH_PREFIX}${authToken}`;
+        relayTokens.set(tokenKey, authToken);
+      }
       resolve({
         host: address.address,
         port: address.port,
         meta,
         connections: peers,
+        authToken,
         close: () =>
           new Promise((done) => {
+            relayTokens.delete(tokenKey);
             server.close(() => done());
           }),
       });

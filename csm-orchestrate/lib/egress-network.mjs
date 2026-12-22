@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RELAY_AUTH_PREFIX, relayAuthToken } from "./egress-broker.mjs";
 
 // T004: egress network enforcement primitives. A sandbox worker is attached only
 // to an internal Docker network (`--internal`, no default route); the only peer
@@ -134,6 +135,7 @@ export function generateRelayBrokerScript({
   relayHost,
   relayPort,
   listenPort = RELAY_LISTEN_PORT,
+  token = relayAuthToken(relayHost, relayPort),
 } = {}) {
   if (typeof relayHost !== "string" || relayHost.length === 0)
     throw new TypeError("egress relay requires a relay host");
@@ -147,6 +149,8 @@ export function generateRelayBrokerScript({
     `const HOST=${JSON.stringify(relayHost)},PORT=${relayPort},LISTEN=${listenPort};`,
     "net.createServer((down)=>{",
     "const up=net.connect(PORT,HOST);",
+    // Authenticate to the host relay before any worker byte is piped through.
+    ...(token ? [`up.write(${JSON.stringify(`${RELAY_AUTH_PREFIX}${token}\n`)});`] : []),
     "const closeDown=()=>{try{down.destroy()}catch{}};",
     "const closeUp=()=>{try{up.destroy()}catch{}};",
     'up.on("error",closeDown);',
