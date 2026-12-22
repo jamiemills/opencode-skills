@@ -94,6 +94,30 @@ test("A-01: resume applies the output size cap to the stored child response", as
   assert.notEqual(resumed.outcome.status, "REQUIRES_REVIEW");
 });
 
+test("A-01: resume rejects an artifact that changed after the live run", async () => {
+  const base = hostFixture({ ideaSlug: "exp" });
+  let tampered = false;
+  const host = {
+    invokeSiblingSkill: (request) => base.invokeSiblingSkill(request),
+    artifactResolver: {
+      async resolve(path, expected) {
+        if (tampered)
+          return { status: "rejected", code: "digest-mismatch", message: "file digest differs" };
+        return base.artifactResolver.resolve(path, expected);
+      },
+    },
+  };
+  const store = newStore("a01-tamper");
+  const run = () => orchestrate(options("run-rr-a01-tamper", host, store));
+
+  const first = await run();
+  assert.equal(first.outcome.status, "REQUIRES_REVIEW");
+  tampered = true;
+  const resumed = await run();
+  assert.equal(resumed.outcome.status, "INCOMPLETE");
+  assert.equal(resumed.reason, "digest-mismatch");
+});
+
 test("A-03: a blocked resume keeps its real reason", async () => {
   const host = {
     artifactResolver: hostFixture({ ideaSlug: "exp" }).artifactResolver,

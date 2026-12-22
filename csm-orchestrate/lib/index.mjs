@@ -72,6 +72,36 @@ import { saveCursor } from "./run-cursor.mjs";
 
 const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 
+// RK7: a completed-run resume may run without the transient host resolver that
+// held the artifacts. Only a node whose cursor records that the live run already
+// validated them may fall back to the durable child response, and only for an
+// artifact the live resolver no longer knows: a rejection still fails.
+function revalidatingResolver(live, result) {
+  if (typeof live?.resolve !== "function") return live;
+  const records = new Map();
+  for (const item of result?.evidence ?? []) {
+    const path = item?.source?.path ?? item?.path;
+    if (path) records.set(path, item);
+  }
+  for (const ref of result?.outputArtifactRefs ?? []) if (ref?.path) records.set(ref.path, ref);
+  return {
+    async resolve(path, expected = {}) {
+      const resolved = await live.resolve(path, expected);
+      const record = records.get(path);
+      if (resolved?.status !== "missing" || !record) return resolved;
+      // The evidence schema forbids extra properties, so add only the schema a
+      // live resolver would have echoed back.
+      return {
+        status: "resolved",
+        path,
+        owner: expected.expectedOwner ?? record.owner,
+        fileDigest: expected.expectedFileDigest ?? record.digest,
+        value: record.schema ? record : { ...record, schema: record.source?.schema },
+      };
+    },
+  };
+}
+
 // T008 (P6): compile the single evaluator-directed bounded remainder phase from
 // the nodes the failed phase never reached. The remainder is a fresh immutable
 // phase (new identity, dependencies re-rooted) so the original failed path stays
@@ -902,6 +932,9 @@ async function runOrchestrationInternal({
               },
             },
           };
+        // "validated" is only written after artifact reconciliation succeeded.
+        const validatedBefore =
+          savedCursor?.checkpointState === "validated" && savedCursor.childRunId === childRunId;
         const resume = savedCursor
           ? classifyResume({ cursor: savedCursor, phase, child: node, terminalRecords })
           : { action: "restart", reason: "no-cursor" };
@@ -1322,7 +1355,9 @@ async function runOrchestrationInternal({
                 invocationChildRunId,
                 // A resume validates against the real resolver too: the durable
                 // child response is the child's claim, not proof of an artifact.
-                childArtifactResolver,
+                resume?.action === "reconcile" && validatedBefore
+                  ? revalidatingResolver(childArtifactResolver, result)
+                  : childArtifactResolver,
                 schemaRegistry,
               )
             : { evidence: [], failures: [] };
