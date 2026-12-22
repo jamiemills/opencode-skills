@@ -116,3 +116,9 @@ test("report: malformed result inputs fail closed", async () => {
   assert.throws(() => harness.generateReport("nope"), TypeError);
   assert.throws(() => harness.generateReport([{ ...good, category: "not-a-category" }]), TypeError);
 });
+
+test("report: zero scenarios is never PASSED (C-18)", () => {
+  const report = harness.generateReport([]);
+  assert.equal(report.totals.scenarios, 0);
+  assert.equal(report.overall, "FAILED");
+});

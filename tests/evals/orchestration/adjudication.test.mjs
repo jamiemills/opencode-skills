@@ -195,3 +195,31 @@ test("adjudication: three raters produce three pairwise evaluations", () => {
     Error,
   );
 });
+
+test("adjudication: one person cannot count as two blinded raters (C-18)", () => {
+  const session = createAdjudicationSession({
+    rubric: createAdjudicationRubric(CRITERIA),
+    scenarioIds: ["eval-adv-001"],
+  });
+  session.recordAdjudication("eval-adv-001", "alice", "correct", "first pass");
+  for (const alias of ["alice ", " Alice", "ALICE"])
+    assert.throws(
+      () => session.recordAdjudication("eval-adv-001", alias, "correct", "second pass"),
+      (error) => error.code === "already-recorded",
+    );
+  assert.throws(
+    () => session.revealScenario("eval-adv-001"),
+    (error) => error.code === "blinding-incomplete",
+  );
+});
+
+const correctBy = (adjudicatorId) => ({ adjudicatorId, verdict: "correct" });
+
+test("adjudication: inter-rater statistics treat identifier variants as one rater (C-18)", () => {
+  const result = computeInterRater([
+    { scenarioId: "a", adjudications: [correctBy("alice"), correctBy("bob")] },
+    { scenarioId: "b", adjudications: [correctBy("Alice "), correctBy("bob")] },
+  ]);
+  assert.deepEqual(result.raters, ["alice", "bob"]);
+  assert.equal(result.pairsEvaluated, 1);
+});
