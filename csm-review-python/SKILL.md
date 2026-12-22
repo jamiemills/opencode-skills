@@ -34,7 +34,7 @@ Inspect Python repositories without changing their source, dependencies, configu
 
 ## Durable Artifact Identity
 
-Each analyzer invocation uses one immutable validated `run-id`, supplied by the caller or generated once at INTAKE as `yyyymmddthhmmssz-<12 lowercase hex>`; accepted IDs match `^[a-z0-9][a-z0-9-]{7,63}$`. The report records the ID and binds the target git root, normalized repository slug, artifact type, and run ID. Date and slug alone never establish ownership.
+Each analyzer invocation uses one immutable validated `run-id`, supplied by the caller or generated once at INTAKE as `yyyymmddthhmmssz-<12 lowercase hex>`; accepted IDs match `^[a-z0-9][a-z0-9-]{7,63}$`. The JSON `artifact.runId` and `ownership.runId` fields are `run-<run-id>` (the schema requires the `run-` prefix), while the file name uses the bare `<run-id>`. The report records the ID and binds the target git root, normalized repository slug, artifact type, and run ID. Date and slug alone never establish ownership.
 
 The report path is `.agents/doctrine/<date>-<repo-slug>-<run-id>-python-doctrine-review.json`. This analyzer is intentionally non-resumable before `REPORT`: every invocation gets a new run ID, and an existing terminal artifact or any path ownership mismatch is an explicit collision refusal. It never replaces, deletes, renames, or aliases a terminal artifact; legacy Markdown reports remain read-only history. The JSON artifact is the only target write and is owned exclusively by this analyzer, including when csm-review records the handoff.
 
@@ -149,10 +149,10 @@ Exit: findings are evidence-grounded, severity-mapped, non-duplicative, and read
 Entry: JUDGE exit with ordered findings.
 
 - Inputs: final findings, run record, tool transcript metadata, limitations, and baseline.
-- Actions: write exactly one allowlisted JSON report. Store the tool/consent header, exact pins and versions, commands/results, target commit, scope, norms disposition, analysis mode, typed findings, explicit limitations, and target-diff verification as data. Human-readable Markdown is a separate on-demand projection and is never the authority or a machine input.
+- Actions: write exactly one allowlisted JSON report. Store only the schema fields: the target commit, typed findings with their fix actions, and every limitation or unrun check as a `verificationStatus.unresolved` string. Give the tool/consent header, exact pins and versions, commands/results, scope, norms disposition, analysis mode, and target-diff verification in the final response. Human-readable Markdown is a separate on-demand projection and is never the authority or a machine input.
 - Outputs: `.agents/doctrine/<date>-<repo-slug>-<run-id>-python-doctrine-review.json` and a verification record showing the target delta.
 
-Exit: exactly one report exists, its package is complete, and no non-allowlisted target change is present.
+Exit: exactly one report exists, it validates against the schema, and no non-allowlisted target change is present.
 
 ### 7. STOP
 
@@ -166,20 +166,72 @@ Exit: analysis is terminated and no further skill action is taken.
 
 ## Required Report Package
 
-The authoritative producer contract is `csm-review-python/schemas/csm-doctrine-findings.schema.json` with descriptor `csm-review-python/producer.json`. Emit typed fix actions in each finding rather than Markdown checkboxes. The bundled research Markdown remains read-only historical/reference material and is not a machine input; only a registered JSON research/reference artifact may be consumed.
+The authoritative producer contract is `csm-review-python/schemas/csm-doctrine-findings.schema.json` with descriptor `csm-review-python/producer.json`. The bundled research Markdown remains read-only historical/reference material and is not a machine input; only a registered JSON research/reference artifact may be consumed.
 
-Emit one JSON artifact only. Its typed sections are rendered on demand as Markdown or HTML:
+Emit one JSON artifact only. The schema rejects unknown fields, so these top-level keys are the whole report:
 
-1. Human-readable title, run date/ID, target repository, pinned commit, scope, norms disposition, and report path.
-2. Tool/consent header: runner choice, exact tool pins and observed versions, explicit consent result, cache redirection, analysis mode, command results, and unrun checks.
-3. Executive summary and explicit limitations, including missing dependencies, import-resolution noise, unavailable tools, timeouts, and static-only degradation.
-4. Findings table and detail sections. Each stable ID includes severity (`critical/high/medium/low/info` per the schema enum; mnemonics F/E/W/R/C/Nit map as above), what, why, confidence, evidence path and line, artifact rule ID or doctrine playbook step, recommendation, and verification hint.
-5. `## Agent Fix Guide` at the end: findings ordered by dependency and severity, each with stable ID and machine-readable checkbox items such as `- [ ] F-001: ...`; include a verification command or human verification action for each item.
+- `schema`, `schemaRevision`, `sortOrder`: the constants shown below.
+- `artifact`, `ownership`: run identity; `artifactId` starts `art-doctrine-`.
+- `source`: `commitSha` and the repository slug in `repository`.
+- `findings`: one object per finding, highest `sortKey` first. `sortKey` is `<severity 0-4>:<confidence 0-3>:<evidence class 0-3>:<id>` (info=0 … critical=4; low=0 … verified=3; E4=0 … E1=3). `explanation` says what, `impact` why, `remediationSketch` the recommendation, `anchorRef` the rule ID or playbook step, `fixActions` the machine-readable fix steps with their verification. Severity is `critical/high/medium/low/info`; mnemonics F/E/W/R/C/Nit map as above. `critical` and `high` findings need a `challenges` entry.
+- `verificationStatus`: the `csm-verification-status/1` status and `unresolved` strings. Missing dependencies, import-resolution noise, unavailable tools, timeouts, static-only degradation, unrun checks, cleanup failures and unreachable anchors are listed here and force `INCOMPLETE` or `BLOCKED`; `VERIFIED` is reserved for a complete, reproducible evidence set.
+- `redaction`, and optionally `projection`.
 
-The report also carries a `csm-verification-status/1` record from
-`schemas/verification-status.schema.json`. It must use `INCOMPLETE` or
-`BLOCKED` when required checks, evidence, cleanup, or anchor reachability are
-unresolved; `VERIFIED` is reserved for a complete, reproducible evidence set.
+```json
+{
+  "schema": "csm-doctrine-findings/1",
+  "schemaRevision": 1,
+  "artifact": {
+    "artifactId": "art-doctrine-repo-1",
+    "owner": "csm-review-python",
+    "runId": "run-20261222t000000z-abcdefabcdef",
+    "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "createdAt": "2026-12-22T00:00:00Z",
+    "terminal": true
+  },
+  "source": { "commitSha": "abcdef1", "repository": "repo" },
+  "findings": [
+    {
+      "id": "F-001",
+      "title": "Mutable default argument",
+      "dimension": "correctness",
+      "category": "gotcha",
+      "anchorRef": "B006",
+      "severity": "medium",
+      "confidence": "medium",
+      "evidenceClass": "E3",
+      "locations": [{ "path": "app/a.py", "line": 3 }],
+      "quotedSnippets": ["def f(x=[]):"],
+      "commitSha": "abcdef1",
+      "explanation": "The default list is shared between calls.",
+      "impact": "State leaks from one call into the next.",
+      "remediationSketch": "Default to None and build the list in the body.",
+      "fixActions": [{ "action": "replace the default with None", "verify": "ruff check" }],
+      "challenges": [],
+      "dissents": [],
+      "status": "upheld",
+      "statusNote": "Confirmed by reading the call sites.",
+      "sortKey": "2:1:1:F-001"
+    }
+  ],
+  "verificationStatus": {
+    "format": "csm-verification-status/1",
+    "status": "INCOMPLETE",
+    "unresolved": ["static-only mode: ruff, mypy and pyright were not run"]
+  },
+  "redaction": { "status": "passed", "rules": ["secrets"], "redactedFields": 0 },
+  "sortOrder": { "algorithm": "severity:confidence:evidenceClass:id", "stable": true },
+  "ownership": {
+    "owner": "csm-review-python",
+    "runId": "run-20261222t000000z-abcdefabcdef",
+    "collisionPolicy": "reject-owner-mismatch-or-terminal",
+    "terminalPolicy": "immutable"
+  },
+  "projection": { "authority": "json", "formats": ["markdown"] }
+}
+```
+
+The run title, date, target, scope, norms disposition, report path, tool/consent header (runner choice, exact tool pins and observed versions, explicit consent result, cache redirection, analysis mode, command results) and executive summary have no field in the schema: state them in the final response, never as extra JSON keys. A Markdown or HTML projection is rendered from the JSON on demand and lists `fixActions` in dependency and severity order.
 
 Reference the bundled `artifact/python-idiomatic-reviewer-rules.json` as a read-only input. The historical Markdown research file is provenance/history only and MUST NOT be parsed as machine input; consume only a registered JSON research/reference artifact with its schema ID, revision, artifact ID, digest, source, and retrieval metadata. Never write either bundled artifact.
 
@@ -196,10 +248,10 @@ Reference the bundled `artifact/python-idiomatic-reviewer-rules.json` as a read-
 ## Done Criteria
 
 - The target repository and commit are pinned, the baseline is recorded, and scope/norms disposition are disclosed.
-- Tool availability, explicit consent, exact pins/versions, cache isolation, commands, exit codes, and degraded or unrun checks are recorded.
+- Tool availability, explicit consent, exact pins/versions, cache isolation, commands and exit codes are stated in the final response; degraded or unrun checks are recorded in `verificationStatus.unresolved`.
 - The bundled 140-rule artifact and the registered JSON research/reference artifact are referenced without modification; historical Markdown remains read-only provenance.
 - Every finding has a stable ID, permitted severity, what, why, evidence path/rule or playbook citation, recommendation, confidence, and verification hint.
-- The report has human-readable first sections and a final agent-actionable fix guide with checkboxes.
+- The report validates against `csm-doctrine-findings/1` and every finding carries its `fixActions`.
 - Exactly one allowlisted target file was written; no source/config/dependency/lock/git path changed; scratch and caches stayed outside the target.
 - The target diff was verified and temporary state was cleaned; the analyzer stops without fixing, planning, implementing, reviewing, or invoking another skill.
 
