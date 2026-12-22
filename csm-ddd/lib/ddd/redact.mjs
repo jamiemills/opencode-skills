@@ -61,8 +61,11 @@ function boundedText(value, limits) {
   if (Buffer.byteLength(text, "utf8") <= limits.maxStringBytes) return text;
   const suffix = "<redacted-oversize>";
   const budget = Math.max(0, limits.maxStringBytes - Buffer.byteLength(suffix, "utf8"));
-  while (Buffer.byteLength(text, "utf8") > budget) text = text.slice(0, -1);
-  return `${text}${suffix}`;
+  // Cut once on a character boundary: trimming one unit at a time is quadratic.
+  const bytes = Buffer.from(text, "utf8");
+  let end = budget;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return `${bytes.toString("utf8", 0, end)}${suffix}`;
 }
 
 function serializeValue(value, limits, depth, seen) {

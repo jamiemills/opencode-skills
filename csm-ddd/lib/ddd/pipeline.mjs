@@ -294,7 +294,8 @@ function isAbandoned(record, createdAt, staleLockMs) {
 async function archiveAbandonedRecoveryLock(paths, options) {
   const { link, lstat, rename, rm } = await import("node:fs/promises");
   const record = await readJson(paths.recoveryLock).catch(() => null);
-  if (record?.format !== "csm-ddd-recovery-lock/1") return false;
+  // Anything without an owner token is malformed: refused and retained.
+  if (typeof record?.token !== "string") return false;
   // Older recovery locks carry no timestamp; their file time stands in.
   const createdAt = record.createdAt ?? (await lstat(paths.recoveryLock)).mtime.toISOString();
   if (!isAbandoned(record, createdAt, options.staleLockMs)) return false;
