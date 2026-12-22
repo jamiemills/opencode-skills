@@ -124,6 +124,7 @@ export async function enumerate(repoPath, broker = commandBroker) {
 
   return {
     ...(result.partial ? { incomplete: true } : {}),
+    ...(result.ignoreRulesUnread ? { ignoreRulesUnread: true } : {}),
     files,
     extCounts,
     totalFiles: files.length,

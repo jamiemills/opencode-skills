@@ -157,6 +157,7 @@ test("G1-03 a partial rejection is below observed and 100, with its reason", asy
 for (const [key, value] of [
   ["color.ui", "always"],
   ["color.branch", "always"],
+  ["color.diff", "always"],
   ["i18n.logOutputEncoding", "UTF-16"],
 ]) {
   test(`G1-16 repository-local ${key}=${value} does not change classification`, async (t) => {

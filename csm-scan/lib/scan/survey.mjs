@@ -92,11 +92,14 @@ export async function survey(repoPath, broker = commandBroker, reporter = consol
   safeReporter(reporter)("  [SURVEY] Scanning <redacted-path>...");
   const warn = (message) => safeReporter(reporter)(`  [SURVEY] WARNING: ${message}`);
 
-  const { files, extCounts, totalFiles, totalBytes, gitTracked, incomplete } = await enumerate(
-    repoPath,
-    broker,
-  );
+  const { files, extCounts, totalFiles, totalBytes, gitTracked, incomplete, ignoreRulesUnread } =
+    await enumerate(repoPath, broker);
   if (incomplete) warn("some entries could not be read; the file list is incomplete");
+  if (ignoreRulesUnread) {
+    warn(
+      "ignore rules could not be read (an ignore file is not a bounded regular file); ignored files are listed",
+    );
+  }
   const languageScores = scoreLanguages(files);
   const languages = detectFromScores(languageScores);
 
@@ -162,6 +165,7 @@ export async function survey(repoPath, broker = commandBroker, reporter = consol
     manifest,
   };
   if (incomplete) overview.enumerationIncomplete = true;
+  if (ignoreRulesUnread) overview.ignoreRulesUnread = true;
   if (gitFailed) overview.gitError = true;
   // `ls-files` exiting non-zero inside a repository is a failure too.
   if ((gitTracked && !gitTracked.available) || (!gitTracked && isGit)) {
