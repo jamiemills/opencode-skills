@@ -279,39 +279,265 @@ function startsNewStatement(stream, index) {
   );
 }
 
-// Token indexes that sit inside a typescript `interface` body or `type` alias,
-// where `=>` denotes a function type rather than a function.
+// Words that can precede the type they modify.
+const TYPE_PREFIXES = new Set("keyof typeof readonly unique infer new abstract asserts".split(" "));
+const ANGLE_STEPS = new Map([
+  ["<", 1],
+  ["<<", 2],
+  [">", -1],
+  [">>", -2],
+  [">>>", -3],
+]);
+const TYPE_ARGUMENT_PUNCTUATION = new Set([",", ".", "|", "&", "?", ":", "=", "=>", "-", "..."]);
+const MAX_TYPE_ARGUMENT_TOKENS = 512;
+const MAX_TYPE_NESTING = 64;
+// A `?` followed by one of these is an optional marker, not a ternary.
+const AFTER_OPTIONAL_MARK = new Set([":", ")", ",", ";", "=", ">"]);
+// A `{` preceded by one of these opens an object literal or pattern, not a block.
+const BEFORE_OBJECT = new Set(
+  "= ( , [ ? return || && ?? ... yield await default throw ||= &&= ??= == != === !== + const let var".split(
+    " ",
+  ),
+);
+
+function bracketMatches(stream) {
+  const matches = new Map();
+  const open = [];
+  for (let index = 0; index < stream.length; index++) {
+    const value = stream[index].value;
+    if (OPEN_BRACKETS.has(value)) open.push(index);
+    else if (CLOSE_BRACKETS.has(value) && open.length > 0) matches.set(open.pop(), index);
+  }
+  return matches;
+}
+
+// Reads typescript type expressions out of a token stream. `end(index)` is the
+// index after the type that starts at `index`, or `index` when none does.
+function typeReader(stream) {
+  const matches = bracketMatches(stream);
+  const valueAt = (index) => stream[index]?.value;
+  const sameLine = (index) =>
+    index > 0 && stream[index].line === (stream[index - 1].endLine ?? stream[index - 1].line);
+
+  // Index after the `>` closing the type-argument list opened at `start`.
+  const angles = (start) => {
+    let depth = 0;
+    const limit = Math.min(stream.length, start + MAX_TYPE_ARGUMENT_TOKENS);
+    for (let index = start; index < limit; index++) {
+      const value = stream[index].value;
+      if (ANGLE_STEPS.has(value)) {
+        depth += ANGLE_STEPS.get(value);
+        if (depth <= 0) return depth === 0 ? index + 1 : start;
+      } else if (OPEN_BRACKETS.has(value)) {
+        const close = matches.get(index);
+        if (close === undefined) return start;
+        index = close;
+      } else if (!TYPE_ARGUMENT_PUNCTUATION.has(value) && !NAME_TOKEN_PATTERN.test(value)) {
+        return start;
+      }
+    }
+    return start;
+  };
+
+  // `(` ... `)` before `=>` reads as a parameter list, not a grouped type.
+  const isParameterList = (open, close) =>
+    close === open + 1 ||
+    ["...", "{", "["].includes(valueAt(open + 1)) ||
+    (NAME_TOKEN_PATTERN.test(valueAt(open + 1)) &&
+      [":", ",", "?", ")"].includes(valueAt(open + 2)));
+
+  // A `{` that reads as a type literal rather than a JSX expression or block.
+  const isTypeLiteral = (open) => {
+    const first = valueAt(open + 1) ?? "";
+    if (!NAME_TOKEN_PATTERN.test(first)) return ["}", "[", "(", "<", "-", "+"].includes(first);
+    const second = valueAt(open + 2) ?? "";
+    return (
+      [":", "?", "(", "[", "<", ";", ",", "}"].includes(second) || NAME_TOKEN_PATTERN.test(second)
+    );
+  };
+
+  const unary = (start, nesting) => {
+    let index = start;
+    while (TYPE_PREFIXES.has(valueAt(index)) && NAME_TOKEN_PATTERN.test(valueAt(index + 1) ?? ""))
+      index++;
+    if (valueAt(index) === "new" || valueAt(index) === "abstract") index++;
+    if (valueAt(index) === "<") {
+      const after = angles(index);
+      if (after === index || valueAt(after) !== "(") return start;
+      index = after;
+    }
+    const value = valueAt(index) ?? "";
+    if (value === "(") {
+      const close = matches.get(index);
+      if (close === undefined) return start;
+      if (valueAt(close + 1) === "=>" && isParameterList(index, close)) {
+        const after = end(close + 2, nesting + 1);
+        return after === close + 2 ? start : after;
+      }
+      index = close + 1;
+    } else if (value === "{" || value === "[") {
+      const close = matches.get(index);
+      if (close === undefined || (value === "{" && !isTypeLiteral(index))) return start;
+      index = close + 1;
+    } else if (NAME_TOKEN_PATTERN.test(value)) {
+      index++;
+    } else if (value === "-" && valueAt(index + 1) === NUMBER_TOKEN) {
+      index += 2;
+    } else {
+      return start;
+    }
+    for (;;) {
+      const next = valueAt(index);
+      if (next === "." && NAME_TOKEN_PATTERN.test(valueAt(index + 1) ?? "")) {
+        index += 2;
+      } else if (next === "<" && sameLine(index) && angles(index) !== index) {
+        index = angles(index);
+      } else if (
+        ((next === "[" && sameLine(index)) || (next === "(" && valueAt(index - 1) === "import")) &&
+        matches.has(index)
+      ) {
+        index = matches.get(index) + 1;
+      } else {
+        return index;
+      }
+    }
+  };
+
+  const end = (start, nesting = 0) => {
+    if (nesting > MAX_TYPE_NESTING) return start;
+    const lead = valueAt(start) === "|" || valueAt(start) === "&" ? start + 1 : start;
+    let index = unary(lead, nesting);
+    if (index === lead) return start;
+    while (valueAt(index) === "|" || valueAt(index) === "&") {
+      const next = unary(index + 1, nesting);
+      if (next === index + 1) break;
+      index = next;
+    }
+    if (valueAt(index) === "is") return end(index + 1, nesting + 1);
+    if (valueAt(index) !== "extends") return index;
+    // A constraint, or a conditional type `A extends B ? C : D`.
+    const bound = end(index + 1, nesting + 1);
+    if (valueAt(bound) !== "?") return bound;
+    const whenTrue = end(bound + 1, nesting + 1);
+    return valueAt(whenTrue) === ":" ? end(whenTrue + 1, nesting + 1) : bound;
+  };
+
+  return { end, angles };
+}
+
+// Adds the tokens of every type annotation, `as`/`satisfies` operand and
+// type-argument list to `inside`. A `:` is an annotation unless it closes a
+// ternary, a `case` or statement label, or an object-literal property.
+function addTypescriptAnnotationIndexes(stream, inside) {
+  const types = typeReader(stream);
+  const frames = [{ kind: "block", ternary: 0, isCase: false }];
+  let classHeader = false;
+  let colon = null;
+  const mark = (from, to) => {
+    for (let index = from; index < to; index++) inside.add(index);
+  };
+  for (let index = 0; index < stream.length; index++) {
+    if (inside.has(index)) continue;
+    const value = stream[index].value;
+    const previous = previousTokenValue(stream, index);
+    const next = stream[index + 1]?.value;
+    const frame = frames.at(-1);
+    if (OPEN_BRACKETS.has(value)) {
+      let kind = value;
+      if (value === "{") {
+        if (classHeader) kind = "class";
+        else if (
+          BEFORE_OBJECT.has(previous) ||
+          (previous === ":" && colon === "value") ||
+          (previous === "{" && frame.kind === "object")
+        )
+          kind = "object";
+        else kind = "block";
+        classHeader = false;
+      }
+      frames.push({ kind, ternary: 0, isCase: false });
+    } else if (CLOSE_BRACKETS.has(value)) {
+      if (frames.length > 1) frames.pop();
+    } else if (value === "class") {
+      classHeader = next === "{" || NAME_TOKEN_PATTERN.test(next ?? "");
+    } else if (value === "?") {
+      if (!AFTER_OPTIONAL_MARK.has(next)) frame.ternary++;
+    } else if (value === ";") {
+      frame.ternary = 0;
+      frame.isCase = false;
+    } else if (value === "case" || value === "default") {
+      if (frame.kind === "block" && (value === "case" || next === ":")) frame.isCase = true;
+    } else if (value === ":") {
+      colon = "label";
+      if (previous !== "?" && frame.ternary > 0) {
+        frame.ternary--;
+        colon = "value";
+      } else if (frame.isCase) {
+        frame.isCase = false;
+      } else if (previous !== ")" && frame.kind === "object") {
+        colon = "value";
+      } else if (
+        !(
+          frame.kind === "block" &&
+          ["for", "while", "do", "{"].includes(next) &&
+          [undefined, ";", "{", "}"].includes(stream[index - 2]?.value)
+        )
+      ) {
+        colon = "type";
+        const end = types.end(index + 1);
+        mark(index + 1, end);
+        index = Math.max(index, end - 1);
+      }
+    } else if (value === "type" && NAME_TOKEN_PATTERN.test(next ?? "")) {
+      let equals = index + 2;
+      if (stream[equals]?.value === "<") equals = types.angles(equals);
+      if (stream[equals]?.value === "=") {
+        const end = types.end(equals + 1);
+        mark(index, end);
+        index = end - 1;
+      }
+    } else if (value === "as" || value === "satisfies") {
+      if (previous !== undefined && previous !== "." && next !== ":") {
+        const end = types.end(index + 1);
+        mark(index + 1, end);
+        index = Math.max(index, end - 1);
+      }
+    } else if (value === "<" && NAME_TOKEN_PATTERN.test(previous ?? "")) {
+      const end = types.angles(index);
+      if (end !== index && (stream[end]?.value === "(" || stream[end]?.value === "{")) {
+        mark(index, end);
+        index = end - 1;
+      }
+    }
+  }
+  return inside;
+}
+
+// Token indexes that sit inside a typescript type, where `=>` denotes a
+// function type rather than a function: `interface` bodies, plus the type
+// aliases and annotation positions found above.
 function typescriptTypeIndexes(stream) {
   const inside = new Set();
   let region = null;
   let depth = 0;
   for (let index = 0; index < stream.length; index++) {
     const value = stream[index].value;
-    if (region !== null && region.alias && depth <= region.depth) {
-      if (value === ";" || startsNewStatement(stream, index)) region = null;
-    }
-    if (region === null) {
-      const name = stream[index + 1]?.value;
-      const after = stream[index + 2]?.value;
-      if (value === "interface" && NAME_TOKEN_PATTERN.test(name ?? "")) {
-        region = { alias: false, depth };
-      } else if (
-        value === "type" &&
-        NAME_TOKEN_PATTERN.test(name ?? "") &&
-        (after === "=" || after === "<")
-      ) {
-        region = { alias: true, depth };
-      }
+    if (
+      region === null &&
+      value === "interface" &&
+      NAME_TOKEN_PATTERN.test(stream[index + 1]?.value ?? "")
+    ) {
+      region = { depth };
     }
     if (region !== null) inside.add(index);
     if (OPEN_BRACKETS.has(value)) depth++;
     else if (CLOSE_BRACKETS.has(value)) {
       depth--;
-      const bodyClosed = region?.alias === false && value === "}" && depth === region.depth;
+      const bodyClosed = value === "}" && depth === region?.depth;
       if (region !== null && (depth < region.depth || bodyClosed)) region = null;
     }
   }
-  return inside;
+  return addTypescriptAnnotationIndexes(stream, inside);
 }
 
 // `() => void` followed by one of these can only be a type annotation.
@@ -403,6 +629,12 @@ function functionScopeRanges(stream, source, dialect) {
   // are recognised as method bodies. Returns -1 when no parameter list precedes
   // the brace.
   const paramCloseBeforeBrace = (index) => {
+    // A typescript return type is read as a whole, whatever it contains.
+    let typeStart = index;
+    while (typeIndexes.has(typeStart - 1)) typeStart--;
+    if (stream[typeStart - 1]?.value === ":" && stream[typeStart - 2]?.value === ")") {
+      return typeStart - 2;
+    }
     for (let cursor = index - 1; cursor >= 0; cursor--) {
       const value = stream[cursor].value;
       // Anything between `)` and `{` must be a `:` return-type annotation.
@@ -451,7 +683,10 @@ function functionScopeRanges(stream, source, dialect) {
     const token = stream[index];
     const value = token.value;
 
-    if (arrows.length > 0) endArrows(index);
+    // Types declare no scopes. A token inside a type cannot end an arrow.
+    const typed = typeIndexes.has(index);
+    if (arrows.length > 0 && !(typed && typeIndexes.has(index - 1))) endArrows(index);
+    if (typed) continue;
 
     // Shell `name() {` or `function name {`.
     if (dialect === "shell" && value === ")") {
@@ -531,7 +766,6 @@ function functionScopeRanges(stream, source, dialect) {
         pending = namedHeader(index);
       } else if (value === "=>") {
         const next = stream[index + 1]?.value;
-        if (typeIndexes.has(index)) continue;
         if (dialect === "typescript" && next === "void") {
           if (AFTER_VOID_TYPE.has(stream[index + 2]?.value)) continue;
         }

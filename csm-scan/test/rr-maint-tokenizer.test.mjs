@@ -190,3 +190,86 @@ test("G2-21: a rust trait method declaration opens no scope", () => {
     "trait T {\n    fn area(&self) -> [u8; 2];\n}\nstruct S {\n    cb: fn(u8) -> u8,\n}\nfn z() -> [u8; 2] {\n}\n";
   assert.deepEqual(functionsOf(source, "rust"), [["z", 7, 8, 0]]);
 });
+
+test("G2-20: function types in any annotation position create no functions", () => {
+  const branches = "  if (a) {}\n  for (;;) {}\n  return g;\n}\n";
+  for (const type of [
+    "() => string",
+    "() => Promise<void>",
+    "(x: string) => boolean",
+    "((x: X) => Y) | null",
+    "<T>(x: T) => T[]",
+    "new () => Thing",
+    "() => () => number",
+    "{ run: () => string }",
+    "Map<string, (x: X) => Y>",
+  ]) {
+    const source = `function f(a: number): ${type} {\n${branches}`;
+    assert.deepEqual(functionsOf(source, "typescript"), [["f", 1, 5, 2]], type);
+  }
+  // The `?` of a conditional type still counts as a ternary; only scopes matter here.
+  const conditional = `function f(a: number): T extends () => infer R ? R : never {\n${branches}`;
+  assert.deepEqual(
+    functionsOf(conditional, "typescript").map(([name, from, to]) => [name, from, to]),
+    [["f", 1, 5]],
+  );
+  assert.deepEqual(
+    functionsOf(
+      "class A {\n  m(a: number): (x: string) => boolean {\n    if (a) {}\n    return g;\n  }\n}\n",
+      "typescript",
+    ),
+    [["m", 2, 5, 1]],
+  );
+  assert.deepEqual(
+    functionsOf("function f(xs: A[], p: (x: A) => boolean) {\n  if (xs) {}\n}\n", "typescript"),
+    [["f", 1, 3, 1]],
+  );
+  for (const source of [
+    "class A {\n  cb: (x: string) => number;\n  other?: () => string\n}\n",
+    "const v = w as (a: string) => number;\n",
+    "const v = w satisfies (a: string) => number;\n",
+    "const f: (a: string) => number = other;\n",
+    "let h: ((a: string) => number) | undefined;\n",
+    "declare function g(cb: (e: Error) => boolean): void;\n",
+    "const s = new Set<(e: Error) => boolean>();\n",
+    "const [v, set] = useState<(() => string) | null>(null);\n",
+  ]) {
+    assert.deepEqual(functionsOf(source, "typescript"), [], source);
+  }
+});
+
+test("G2-20: arrows after a colon that is not an annotation are still functions", () => {
+  for (const source of [
+    "const o = { k: (x) => x };\n",
+    "const o = { a: { k: (x) => x } };\n",
+    "call(p, { k: (x) => x });\n",
+    "const v = c ? d : (x) => x;\n",
+    "const v = c ? (d) : (x) => x;\n",
+    "switch (k) {\n  case A: run((x) => x);\n}\n",
+    "switch (k) {\n  default: run((x) => x);\n}\n",
+    "const v = <div style={{ k: (x) => x }} />;\n",
+    "const v = <p>Items: {list.map((x) => x)}</p>;\n",
+    "const f = (a: number): string => a;\n",
+    "const f = (a?: number) => a;\n",
+  ]) {
+    assert.equal(functionsOf(source, "typescript").length, 1, source);
+  }
+});
+
+test("G2-20: a type alias ending in `>` does not swallow the next function", () => {
+  for (const alias of [
+    "type Env = Record<string, string | undefined>",
+    "type P<T = () => void> = { a?: boolean } & Omit<React.Props<typeof B>, 'x'>",
+    "export type M<T> = { readonly [K in keyof T]: () => T[K] }",
+  ]) {
+    const source = `${alias}\n\nfunction list(v: Env): string[] {\n  return v.map((e) => e);\n}\n`;
+    assert.deepEqual(
+      functionsOf(source, "typescript"),
+      [
+        ["list", 3, 5, 0],
+        ["anonymous", 4, 4, 0],
+      ],
+      alias,
+    );
+  }
+});
