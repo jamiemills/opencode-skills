@@ -604,7 +604,7 @@ function detectUnsafe(repoPath, overview, files) {
 // pyproject.toml or from pyrightconfig.json. Bounded raw-text scan; the value
 // is emitted as a token fact (never source text beyond the mode identifier).
 function readPyrightMode(repoPath) {
-  const pyprojectText = readContent(join(repoPath, "pyproject.toml"));
+  const pyprojectText = readContent(join(repoPath, "pyproject.toml"), repoPath);
   if (pyprojectText != null) {
     const header = pyprojectText.match(/^\s*\[tool\.pyright\]\s*$/m);
     if (header) {
@@ -616,7 +616,7 @@ function readPyrightMode(repoPath) {
       }
     }
   }
-  const pyrightConfig = readJSON(join(repoPath, "pyrightconfig.json"));
+  const pyrightConfig = readJSON(join(repoPath, "pyrightconfig.json"), repoPath);
   if (pyrightConfig && typeof pyrightConfig.typeCheckingMode === "string") {
     return pyrightConfig.typeCheckingMode;
   }
@@ -793,7 +793,7 @@ function detectModuleSystem(repoPath, overview) {
   }
 
   // js / ts / fallback
-  const pkg = readJSON(join(repoPath, "package.json"));
+  const pkg = readJSON(join(repoPath, "package.json"), repoPath);
   const pkgType = pkg && pkg.type ? pkg.type : null;
   return {
     packageJsonType: pkgType,
@@ -1401,7 +1401,7 @@ function detectLanguageStandards(repoPath, overview, files) {
   }
 
   if (all.includes("typescript") || languages.includes("TypeScript")) {
-    const pkg = readJSON(join(repoPath, "package.json"));
+    const pkg = readJSON(join(repoPath, "package.json"), repoPath);
     const deps = { ...(pkg && pkg.dependencies), ...(pkg && pkg.devDependencies) };
     const hasTsEslint =
       configProbe(repoPath, [
@@ -1413,7 +1413,7 @@ function detectLanguageStandards(repoPath, overview, files) {
       ]) && Object.keys(deps).some((d) => /@typescript-eslint|typescript-eslint/.test(d));
     if (hasTsEslint) standards.push("@typescript-eslint (TS ESLint)");
     if (Object.keys(deps).some((d) => /typedoc|tsdoc/.test(d))) standards.push("TSDoc");
-    const tsconfig = readJSON(join(repoPath, "tsconfig.json"));
+    const tsconfig = readJSON(join(repoPath, "tsconfig.json"), repoPath);
     if (tsconfig) {
       const strict = tsconfig.compilerOptions && tsconfig.compilerOptions.strict;
       standards.push(strict ? "tsconfig.json (strict mode)" : "tsconfig.json");
@@ -1430,7 +1430,7 @@ function detectLanguageStandards(repoPath, overview, files) {
       "package.json#eslintConfig",
     ]);
     if (hasEslint) standards.push("ESLint");
-    const pkg = readJSON(join(repoPath, "package.json"));
+    const pkg = readJSON(join(repoPath, "package.json"), repoPath);
     const deps = { ...(pkg && pkg.dependencies), ...(pkg && pkg.devDependencies) };
     if (Object.keys(deps).some((d) => /jsdoc/.test(d))) standards.push("JSDoc");
     const hasPrettier = configProbe(repoPath, [

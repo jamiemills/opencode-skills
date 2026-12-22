@@ -11,13 +11,15 @@
 // ESM only. Zero npm deps. node: builtins only.
 // Read-only with respect to the scanned repo.
 
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { commandBroker } from "../shared/command.mjs";
 import { DESCRIPTORS, detectEcosystems, descriptorFor } from "../shared/ecosystem.mjs";
 import { readManifest } from "../shared/manifest.mjs";
 import { extractDeclarations } from "../shared/declarations.mjs";
 import { parseToml } from "../shared/parse.mjs";
+import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
 
 // Lockfile basename -> package manager name. Cross-referenced against each
 // descriptor's `lockfiles` list so detection stays ecosystem-driven.
@@ -59,9 +61,20 @@ const RUNTIME_LIMITS = Object.freeze({
 
 const WORKFLOW_SOURCE_CAP = 16;
 
-function readJSON(path) {
+// Manifests are untrusted input: only a regular file of bounded size that
+// resolves inside the repository is opened (F-03, F-07).
+const MANIFEST_BYTE_LIMIT = 4 * 1024 * 1024;
+
+function readManifestText(repoPath, file) {
+  return readBoundedFile(join(repoPath, file), {
+    byteLimit: MANIFEST_BYTE_LIMIT,
+    containmentRoot: repoPath,
+  });
+}
+
+function readJSON(repoPath, file) {
   try {
-    return JSON.parse(readFileSync(path, "utf-8"));
+    return JSON.parse(readManifestText(repoPath, file));
   } catch {
     return null;
   }
@@ -69,7 +82,8 @@ function readJSON(path) {
 
 function readToml(repoPath, file) {
   try {
-    return parseToml(readFileSync(join(repoPath, file), "utf-8"));
+    const text = readManifestText(repoPath, file);
+    return text === null ? null : parseToml(text);
   } catch {
     return null;
   }
@@ -381,8 +395,7 @@ function derivePackageManager(overview, repoPath, ecosystems) {
 
 export async function scan(repoPath, overview, broker = commandBroker) {
   const ov = overview || {};
-  const pkgPath = join(repoPath, "package.json");
-  const pkg = readJSON(pkgPath);
+  const pkg = readJSON(repoPath, "package.json");
 
   const manifest = ov.manifest || readManifest(repoPath);
   const ecosystems = resolveEcosystems(ov, repoPath);
@@ -414,7 +427,11 @@ export async function scan(repoPath, overview, broker = commandBroker) {
   const keyDeps = Object.keys(deps).slice(0, 30);
   const keyDevDeps = Object.keys(devDeps).slice(0, 30);
 
-  const scripts = (pkg && pkg.scripts) || {};
+  // Command bodies can carry credentials: only their safe projection leaves
+  // this function (G2-04).
+  const scripts = Object.fromEntries(
+    Object.entries((pkg && pkg.scripts) || {}).map(([name, body]) => [name, projectCommand(body)]),
+  );
 
   const hasDocker = [...CONTAINER_PATHS, ...COMPOSE_PATHS].some((path) =>
     existsSync(join(repoPath, path)),

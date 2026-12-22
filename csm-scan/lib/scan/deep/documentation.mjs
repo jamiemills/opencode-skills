@@ -269,7 +269,7 @@ function computeCommentRatio(repoPath, overview, files) {
     if (!desc) continue;
     const subset = filterByExt(files, desc.extensions).slice(0, COMMENT_FILES_PER_ECO);
     for (const f of subset) {
-      const content = readFile(join(repoPath, f));
+      const content = readFile(join(repoPath, f), repoPath);
       if (!content) continue;
       const r = countComments(content, eco);
       commentLines += r.commentLines;
@@ -312,7 +312,7 @@ function detectPythonDocstringDialect(repoPath, overview, files) {
   const pyFiles = filterByExt(files, [".py", ".pyi"]).slice(0, COMMENT_FILES_PER_ECO);
   const totals = { google: 0, numpy: 0, sphinx: 0, rest: 0 };
   for (const f of pyFiles) {
-    const content = readFile(join(repoPath, f));
+    const content = readFile(join(repoPath, f), repoPath);
     if (!content) continue;
     const c = classifyPythonDocstring(content);
     for (const k of Object.keys(totals)) totals[k] += c[k];
@@ -359,7 +359,7 @@ function detectDocStyle(repoPath, overview, files) {
     const subset = filterByExt(files, desc.extensions).slice(0, COMMENT_FILES_PER_ECO);
     result.filesAnalyzed += subset.length;
     for (const f of subset) {
-      const content = readFile(join(repoPath, f));
+      const content = readFile(join(repoPath, f), repoPath);
       if (!content) continue;
       const r = classifyDocBlocks(content, eco === "typescript");
       result.jsdocBlocks += r.jsdoc;
@@ -583,7 +583,7 @@ export async function scan(repoPath, overview, broker = commandBroker) {
 
   let todoCount = 0;
   for (const file of files.slice(0, TODO_FILE_LIMIT)) {
-    const content = readFile(join(repoPath, file));
+    const content = readFile(join(repoPath, file), repoPath);
     if (content == null || content.length > TODO_BYTE_LIMIT) continue;
     if (/TODO|FIXME|HACK|XXX/i.test(content)) todoCount++;
   }

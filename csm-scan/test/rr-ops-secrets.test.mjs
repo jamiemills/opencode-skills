@@ -36,6 +36,36 @@ test("G2-04: config and testing findings carry no script bodies", async () => {
   );
 });
 
+test("G2-04: stack findings carry projected script bodies only", async () => {
+  await withFixture(
+    "rr-ops-stack-scripts",
+    { "package.json": JSON.stringify({ name: "x", scripts: SCRIPTS }) },
+    async (dir) => {
+      const stack = await runScanner(deep("stack"), dir, { files: ["package.json"] });
+      const json = JSON.stringify(stack);
+      assert.ok(!json.includes(PLANTED), `planted value leaked: ${json}`);
+      assert.deepEqual(Object.keys(stack.findings.scripts), Object.keys(SCRIPTS));
+      assert.equal(stack.findings.scripts.lint, SCRIPTS.lint);
+    },
+  );
+});
+
+test("G2-04: a package.json symlinked outside the repository yields no stack scripts", async () => {
+  const outside = makeFixture("rr-ops-stack-outside", {
+    "package.json": JSON.stringify({ name: "outside", scripts: { lint: "eslint ." } }),
+  });
+  try {
+    await withFixture("rr-ops-stack-link", { "README.md": "x\n" }, async (dir) => {
+      fs.symlinkSync(path.join(outside, "package.json"), path.join(dir, "package.json"));
+      const stack = await runScanner(deep("stack"), dir, { files: ["package.json"] });
+      assert.deepEqual(stack.findings.scripts, {});
+      assert.equal(stack.findings.hasPackageJson, false);
+    });
+  } finally {
+    cleanupFixture(outside);
+  }
+});
+
 test("G2-04: operations findings carry no Procfile command bodies", async () => {
   const procfile =
     `web: DB_PASSWORD=${PLANTED}a node server.js --admin-pass=${PLANTED}b\n` +

@@ -27,7 +27,7 @@
 //
 // ESM only. Zero npm deps. node: builtins only. Read-only.
 
-import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { descriptorFor, detectEcosystems } from "../shared/ecosystem.mjs";
 import { readManifest } from "../shared/manifest.mjs";
@@ -57,12 +57,12 @@ import { readBoundedFile } from "../shared/reads.mjs";
 // Low-level helpers
 // ---------------------------------------------------------------------------
 
-function readContent(absPath) {
-  try {
-    return readFileSync(absPath, "utf-8");
-  } catch {
-    return null;
-  }
+// Repository files are untrusted: only a regular file of bounded size that
+// resolves inside the repository is opened (F-03, F-07).
+const READ_BYTE_LIMIT = 4 * 1024 * 1024;
+
+function readContent(repoPath, absPath) {
+  return readBoundedFile(absPath, { byteLimit: READ_BYTE_LIMIT, containmentRoot: repoPath });
 }
 function toPosix(p) {
   return String(p).replace(/\\/g, "/");
@@ -97,17 +97,18 @@ function slug(s) {
   return String(s).replace(/[^a-zA-Z0-9]/g, "");
 }
 
-function readJson(path) {
+function readJson(repoPath, path) {
   try {
-    return JSON.parse(readFileSync(path, "utf-8"));
+    return JSON.parse(readContent(repoPath, path));
   } catch {
     return null;
   }
 }
 
-function readCargo(path) {
+function readCargo(repoPath, path) {
   try {
-    return parseToml(readFileSync(path, "utf-8"));
+    const content = readContent(repoPath, path);
+    return content === null ? null : parseToml(content);
   } catch {
     return null;
   }
@@ -378,8 +379,8 @@ function probeJs(baseAbs) {
 }
 
 // "." / ".." / "dir/" name a directory: its package.json `main`, then index.
-function probeJsDirectory(dirAbs) {
-  const main = readJson(join(dirAbs, "package.json"))?.main;
+function probeJsDirectory(repoPath, dirAbs) {
+  const main = readJson(repoPath, join(dirAbs, "package.json"))?.main;
   if (typeof main === "string") {
     const cand = probeJs(join(dirAbs, main));
     if (cand) return cand;
@@ -505,7 +506,7 @@ function resolveJsRelative(file, imp, repoPath) {
   const fromDir = dirname(join(repoPath, file));
   const base = join(fromDir, imp);
   if (/(?:^|\/)\.{0,2}$/.test(imp)) {
-    const index = probeJsDirectory(base.replace(/\/$/, ""));
+    const index = probeJsDirectory(repoPath, base.replace(/\/$/, ""));
     return index ? toRel(repoPath, index) : null;
   }
   let cand = probeJs(base);
@@ -523,7 +524,7 @@ function readAliasConfig(repoPath) {
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     const p = join(repoPath, name);
     if (!existsSync(p)) continue;
-    const cfg = readJsonc(p);
+    const cfg = readJsonc(p, { containmentRoot: repoPath });
     const co = cfg && cfg.compilerOptions;
     if (!co || !co.paths || typeof co.paths !== "object") continue;
     const baseUrl = typeof co.baseUrl === "string" ? co.baseUrl : "";
@@ -600,7 +601,7 @@ function buildWorkspaceMap(repoPath, manifest) {
   const pats = Array.isArray(ws) ? ws : ws && Array.isArray(ws.packages) ? ws.packages : [];
   const map = new Map();
   for (const d of expandRepositoryDirectoryPatterns(repoPath, pats, { marker: "package.json" })) {
-    const pkg = readJson(join(repoPath, d, "package.json"));
+    const pkg = readJson(repoPath, join(repoPath, d, "package.json"));
     if (!pkg || !pkg.name) continue;
     const entry = resolveWorkspaceEntry({ pkg, dir: d }, repoPath);
     if (entry) map.set(pkg.name, entry);
@@ -642,7 +643,7 @@ function buildRustContext(repoPath, manifest) {
     if (existsSync(join(repoPath, "src/lib.rs"))) addLocalCrate(rootName, "src/lib.rs");
     else if (existsSync(join(repoPath, "src/main.rs"))) addLocalCrate(rootName, "src/main.rs");
   }
-  const rootCargo = readCargo(join(repoPath, "Cargo.toml"));
+  const rootCargo = readCargo(repoPath, join(repoPath, "Cargo.toml"));
   const workspace =
     manifest && manifest.workspace ? manifest.workspace : rootCargo && rootCargo.workspace;
   const members =
@@ -653,7 +654,7 @@ function buildRustContext(repoPath, manifest) {
           marker: "Cargo.toml",
         });
   for (const m of members) {
-    const c = readCargo(join(repoPath, m, "Cargo.toml"));
+    const c = readCargo(repoPath, join(repoPath, m, "Cargo.toml"));
     const name = c && c.package && c.package.name;
     if (!name) continue;
     let p = null;
@@ -851,7 +852,7 @@ const JS_REQUIRE_RE = /\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g;
 function parseImports(filePath, ecosystem, ctx) {
   const desc = descriptorFor(ecosystem);
   if (!desc) return [];
-  const content = readContent(join(ctx.repoPath, filePath));
+  const content = readContent(ctx.repoPath, join(ctx.repoPath, filePath));
   if (!content) return [];
 
   const edges = [];
@@ -1309,7 +1310,7 @@ function extractExports(repoPath, files, maxFiles = 5) {
   for (const file of files.slice(0, maxFiles)) {
     if (isDeclarationFile(file)) continue;
     const ext = extOf(file);
-    const content = readContent(join(repoPath, file));
+    const content = readContent(repoPath, join(repoPath, file));
     if (!content) continue;
     const exports = [];
     const lines = content.split("\n");
@@ -1691,7 +1692,7 @@ export async function analyzeGraphFacts(repoPath, overview, options = {}) {
   for (const file of analyzed) {
     const eco = ecosystemForFile(file, ecosystems.all);
     if (!eco) continue;
-    const content = readContent(join(ctx.repoPath, file));
+    const content = readContent(ctx.repoPath, join(ctx.repoPath, file));
     if (!content) continue;
     for (const indicator of detectDynamicIndicators(content, eco)) {
       indicators.push({ file, ...indicator });
