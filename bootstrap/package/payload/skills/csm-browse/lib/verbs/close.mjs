@@ -47,18 +47,19 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
     failures.push(`stopDaemon: ${e.message}`);
   }
 
+  // While teardown of the gate or inside the container is incomplete, the host
+  // state is the only record a retried close can act on.
+  let teardownClean = true;
+
   try {
     if (publicPort) {
       await killGate(publicPort);
       removed.push("gate");
     }
   } catch (e) {
+    teardownClean = false;
     failures.push(`killGate: ${e.message}`);
   }
-
-  // While teardown inside the container is incomplete, the host state is the
-  // only record a retried close can act on.
-  let containerClean = true;
 
   try {
     if (containerSessDir) {
@@ -66,7 +67,7 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
       removed.push("chromium");
     }
   } catch (e) {
-    containerClean = false;
+    teardownClean = false;
     failures.push(`killInstance: ${e.message}`);
   }
 
@@ -76,7 +77,7 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
       removed.push("container-dir");
     }
   } catch (e) {
-    containerClean = false;
+    teardownClean = false;
     failures.push(`removeContainerSession: ${e.message}`);
   }
 
@@ -90,7 +91,7 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
     failures.push(`revokeToken: ${e.message}`);
   }
 
-  if (containerClean) {
+  if (teardownClean) {
     try {
       await removeHostSession(hostSessionDir);
       removed.push("host-dir");

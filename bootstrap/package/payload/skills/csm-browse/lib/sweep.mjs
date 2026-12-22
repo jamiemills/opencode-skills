@@ -119,6 +119,8 @@ export async function sweep({
 }) {
   await prepareRuntimeRoot(SESSIONS_ROOT);
   const swept = [];
+  // Sessions whose teardown failed: their host state is kept for a retry.
+  const failed = [];
   const ageMs = ageMinutes * 60 * 1000;
 
   let hostDirs = [];
@@ -201,19 +203,21 @@ export async function sweep({
       continue;
     }
 
+    const errors = [];
+    const attempt = async (step, action) => {
+      try {
+        await action();
+      } catch (e) {
+        errors.push(`${step}: ${e.message}`);
+      }
+    };
     await stopDaemon(sDir, sid);
     await killHostFfmpeg(sDir);
     try {
       await cleanArtifactTemps(sDir);
     } catch {}
-    try {
-      await killInstance(containerName, containerSessionDir(sid));
-    } catch {}
-    if (publicPort) {
-      try {
-        await killGate(publicPort);
-      } catch {}
-    }
+    await attempt("killInstance", () => killInstance(containerName, containerSessionDir(sid)));
+    if (publicPort) await attempt("killGate", () => killGate(publicPort));
     // Fail-closed revocation BEFORE the dir is removed: if removeHostSession
     // fails, the persisted state must not retain a usable credential.
     if (state) {
@@ -222,12 +226,14 @@ export async function sweep({
         await saveState(sid, state);
       } catch {}
     }
-    try {
-      await removeContainerSession(containerName, containerSessionDir(sid));
-    } catch {}
-    try {
-      await removeHostSession(sDir);
-    } catch {}
+    await attempt("removeContainerSession", () =>
+      removeContainerSession(containerName, containerSessionDir(sid)),
+    );
+    if (errors.length === 0) await attempt("removeHostSession", () => removeHostSession(sDir));
+    if (errors.length > 0) {
+      failed.push(`${label} kept: ${errors.join("; ")}`);
+      continue;
+    }
     swept.push(label);
   }
 
@@ -510,5 +516,5 @@ export async function sweep({
     } catch {}
   }
 
-  return { swept, skipped: hostDirs.length };
+  return { swept, failed, skipped: hostDirs.length };
 }
