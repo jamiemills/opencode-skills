@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { scanDeploymentTopology } from "../lib/scan/deep/deployment/scanner.mjs";
 import { git, reasons, scanRepo, temp } from "./helpers/rr-g1-pipeline.mjs";
 
 const PY = (name) => `def ${name}(a):\n    if a:\n        return 1\n    return 0\n`;
@@ -88,5 +89,68 @@ for (const [label, name, dimension] of [
     assert.deepEqual(reasons(entry), ["UNREPRESENTABLE_PATH"]);
     assert.equal(entry.confidence, "incomplete");
     assert.ok(entry.coverage < 100);
+  });
+}
+
+const MANIFEST =
+  "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n        - name: c\n          image: x:1\n";
+
+for (const [label, name] of [
+  ["a space", "k8s/My Deploy.yaml"],
+  ["a backslash", "k8s/a\\b.tf"],
+]) {
+  test(`G2-01 a deployment candidate with ${label} is omitted, not fatal`, async (t) => {
+    const repo = temp(t, { "k8s/ok.yaml": MANIFEST, [name]: MANIFEST });
+    const { searchSpace } = await scanDeploymentTopology({
+      root: repo,
+      files: ["k8s/ok.yaml", name],
+    });
+    assert.equal(searchSpace.omittedCount, 1);
+    assert.equal(searchSpace.complete, false);
+    assert.equal(searchSpace.capped, true);
+
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    const { dimensions } = await scanRepo(t, repo);
+    const entry = dimensions.deployment;
+    assert.ok(!reasons(entry).includes("SCANNER_FAILURE"));
+    assert.ok(JSON.stringify(entry.findings).includes("k8s/ok.yaml"));
+    assert.ok(reasons(entry).includes("UNREPRESENTABLE_PATH"));
+    assert.equal(entry.findings.searchSpace.omittedCount, 1);
+    assert.equal(entry.findings.searchSpace.complete, false);
+    assert.equal(entry.findings.searchSpace.capped, true);
+    assert.equal(entry.confidence, "incomplete");
+    assert.ok(entry.coverage < 100);
+  });
+}
+
+for (const name of [
+  "k8s/token=abc.yaml",
+  "@acme/k8s/a.yaml",
+  "k8s/a@b.example.yaml",
+  "token=abc/Dockerfile",
+  "token=abc/package.json",
+  "token=abc/LICENSE",
+]) {
+  test(`X-G2a-1b a name the privacy gate refuses is omitted: ${name}`, async (t) => {
+    const repo = temp(t, {
+      "k8s/ok.yaml": MANIFEST,
+      "k8s/token-service.yaml": MANIFEST,
+      "src/ok.py": PY("kept"),
+      [name]: MANIFEST,
+    });
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    const { dimensions, payload } = await scanRepo(t, repo);
+    const found = JSON.stringify(dimensions.deployment.findings);
+    assert.ok(found.includes("k8s/ok.yaml") && found.includes("k8s/token-service.yaml"));
+    assert.deepEqual(functionNames(dimensions.maintainability), ["kept"]);
+    for (const entry of Object.values(dimensions)) {
+      if (["conventions", "documentation", "stack", "structure"].includes(entry.dimension))
+        continue;
+      assert.ok(!JSON.stringify(entry).includes(name), entry.dimension);
+      assert.ok(!reasons(entry).includes("SCANNER_FAILURE"), entry.dimension);
+    }
+    assert.ok(payload);
   });
 }
