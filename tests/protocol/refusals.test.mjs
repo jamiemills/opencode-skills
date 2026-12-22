@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -42,7 +52,7 @@ const runProtocol = async (input) => {
 };
 
 test("missing npx or file-write capability refuses before any mutation", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -69,7 +79,7 @@ test("missing npx or file-write capability refuses before any mutation", async (
 });
 
 test("payload index schema mismatch refuses as unsupported format", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const index = await loadIndex();
@@ -95,7 +105,7 @@ test("payload index schema mismatch refuses as unsupported format", async () => 
 });
 
 test("shell-bearing steps refuse as malicious with zero mutation", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const envelope = await loadEnvelope();
@@ -126,7 +136,7 @@ test("shell-bearing steps refuse as malicious with zero mutation", async () => {
 });
 
 test("symlinked destination path component refuses with zero mutation", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const real = join(sandbox, "real");
@@ -150,7 +160,7 @@ test("symlinked destination path component refuses with zero mutation", async ()
 });
 
 test("traversal or duplicate payload index entries refuse before any copy", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const schema = await loadReportSchema();
@@ -193,7 +203,7 @@ test("traversal or duplicate payload index entries refuse before any copy", asyn
 });
 
 test("unplannable destinations refuse with no destination", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const schema = await loadReportSchema();
@@ -220,7 +230,7 @@ test("unplannable destinations refuse with no destination", async () => {
 });
 
 test("untrusted envelopes refuse at trust before any mutation", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const schema = await loadReportSchema();
@@ -252,7 +262,7 @@ test("untrusted envelopes refuse at trust before any mutation", async () => {
 });
 
 test("missing sandbox or out-of-scope placed entry refuses at materialize", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const schema = await loadReportSchema();
@@ -283,7 +293,7 @@ test("missing sandbox or out-of-scope placed entry refuses at materialize", asyn
 });
 
 test("modified existing destination refuses unmanaged and replaces managed with rollback reported", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const schema = await loadReportSchema();

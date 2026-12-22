@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -40,7 +40,7 @@ async function waitFor(predicate, { what, timeoutMs = 60_000, everyMs = 25 } = {
 }
 
 test("two concurrent CLI packs of one output root: exactly one wins, the other fails fast", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pack-concurrency-"));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pack-concurrency-")));
   try {
     const winner = runPack(root);
     await waitFor(
@@ -68,7 +68,7 @@ test("two concurrent CLI packs of one output root: exactly one wins, the other f
 });
 
 test("a stale lock fails the next pack with a clear message and a retry succeeds after removal", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pack-concurrency-"));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pack-concurrency-")));
   try {
     const staleClaim = {
       format: "csm-pack-lock/1",
@@ -91,7 +91,7 @@ test("a stale lock fails the next pack with a clear message and a retry succeeds
 });
 
 test("sequential double packs stay green and leave no lock behind", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pack-concurrency-"));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pack-concurrency-")));
   try {
     const first = await runPack(root);
     assert.equal(first.status, 0, `first pack failed: ${first.stderr}`);

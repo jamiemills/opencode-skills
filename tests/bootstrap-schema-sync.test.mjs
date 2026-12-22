@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,9 +15,10 @@ const root = join(import.meta.dirname, "..");
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 test("foundation mapping generates byte-identical canonical/bootstrap files and indexed hashes", async () => {
-  const outputRoot = await mkdtemp(join(tmpdir(), "csm-bootstrap-sync-"));
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-sync-")));
+  let result;
   try {
-    const result = await packBootstrap({ outputRoot });
+    result = await packBootstrap({ outputRoot });
     const entries = await expandMapping();
     const index = JSON.parse(await readFile(join(outputRoot, "payload-index.json"), "utf8"));
     const indexed = new Map(
@@ -35,6 +36,7 @@ test("foundation mapping generates byte-identical canonical/bootstrap files and 
       assert.equal(generated.length, indexedEntry?.bytes, entry.dest);
     }
   } finally {
+    if (result) await rm(result.dir, { recursive: true, force: true });
     await rm(outputRoot, { recursive: true, force: true });
   }
 });
@@ -60,9 +62,9 @@ test("committed csm-orchestrate payload mirrors canonical source and registry en
 });
 
 test("isolated packaging preserves the canonical bootstrap manifest and fixed binary", async () => {
-  const outputRoot = await mkdtemp(join(tmpdir(), "csm-bootstrap-input-parity-"));
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-input-parity-")));
   try {
-    await packBootstrap({ outputRoot });
+    await rm((await packBootstrap({ outputRoot })).dir, { recursive: true, force: true });
     for (const relativePath of ["package.json", "package/bin/csm-skills-bootstrap.js"]) {
       const canonical = await readFile(join(root, "bootstrap", relativePath));
       const generated = await readFile(join(outputRoot, relativePath));
@@ -74,9 +76,9 @@ test("isolated packaging preserves the canonical bootstrap manifest and fixed bi
 });
 
 test("parity verification fails closed on missing and mismatched generated files", async () => {
-  const outputRoot = await mkdtemp(join(tmpdir(), "csm-bootstrap-parity-"));
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-parity-")));
   try {
-    await packBootstrap({ outputRoot });
+    await rm((await packBootstrap({ outputRoot })).dir, { recursive: true, force: true });
     const entries = await expandMapping();
     const foundation = entries.find(({ src }) => src === "lib/schema-runtime/index.mjs");
     const generatedPath = join(outputRoot, "package", foundation.dest);

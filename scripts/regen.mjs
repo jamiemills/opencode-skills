@@ -14,7 +14,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -171,8 +171,10 @@ async function main() {
 let isMain = false;
 if (process.argv[1]) {
   try {
-    const self = resolve(fileURLToPath(import.meta.url));
-    const invoked = resolve(process.argv[1]);
+    // Compare real paths: through a symlinked checkout path a lexical match
+    // fails and the command would exit 0 having done nothing.
+    const self = realpathSync(fileURLToPath(import.meta.url));
+    const invoked = realpathSync(resolve(process.argv[1]));
     isMain = self === invoked;
   } catch {
     isMain = false;

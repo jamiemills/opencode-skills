@@ -28,8 +28,9 @@ function trackedDirs(tracked) {
   return dirs;
 }
 
-// Copies the committed (tracked) file set into a git-less temp copy, so the
-// idempotence run never touches this checkout's tree.
+// Copies the committed (tracked) file set into a temp copy, so the idempotence
+// run never touches this checkout's tree. The caller makes it a git checkout:
+// the packer ships only what git tracks.
 function cloneTracked(dest, tracked) {
   const dirs = trackedDirs(tracked);
   fs.cpSync(REPO, dest, {
@@ -96,6 +97,11 @@ test("regenerating twice in a temp copy leaves generated artifacts identical", a
   const generators = regenPlan(copy).filter((step) => step.id !== "fmt");
   try {
     cloneTracked(copy, tracked);
+    for (const args of [
+      ["init", "-q"],
+      ["add", "-A"],
+    ])
+      assert.equal(spawnSync("git", args, { cwd: copy }).status, 0, `git ${args[0]} failed`);
     await symlink(join(REPO, "node_modules"), join(copy, "node_modules"), "dir");
 
     runRegen({ root: copy, steps: generators, stdio: "pipe" });

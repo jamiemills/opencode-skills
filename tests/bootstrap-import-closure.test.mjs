@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import test from "node:test";
@@ -28,9 +28,9 @@ function resolveLocalImport(from, specifier) {
 }
 
 test("generated payload has a closed local import graph and reachable registry schemas", async () => {
-  const outputRoot = await mkdtemp(join(tmpdir(), "csm-bootstrap-closure-"));
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-closure-")));
   try {
-    await packBootstrap({ outputRoot });
+    await rm((await packBootstrap({ outputRoot })).dir, { recursive: true, force: true });
     const payload = join(outputRoot, "package", "payload");
     const files = await walk(payload);
     const modules = files.filter((file) => file.endsWith(".mjs"));
@@ -76,13 +76,13 @@ test("generated payload has a closed local import graph and reachable registry s
 });
 
 test("generated entrypoints import in isolation without mutating canonical files", async () => {
-  const outputRoot = await mkdtemp(join(tmpdir(), "csm-bootstrap-imports-"));
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-imports-")));
   const before = new Map();
   try {
     for (const entry of await expandMapping()) {
       if (entry.dest.endsWith(".mjs")) before.set(entry.src, await readFile(join(root, entry.src)));
     }
-    await packBootstrap({ outputRoot });
+    await rm((await packBootstrap({ outputRoot })).dir, { recursive: true, force: true });
     const payload = join(outputRoot, "package", "payload");
     const nodeModules = join(root, "node_modules");
     const isolatedModules = join(outputRoot, "node_modules");
@@ -138,9 +138,10 @@ test("payload rewriting only changes local import specifiers", () => {
 });
 
 test("canonical mappings and generated payload index have identical path sets", async () => {
-  const outputRoot = await mkdtemp(join(tmpdir(), "csm-bootstrap-index-"));
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-index-")));
+  let result;
   try {
-    const result = await packBootstrap({ outputRoot });
+    result = await packBootstrap({ outputRoot });
     const index = JSON.parse(await readFile(join(outputRoot, "payload-index.json"), "utf8"));
     const indexed = new Set(
       [...Object.values(index.classes).flat(), index.fixedBin].map((entry) => entry.path),
@@ -150,6 +151,7 @@ test("canonical mappings and generated payload index have identical path sets", 
       new Set(["package.json", "payload-index.json", ...indexed].map((path) => `package/${path}`)),
     );
   } finally {
+    if (result) await rm(result.dir, { recursive: true, force: true });
     await rm(outputRoot, { recursive: true, force: true });
   }
 });

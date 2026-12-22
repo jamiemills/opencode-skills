@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -55,7 +65,7 @@ test("packer keeps npm tarball filenames inside its staging directory", () => {
 });
 
 test("packer refuses symlink sources and does not stage their target", async () => {
-  const dir = await mkdtemp("/tmp/csm-pack-source-");
+  const dir = await realpath(await mkdtemp("/tmp/csm-pack-source-"));
   try {
     const target = join(dir, "target.txt");
     const source = join(dir, "source.txt");
@@ -70,7 +80,7 @@ test("packer refuses symlink sources and does not stage their target", async () 
 });
 
 test("packer refuses an output-root symlink without modifying canonical bootstrap", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "csm-pack-output-link-"));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "csm-pack-output-link-")));
   const before = await readFile(join(bootstrapDir, "payload-index.json"));
   try {
     const outputRoot = join(dir, "output");
@@ -100,7 +110,7 @@ test("packer refuses a nested source output root without mutation", async () => 
 });
 
 test("packer refuses a symlinked destination parent inside an isolated output root", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "csm-pack-destination-link-"));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "csm-pack-destination-link-")));
   const outputRoot = join(dir, "output");
   const escapeRoot = join(dir, "escape");
   try {
@@ -118,8 +128,8 @@ test("two isolated packs are deterministic and the packed artifact passes the au
   const dirs = [];
   const originalUmask = process.umask(0o022);
   try {
-    const firstRoot = await mkdtemp(join(tmpdir(), "csm-pack-output-"));
-    const secondRoot = await mkdtemp(join(tmpdir(), "csm-pack-output-"));
+    const firstRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-pack-output-")));
+    const secondRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-pack-output-")));
     dirs.push(firstRoot, secondRoot);
     const first = await packBootstrap({ outputRoot: firstRoot });
     const second = await packBootstrap({ outputRoot: secondRoot });

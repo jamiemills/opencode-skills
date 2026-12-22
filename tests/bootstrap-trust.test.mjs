@@ -864,3 +864,114 @@ test("T007: shipped payload verifier rejects path and entry metadata drift", asy
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// J-03: the rejections below are asserted against the INSTALLER that ships, not
+// the test-side engine. Each case is otherwise acceptable, so disabling that
+// one check in the bin turns its verdict into a different code or into "ok".
+async function withShippedPackage(run) {
+  const dir = await mkdtemp("/tmp/csm-bootstrap-reject-");
+  await chmod(dir, 0o700);
+  try {
+    await execFileAsync("tar", ["-xf", packHolder.value.tarball, "-C", dir]);
+    const packageDir = join(dir, "package");
+    const bin = join(packageDir, "bin", "csm-skills-bootstrap.js");
+    const verdict = async (envelope) => {
+      const path = join(dir, "envelope.json");
+      await writeFile(path, JSON.stringify(envelope));
+      const out = await execFileAsync(process.execPath, [bin, "verify", path], {
+        encoding: "utf8",
+      }).catch((error) => ({ stdout: error.stdout, code: error.code }));
+      const { verification } = JSON.parse(out.stdout);
+      assert.equal(verification.ok, out.code === undefined, "exit status must match the verdict");
+      return verification.ok ? "OK" : verification.code;
+    };
+    const envelope = await loadBoundFixture(join(packageDir, "payload-index.json"));
+    await run({ bin, envelope, verdict });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const boundaryChanges = (envelope) => [
+  ["wrong audience", { audience: "other-agent" }, "WRONG_AUDIENCE"],
+  ["expired envelope", { expires_at: "2026-01-01T00:00:00.000Z" }, "EXPIRED"],
+  ["revoked key", { key: { ...envelope.key, id: "revoked-fixture" } }, "REVOKED_KEY"],
+];
+
+test("J-03: the shipped installer rejects a wrong audience, an expired envelope and a revoked key", async () => {
+  await withShippedPackage(async ({ envelope, verdict }) => {
+    assert.equal(await verdict(envelope), "OK", "control envelope must be accepted");
+    for (const [name, changes, expected] of boundaryChanges(envelope))
+      assert.equal(await verdict({ ...envelope, ...changes }), expected, name);
+    const forged = {
+      ...envelope,
+      signature: { algorithm: "Ed25519", value: Buffer.alloc(64, 1).toString("base64") },
+    };
+    assert.equal(await verdict(forged), "BAD_SIGNATURE", "forged signature");
+  });
+});
+
+test("J-03: the shipped installer verifies Ed25519 signatures and refuses tampering after signing", async () => {
+  await withShippedPackage(async ({ bin, envelope, verdict }) => {
+    // The fixture private key is not in the repo, so trust an ephemeral key in
+    // this extracted copy of the installer; only the embedded keyring changes.
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" });
+    const fingerprint = digest(spki);
+    const entry = {
+      algorithm: "Ed25519",
+      public_key_der_base64: spki.toString("base64"),
+      fingerprint,
+      not_before: "2026-01-01T00:00:00.000Z",
+      not_after: "2099-01-01T00:00:00.000Z",
+    };
+    const keyring = {
+      schema: "csm-bootstrap-keyring/1",
+      environment: "test-fixture-only",
+      production_use: false,
+      keys: [
+        { id: "ephemeral", ...entry, revoked: false },
+        { id: "revoked-fixture", ...entry, revoked: true },
+      ],
+    };
+    const source = await readFile(bin, "utf8");
+    const patched = source.replace(
+      /const KEYRING_JSON = `[\s\S]*?`;/,
+      () => `const KEYRING_JSON = \`${JSON.stringify(keyring)}\`;`,
+    );
+    assert.notEqual(patched, source, "installer keyring literal not found");
+    await writeFile(bin, patched);
+
+    const signed = (candidate) => ({
+      ...candidate,
+      signature: {
+        algorithm: "Ed25519",
+        value: sign(null, Buffer.from(canonicalJson(policyToSign(candidate))), privateKey).toString(
+          "base64",
+        ),
+      },
+    });
+    const base = { ...envelope, key: { id: "ephemeral", fingerprint, algorithm: "Ed25519" } };
+    const good = signed(base);
+    assert.equal(await verdict(good), "OK", "a correctly signed envelope must be accepted");
+
+    const flipped = Buffer.from(good.signature.value, "base64");
+    flipped[0] ^= 1;
+    assert.equal(
+      await verdict({
+        ...good,
+        signature: { ...good.signature, value: flipped.toString("base64") },
+      }),
+      "BAD_SIGNATURE",
+      "one flipped signature bit",
+    );
+    // Still passes every non-cryptographic check, so only verify() can refuse it.
+    assert.equal(
+      await verdict({ ...good, expires_at: "2098-01-01T00:00:00.000Z" }),
+      "BAD_SIGNATURE",
+      "expiry extended after signing",
+    );
+    for (const [name, changes, expected] of boundaryChanges(base))
+      assert.equal(await verdict(signed({ ...base, ...changes })), expected, `signed ${name}`);
+  });
+});

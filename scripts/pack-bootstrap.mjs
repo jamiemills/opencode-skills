@@ -13,12 +13,14 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rm,
   rmdir,
   stat,
   utimes,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -335,20 +337,101 @@ async function walk(dir, prefix = "") {
     const rel = prefix ? join(prefix, entry.name) : entry.name;
     if (entry.isDirectory()) out.push(...(await walk(join(dir, entry.name), rel)));
     else if (entry.isFile()) out.push(rel);
+    else throw new Error(`pack refused: not a regular file: ${join(dir, entry.name)}`);
   }
   return out;
 }
 
+// The shippable set is git's tracked set, never a filesystem walk: an ignored
+// or scratch file in a source directory must not reach the published tarball.
+async function gitFiles(selection, paths) {
+  // Ambient variables (hooks set them) must not point git at another tree.
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", root, "ls-files", "-z", ...selection, "--", ...paths.map(toPosix)],
+      { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 },
+    );
+    return [...new Set(stdout.split("\0").filter(Boolean))];
+  } catch (error) {
+    throw new Error(`pack refused: cannot list tracked sources in ${root}: ${error.message}`, {
+      cause: error,
+    });
+  }
+}
+
+// Every component below the checkout root must be real, and the leaf a regular
+// file: a symlinked or vanished source is an error, never a silent omission.
+async function assertRegularSource(rel) {
+  let current = root;
+  let info;
+  for (const component of rel.split("/")) {
+    current = join(current, component);
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      throw new Error(`pack refused: tracked source is missing: ${rel}`, { cause: error });
+    }
+    if (info.isSymbolicLink())
+      throw new Error(`pack refused: symlinked source path: ${rel} (at ${current})`);
+  }
+  if (!info.isFile()) throw new Error(`pack refused: source is not a regular file: ${rel}`);
+}
+
+const reportedExclusions = new Set();
+// Finder metadata is never a source, whether or not git ignores it.
+const isNoise = (rel) => rel === ".DS_Store" || rel.endsWith("/.DS_Store");
+
+// Returns the tracked files under `paths` (repo-relative). Untracked files that
+// git does not ignore refuse the pack, because they may be new sources someone
+// forgot to add; ignored files are left out and named on stderr.
+async function listSources(paths) {
+  const [tracked, untracked, ignored] = await Promise.all([
+    gitFiles(["--cached"], paths),
+    gitFiles(["--others", "--exclude-standard"], paths),
+    gitFiles(["--others", "--ignored", "--exclude-standard"], paths),
+  ]);
+  const unknown = untracked.filter((rel) => !isNoise(rel));
+  if (unknown.length > 0)
+    throw new Error(
+      `pack refused: untracked files in mapped sources (git add them, or remove them): ${unknown.join(", ")}`,
+    );
+  for (const rel of ignored) {
+    if (isNoise(rel) || reportedExclusions.has(rel)) continue;
+    reportedExclusions.add(rel);
+    console.warn(`pack: not packing git-ignored file: ${rel}`);
+  }
+  return tracked.filter((rel) => !isNoise(rel));
+}
+
 async function expandMapping() {
+  const items = Object.entries(mapping).flatMap(([className, list]) =>
+    list.map((item) => ({ className, item })),
+  );
+  const tracked = await listSources(items.map(({ item }) => item.srcDir ?? item.src));
   const entries = [];
-  for (const [className, items] of Object.entries(mapping)) {
-    for (const item of items) {
-      if (item.srcDir) {
-        for (const rel of await walk(join(root, item.srcDir)))
-          entries.push({ className, src: join(item.srcDir, rel), dest: join(item.destDir, rel) });
-      } else {
-        entries.push({ className, src: item.src, dest: item.dest });
+  for (const { className, item } of items) {
+    if (item.srcDir) {
+      const prefix = `${toPosix(item.srcDir)}/`;
+      // A symlink standing where the directory should be is tracked as itself.
+      if (tracked.includes(toPosix(item.srcDir))) await assertRegularSource(toPosix(item.srcDir));
+      const files = tracked.filter((rel) => rel.startsWith(prefix)).toSorted();
+      if (files.length === 0) throw new Error(`pack refused: no tracked sources in ${item.srcDir}`);
+      for (const file of files) {
+        await assertRegularSource(file);
+        const rel = file.slice(prefix.length);
+        entries.push({ className, src: join(item.srcDir, rel), dest: join(item.destDir, rel) });
       }
+    } else {
+      if (!tracked.includes(toPosix(item.src)))
+        throw new Error(`pack refused: source is not tracked: ${item.src}`);
+      await assertRegularSource(toPosix(item.src));
+      entries.push({ className, src: item.src, dest: item.dest });
     }
   }
   return entries;
@@ -574,8 +657,11 @@ async function packBootstrapOnce({ outputRoot = bootstrapDir } = {}) {
     await copyTree(join(bootstrapDir, "package", "bin"), join(packageDir, "bin"));
   }
   await syncPayload({ outputRoot: targetBootstrapDir });
-  const dir = await mkdtemp("/tmp/csm-pack-");
-  const cache = await mkdtemp("/tmp/csm-pack-cache-");
+  // /tmp is itself a symlink on macOS; stage under its real path so the
+  // destination symlink check below still applies to everything we create.
+  const stagingBase = await realpath("/tmp");
+  const dir = await mkdtemp(join(stagingBase, "csm-pack-"));
+  const cache = await mkdtemp(join(stagingBase, "csm-pack-cache-"));
   try {
     await copyVerified(join(targetBootstrapDir, "package.json"), join(dir, "package.json"));
     await copyVerified(
@@ -630,7 +716,7 @@ const PACK_LOCK = ".pack-lock";
 const PACK_LOCK_FORMAT = "csm-pack-lock/1";
 
 function resolvePackRoot(options) {
-  return resolve(options.outputRoot ?? bootstrapDir);
+  return resolve(options.outputRoot);
 }
 
 async function acquirePackLock(outputRoot) {
@@ -688,10 +774,22 @@ async function runWithPackLock(options) {
   }
 }
 
+// A library caller that names no output root gets a private, disposable one:
+// only an explicit outputRoot (the CLI passes bootstrap/) may rewrite a mirror.
+async function runPack(options) {
+  if (options.outputRoot !== undefined) return runWithPackLock(options);
+  const outputRoot = await mkdtemp(join(await realpath(tmpdir()), "csm-pack-root-"));
+  try {
+    return await runWithPackLock({ ...options, outputRoot });
+  } finally {
+    await rm(outputRoot, { recursive: true, force: true });
+  }
+}
+
 function packBootstrap(options = {}) {
   const run = packQueue.then(
-    () => runWithPackLock(options),
-    () => runWithPackLock(options),
+    () => runPack(options),
+    () => runPack(options),
   );
   packQueue = run.then(
     () => undefined,
@@ -701,16 +799,21 @@ function packBootstrap(options = {}) {
 }
 
 async function main() {
-  if (process.argv.includes("--release")) await assertReleaseKeyring();
+  const release = process.argv.includes("--release");
+  if (release) await assertReleaseKeyring();
+  // The staged tarball is only kept when someone is going to publish or inspect
+  // it; every other run (regen, determinism checks) removes it.
+  const keepStaging = release || process.argv.includes("--keep-staging");
   const outputArg = process.argv.find((arg) => arg.startsWith("--output-root="));
   const outputRoot = outputArg ? outputArg.slice("--output-root=".length) : bootstrapDir;
   const { dir, tarball, sha256: pkgSha256, bytes, entries } = await packBootstrap({ outputRoot });
   const files = entries.filter((entry) => entry.type === "0" || entry.type === "\0");
-  console.log(`tarball: ${tarball}`);
+  if (!keepStaging) await rm(dir, { recursive: true, force: true });
+  console.log(`tarball: ${keepStaging ? tarball : "(removed; --keep-staging retains it)"}`);
   console.log(`sha256: ${pkgSha256}`);
   console.log(`bytes: ${bytes}`);
   console.log(`files: ${files.length}`);
-  console.log(`workdir: ${dir}`);
+  console.log(`workdir: ${dir}${keepStaging ? "" : " (removed)"}`);
 }
 
 let isMain = false;
@@ -730,6 +833,7 @@ export {
   copyVerified,
   decisions,
   expandMapping,
+  listSources,
   mapping,
   packBootstrap,
   parseTar,

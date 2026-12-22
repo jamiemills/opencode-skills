@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -87,7 +87,7 @@ test("autoresearch artifact manifest format is registered at the emitted version
 });
 
 test("normal engine rejects an envelope that omits the payload binding", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const envelope = JSON.parse(
@@ -110,7 +110,7 @@ test("normal engine rejects an envelope that omits the payload binding", async (
 });
 
 test("capable agent materializes verified payload copies and emits a schema-valid report", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "agent skills root");
@@ -182,7 +182,7 @@ test("capable agent materializes verified payload copies and emits a schema-vali
 });
 
 test("ambiguous destination asks the user and refuses without confirmation, proceeds with it", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const capabilities = { ...capable, knowsDestination: false, knowsReload: false };
@@ -222,7 +222,7 @@ test("ambiguous destination asks the user and refuses without confirmation, proc
 });
 
 test("unapproved trust root asks the user and refuses without confirmation, proceeds with it", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");

@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -67,7 +68,7 @@ const destinationFault = (mode) => {
 };
 
 test("transport failure mid-copy interrupts, cleans staging, and leaves the destination unchanged", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -100,7 +101,7 @@ test("transport failure mid-copy interrupts, cleans staging, and leaves the dest
 });
 
 test("tampered staged file fails hash verification and the destination is never finalized", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -131,7 +132,7 @@ test("tampered staged file fails hash verification and the destination is never 
 });
 
 test("placed hash mismatch on an unmanaged destination removes every newly written file", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -150,7 +151,7 @@ test("placed hash mismatch on an unmanaged destination removes every newly writt
 });
 
 test("finalize transport failure on an unmanaged destination interrupts with zero net mutation", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -168,7 +169,7 @@ test("finalize transport failure on an unmanaged destination interrupts with zer
 });
 
 test("finalize failure on an unmanaged destination preserves identical pre-existing files", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -197,7 +198,7 @@ test("finalize failure on an unmanaged destination preserves identical pre-exist
 });
 
 test("placed hash mismatch on a managed destination restores the prior install from backup", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -229,7 +230,7 @@ test("placed hash mismatch on a managed destination restores the prior install f
 });
 
 test("F-047: a symlink planted mid-finalize is caught by the per-write re-lstat with zero writes through it", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -272,7 +273,7 @@ test("F-047: a symlink planted mid-finalize is caught by the per-write re-lstat 
 });
 
 test("F-047: a symlink planted at a mid-depth component is caught by the full-chain re-lstat with zero writes through it", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
@@ -314,7 +315,7 @@ test("F-047: a symlink planted at a mid-depth component is caught by the full-ch
 });
 
 test("F-047: a planted entry at the temp write path fails the O_EXCL reserve with zero writes through it", async () => {
-  const sandbox = await mkdtemp("/tmp/csm-protocol-");
+  const sandbox = await realpath(await mkdtemp("/tmp/csm-protocol-"));
   await chmod(sandbox, 0o700);
   try {
     const destination = join(sandbox, "skills");
