@@ -128,8 +128,8 @@
       },
       {
         "path": "payload/skills/csm-autoresearch/lib/llm/index.mjs",
-        "sha256": "ad09c91b967566137efad00b294ed9a3a377ff370b72db2e9c9c016c135a4eae",
-        "bytes": 11752,
+        "sha256": "47c2dbcb3199f4dd6ab29164e69d74c042c8dc031e62126f2dbfd69a93803d88",
+        "bytes": 11976,
         "mode": "0644"
       },
       {
@@ -332,8 +332,8 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/cookies.mjs",
-        "sha256": "413054e62febf69e49677bc7b5ba4bcacdcd9f9f346ff646fc2d2b158874f3cd",
-        "bytes": 8633,
+        "sha256": "7a47fad3b1348b3540e92d008abe7bb0734d0ca055164080bc33b3cc08a3777f",
+        "bytes": 9324,
         "mode": "0644"
       },
       {
@@ -410,8 +410,8 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/verbs/capture.mjs",
-        "sha256": "cdb59992abbf024ce576860ccd4bb60b1b02bec8e72c7b6d4e774877c1c80d25",
-        "bytes": 10683,
+        "sha256": "228617cf6a26acde93d8eb679bd9b29bf882960e285ae25c68d63b5dc92470bd",
+        "bytes": 11745,
         "mode": "0644"
       },
       {
@@ -584,8 +584,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "3d697092ca0a724ebbf5defa167f7766512d42dedf66020b528896ae91c0db8b",
-        "bytes": 5614,
+        "sha256": "bd39be0deeb599c6ee59f562df6e38fcc801557f001f7bd64da79a6eb429e9dc",
+        "bytes": 5990,
         "mode": "0644"
       },
       {
@@ -656,8 +656,8 @@
       },
       {
         "path": "payload/skills/csm-deep-research/lib/research.mjs",
-        "sha256": "e63bc6065aed5d71558a7e0207590a5b0d11e5e9a84ab58b41f0feed629e5cc6",
-        "bytes": 11832,
+        "sha256": "1adcbc4c6ff258bf8d3892926c2275835e1e922ac8e8237dc088ae966a255b6b",
+        "bytes": 12039,
         "mode": "0644"
       },
       {

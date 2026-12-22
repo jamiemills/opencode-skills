@@ -27,6 +27,15 @@ const WALL_SRC_RE = /cmpv2|sourcepoint|privacy-mgmt|consent|didomi|onetrust|cook
 export const CONSENT_CLICK_EXPRESSION = `(function(){
   var texts=${JSON.stringify(ACCEPT_TEXTS)};
   var named=/cookie|consent|gdpr|privacy[-_]?(banner|notice|popup)/i;
+  // True when every bit of text in the box belongs to a button or a link.
+  function squash(e){return String(e.textContent||'').replace(/\\s/g,'')}
+  function controlLength(e){
+    var tag=String(e.tagName).toLowerCase();
+    if(tag==='button'||tag==='a'||e.getAttribute('role')==='button')return squash(e).length;
+    var n=0;
+    for(var i=0;i<(e.children||[]).length;i++)n+=controlLength(e.children[i]);
+    return n;
+  }
   // The three signals must belong to one banner: the overlay holding the
   // button is itself named or has a named element inside it, and its own text
   // mentions cookies. A name on a wrapper further out says nothing about it.
@@ -38,6 +47,9 @@ export const CONSENT_CLICK_EXPRESSION = `(function(){
       if(named.test((e.id||'')+' '+(e.getAttribute('class')||'')))marked=true;
       var position=getComputedStyle(e).position;
       var role=e.getAttribute('role');
+      // A separately placed box saying something else may be its own popup:
+      // it is then unclear which box the button belongs to.
+      if(!banner&&position==='absolute'&&!/cookie/i.test(e.textContent||'')&&controlLength(e)!==squash(e).length)return false;
       var modal=position==='fixed'||tag==='dialog'||role==='dialog'||role==='alertdialog';
       if(!modal&&position!=='sticky')continue;
       if(/cookie/i.test(e.textContent||'')){if(marked)banner=true}

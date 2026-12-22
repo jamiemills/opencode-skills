@@ -171,7 +171,13 @@ function createProposer(options = {}) {
       const proposals = [];
       for (const item of result ?? []) {
         const content = redact(item.content);
-        const key = stable(content.trim().toLowerCase());
+        // Keyed on the unredacted text: proposals that differ only in a redacted
+        // part are distinct. The key stays in memory and is never emitted.
+        const key = stable(
+          String(item.content ?? "")
+            .trim()
+            .toLowerCase(),
+        );
         if (!content || seen.has(key)) continue;
         seen.add(key);
         proposals.push({
