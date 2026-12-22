@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
 import { extractRepository } from "../lib/ddd/extract.mjs";
+import { tempRepo } from "./remediation-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtureRepo = join(here, "fixtures", "repos", "sample-repo");
@@ -156,4 +157,37 @@ test("extraction ignores symlink files instead of dereferencing them", async () 
       (decl) => decl.name === "secret" && decl.path === "linked.mjs",
     ),
   );
+});
+
+test("W26 every quoted path in a Go import block is extracted", async (t) => {
+  const root = tempRepo(t, {
+    "svc/main.go": [
+      "package main",
+      "",
+      'import "single/one"',
+      'import other "single/aliased"',
+      "",
+      "import (",
+      '\t"fmt"',
+      '\t// a comment with a ) and "not/imported"',
+      '\talias "example.com/aliased"',
+      '\t. "example.com/dot"',
+      '\t_ "example.com/blank" // trailing )',
+      "\t/* block ) comment */",
+      '\t"example.com/last"',
+      ")",
+      "",
+      'var notImported = "example.com/string"',
+    ].join("\n"),
+  });
+  const { inventory } = await extractRepository({ root });
+  assert.deepEqual(inventory.consumers.map((signal) => signal.key).toSorted(), [
+    "example.com/aliased",
+    "example.com/blank",
+    "example.com/dot",
+    "example.com/last",
+    "fmt",
+    "single/aliased",
+    "single/one",
+  ]);
 });
