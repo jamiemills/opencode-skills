@@ -23,7 +23,7 @@ import {
   writeNormsArtifact,
   WRITE_RENDER_CONTEXT,
 } from "../write.mjs";
-import { EDGE_LIMITS, synthesizeCrossRepository } from "../cross-repo/edges.mjs";
+import { synthesizeCrossRepository } from "../cross-repo/edges.mjs";
 import { IDENTITY_LIMITS, safeToken } from "../cross-repo/identity.mjs";
 import { createCrossRepositoryRenderer } from "../cross-repo/render.mjs";
 import { DIMENSION_REGISTRY } from "../registry/dimensions.mjs";
@@ -431,12 +431,12 @@ const DEGRADEABLE_DIMENSIONS = Object.freeze([...PRIVACY_ENFORCED_DIMENSIONS, "a
 // The models are bounded by their scanners and the synthesis caps, both far
 // above the gate's default budget: a large clean repository must not be
 // reported as a privacy leak. Only the size budget differs; every string is
-// still checked.
+// still checked, and its length is capped because the patterns are quadratic.
 const MODEL_PRIVACY_LIMITS = Object.freeze({
   maxArray: 100_000,
   maxNodes: 2_000_000,
   maxObjectKeys: 10_000,
-  maxString: 65_536,
+  maxString: 8192,
 });
 
 /**

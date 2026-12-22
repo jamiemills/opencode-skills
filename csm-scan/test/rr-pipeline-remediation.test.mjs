@@ -14,17 +14,18 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { createNormsArtifact, validateNormsArtifact } from "../lib/scan/norms.mjs";
-import { runExpandedPipeline } from "../lib/scan/pipeline/run.mjs";
+import { assertFindingsPrivacy, runExpandedPipeline } from "../lib/scan/pipeline/run.mjs";
 import { DIMENSION_REGISTRY } from "../lib/scan/registry/dimensions.mjs";
+import { assertArtifactRedacted, redactArtifactValue } from "../lib/scan/shared/privacy.mjs";
 
 const execFileAsync = promisify(execFile);
 const SKILL = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(SKILL, "scripts", "scan.mjs");
 
-const GH_TOKEN = "gh" + "p_" + "a1B2".repeat(9);
-const AWS_KEY = "AK" + "IA" + "ABCD".repeat(4);
-const PASSWORD_A = "s3cret" + "pw";
-const PASSWORD_B = "hunter2" + "pass";
+const GH_TOKEN = ["gh", "p_"].join("") + "a1B2".repeat(9);
+const AWS_KEY = ["AK", "IA"].join("") + "ABCD".repeat(4);
+const PASSWORD_A = ["s3cret", "pw"].join("");
+const PASSWORD_B = ["hunter2", "pass"].join("");
 const MAIL = ["jane.doe", "corp.example"].join("@");
 
 // Canonical (symlink-free) temp root so the tests do not depend on how the
@@ -266,4 +267,58 @@ test("F-20: --repos with no value is an error, not a scan of the cwd", async (t)
     (error) => error.code === 2 && /--repos requires at least one path/.test(error.stderr),
   );
   assert.throws(() => readFileSync(join(cwd, "NORMS.json")));
+});
+
+// Redacting one span can expose another, so redaction must reach a fixed point.
+test("F-02: a token glued to a password label does not abort the scan", async (t) => {
+  const glued = `${AWS_KEY}password=x`;
+  const repo = temp(t, {
+    "package.json": JSON.stringify({ name: "g", main: glued }),
+    [`src/${glued}.js`]: "1;\n",
+  });
+  const { text, artifact } = await scan(t, [repo, temp(t, { "a.js": "1;\n" })]);
+  assert.equal(text.includes(AWS_KEY), false);
+  assert.equal(artifact.source.repositoryCount, 2);
+});
+
+test("F-02: colliding redacted keys with a trailing label stay redacted", () => {
+  const value = redactArtifactValue({ [`${MAIL} token=`]: 1, [`x${MAIL} token=`]: 2 });
+  assert.deepEqual(Object.values(value).toSorted(), [1, 2]);
+  assert.doesNotThrow(() => assertArtifactRedacted(value));
+});
+
+// The patterns backtrack quadratically, so no single match may see an
+// unbounded string.
+test("F-02: an over-long line is redacted whole instead of being matched", () => {
+  for (const unit of ["a-", "http://", "ghp_", "token   "]) {
+    const value = redactArtifactValue(`head\n${unit.repeat(50_000)}\ntail`);
+    assert.equal(value, "head\n[redacted]\ntail", unit);
+    assert.doesNotThrow(() => assertArtifactRedacted(value));
+  }
+});
+
+test("F-02: long multi-line text keeps its content and loses its secrets", () => {
+  const filler = "|-- src/module.js\n".repeat(2000);
+  assert.equal(redactArtifactValue(filler), filler);
+  const value = redactArtifactValue(`${filler}mail ${MAIL}\n${filler}`);
+  assert.equal(value, `${filler}mail [redacted]\n${filler}`);
+});
+
+test("F-02: a secret split from its label at a segment boundary is not kept", () => {
+  for (let lines = 500; lines < 530; lines += 1) {
+    const text = `${"123456789012345\n".repeat(lines)}password:\n${PASSWORD_B}\n${"x\n".repeat(9000)}`;
+    assert.equal(redactArtifactValue(text).includes(PASSWORD_B), false, `at ${lines}`);
+  }
+});
+
+test("F-06: the model privacy gate rejects an over-long string before matching it", () => {
+  const { repos } = findingsFor([{ name: "long" }]);
+  repos[0].deep.find(({ dimension }) => dimension === "DIM-api-v1").dimension = "api";
+  repos[0].deep.find(({ dimension }) => dimension === "api").findings = {
+    note: "a-".repeat(30_000),
+  };
+  assert.throws(
+    () => assertFindingsPrivacy({ repos, global: null }),
+    (error) => error.code === "PRIVACY_LEAK",
+  );
 });

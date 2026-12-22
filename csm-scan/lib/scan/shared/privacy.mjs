@@ -216,10 +216,59 @@ const SECRET_SPANS = Object.freeze([
 
 const ARTIFACT_SPANS = Object.freeze([...SECRET_SPANS, ...ABSOLUTE_PATH_SPANS]);
 
+// Several patterns backtrack quadratically and repository strings are
+// unbounded, so no single match sees more than one segment.
+const SEGMENT = 8192;
+// Cross-line matches (`password:` then the value) are checked this far either
+// side of a segment boundary.
+const SEAM = 256;
+const MAX_PASSES = 8;
+
 function replaceSpans(text, spans) {
   let result = text;
   for (const [pattern, replacement] of spans) result = result.replace(pattern, replacement);
   return result;
+}
+
+// Whole lines grouped into segments; an over-long line is redacted outright.
+function splitSegments(text) {
+  const result = [];
+  let current = "";
+  for (const raw of text.split(/(?<=\n)/)) {
+    const line = raw.length <= SEGMENT ? raw : `[redacted]${raw.endsWith("\n") ? "\n" : ""}`;
+    if (current.length + line.length > SEGMENT) {
+      result.push(current);
+      current = "";
+    }
+    current += line;
+  }
+  result.push(current);
+  return result;
+}
+
+function redactPass(text) {
+  if (text.length <= SEGMENT) return replaceSpans(text, ARTIFACT_SPANS);
+  // The key-block pattern is linear and spans many lines: apply it unsplit.
+  const parts = splitSegments(replaceSpans(text, SECRET_SPANS.slice(0, 1))).map((part) =>
+    replaceSpans(part, ARTIFACT_SPANS),
+  );
+  for (let index = 1; index < parts.length; index += 1) {
+    const seam = parts[index - 1].slice(-SEAM) + parts[index].slice(0, SEAM);
+    if (replaceSpans(seam, ARTIFACT_SPANS) !== seam) return "[redacted]";
+  }
+  return parts.join("");
+}
+
+// Replacing one span can create the word boundary another pattern needs, so
+// repeat until stable, and redact everything if that never happens.
+function redactString(text) {
+  let current = text;
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const next = redactPass(current);
+    if (next === current) return current;
+    current = next;
+  }
+  return "[redacted]";
 }
 
 function mapStrings(value, mapText, { dropKeys, mapKeys }) {
@@ -232,9 +281,13 @@ function mapStrings(value, mapText, { dropKeys, mapKeys }) {
   const taken = new Set();
   const names = new Map();
   for (const key of Object.keys(value).toSorted(compareAscii)) {
-    const base = mapKeys ? mapText(key) : key;
+    let base = mapKeys ? mapText(key) : key;
     let name = base;
-    for (let index = 2; taken.has(name); index += 1) name = `${base}-${index}`;
+    for (let index = 2; taken.has(name); index += 1) {
+      name = `${base}-${index}`;
+      // A suffix after a trailing label (`token=-2`) reads as a new secret.
+      if (mapKeys && mapText(name) !== name) name = base = "[redacted]";
+    }
     taken.add(name);
     names.set(key, name);
   }
@@ -253,7 +306,7 @@ function mapStrings(value, mapText, { dropKeys, mapKeys }) {
 
 /** Copy of `value` with sensitive spans redacted from every string and key. */
 export function redactArtifactValue(value, { dropKeys = [] } = {}) {
-  return mapStrings(value, (text) => replaceSpans(text, ARTIFACT_SPANS), {
+  return mapStrings(value, redactString, {
     dropKeys: new Set(dropKeys),
     mapKeys: true,
   });
@@ -271,7 +324,7 @@ export function redactAbsolutePaths(value) {
 export function assertArtifactRedacted(value) {
   const stack = [value];
   const check = (text) => {
-    if (replaceSpans(text, ARTIFACT_SPANS) !== text)
+    if (redactString(text) !== text)
       fail("SENSITIVE_VALUE", "artifact still contains sensitive data");
   };
   while (stack.length > 0) {
