@@ -2298,7 +2298,7 @@ function main() {
       check(false, `lint gate: oxlint reported ${findings.length} finding(s)${first}`);
     }
   } else {
-    console.log("lint gate skipped — oxlint not installed (run: pnpm install)");
+    console.log("lint gate skipped — oxlint not installed (run: make install)");
   }
 
   // Opt-in, non-gating checkout-hygiene report (T005): surfaces uncommitted

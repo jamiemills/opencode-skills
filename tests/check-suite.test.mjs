@@ -988,3 +988,13 @@ test("X-E-5: the plan-signals CLI lints JSON plans", (t) => {
   );
   assert.match(broken.stdout, /FAIL torn-csm\.json:\n  unreadable/);
 });
+
+// X-L-1: below a directory with a pnpm-workspace.yaml a bare install changes the
+// parent workspace instead, so this gate must never advise one (L-05).
+test("X-L-1: check-suite never advises a pnpm install without --ignore-workspace", () => {
+  const bare = fs
+    .readFileSync(CHECK_SUITE, "utf8")
+    .split("\n")
+    .filter((line) => /pnpm (install|i|add)\b/.test(line) && !line.includes("--ignore-workspace"));
+  assert.deepEqual(bare, []);
+});
