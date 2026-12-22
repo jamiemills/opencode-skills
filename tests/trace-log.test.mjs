@@ -454,7 +454,9 @@ test("redaction stays fast on long separator-heavy strings", async () => {
   const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
   try {
     const file = join(dir, "trace.jsonl");
-    const hostile = ["a.", "a-", "-", "a://", "Key"].map((s) => s.repeat(60_000)).join(" ");
+    const hostile = ["a.", "a-", "-", "a://", "Key", '--token",', 'Cookie: a="', "aKey_"]
+      .map((s) => s.repeat(60_000))
+      .join(" ");
     const started = Date.now();
     await appendTrace(baseEntry({ justification: hostile }), { file });
     assert.ok(Date.now() - started < 5000, "redaction must not backtrack quadratically");
@@ -485,4 +487,57 @@ test("an append after a torn tail keeps the new record on its own line", async (
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// G104 X-D-3
+async function traced(entry) {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    await appendTrace(baseEntry(entry), { file });
+    return JSON.parse((await readLines(file))[0]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("argument arrays, Cookie headers, cookies fields and pwd= are redacted", async () => {
+  const texts = [
+    `["--token","${fake(1)}"]`,
+    `args: ["--api-key", "${fake(2)}"]`,
+    `body=[\\"--password\\",\\"${fake(3)}\\"]`,
+    `Cookie: session=${fake(4)}`,
+    `curl -H 'Cookie: a=1; sid="${fake(5)}"; b=${fake(6)}' url`,
+    `Set-Cookie: id=${fake(7)}; HttpOnly`,
+    `{"cookies": "sid=${fake(8)}"}`,
+    `pwd=${fake(9)}`,
+    `Server=x;Uid=u;Pwd=${fake(10)};`,
+  ];
+  const record = await traced({
+    justification: texts.join("\n"),
+    extra: {
+      args: ["run", "--token", fake(11), "--verbose"],
+      argv: ["--client-secret", `-${fake(12)}`],
+      cookies: [{ name: "sid", value: fake(13) }],
+    },
+  });
+  const text = JSON.stringify(record);
+  for (let n = 1; n <= 13; n += 1)
+    assert.doesNotMatch(text, new RegExp(`${fake(n)}(?![0-9])`), `value ${n} persisted`);
+  assert.deepEqual(record.extra.args, ["run", "--token", "[REDACTED]", "--verbose"]);
+});
+
+test("compound names such as primaryKey are kept, secret key names are not", async () => {
+  const prose =
+    'primaryKey: id, cacheKey=v1:users, foreign_key: org_id, {"partitionKey":"tenant"}, ' +
+    'cookie: consent banner, ["--token-file","path"], ["--token","--json"]';
+  const kept = await traced({ justification: prose, extra: { primaryKey: "id" } });
+  assert.equal(kept.justification, prose);
+  assert.equal(kept.extra.primaryKey, "id");
+
+  const names = ["apiKey", "privateKey", "secretKey", "sessionKey", "escrowKey", "authCacheKey"];
+  const text = JSON.stringify(
+    await traced({ justification: names.map((name, n) => `${name}=${fake(n)}`).join(" ") }),
+  );
+  assert.doesNotMatch(text, /FAKEvalue/);
 });

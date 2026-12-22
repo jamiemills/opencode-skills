@@ -69,18 +69,31 @@ const START = String.raw`(?<![A-Za-z0-9_.-])`;
 // "key" counts only as a whole word or after a separator or a known qualifier,
 // so "monkey: banana" is left alone.
 const ASSIGNMENT_RE = new RegExp(
-  `${START}([A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|[_-]PWD|(?:[_.-]|API|ACCESS|PRIVATE|SECRET|AUTH|CLIENT|SSH|SIGNING|ENCRYPTION|ACCOUNT|MASTER)KEY)|KEY)${SEPARATOR}${VALUE}`,
+  `${START}([A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|[_-]PWD|(?:[_.-]|API|ACCESS|PRIVATE|SECRET|AUTH|CLIENT|SSH|SIGNING|ENCRYPTION|ACCOUNT|MASTER)KEY)|KEY|PWD)${SEPARATOR}${VALUE}`,
   "gi",
 );
 const CAMEL_KEY_RE = new RegExp(`${START}([A-Za-z0-9_.-]*[a-z0-9]Key)${SEPARATOR}${VALUE}`, "g");
+const SECRET_FLAG = String.raw`--[A-Za-z0-9-]*(?:token|secret|password|passwd|passphrase|pwd|cookie|api-?key|access-key|private-key|client-key|secret-key)`;
 const FLAG_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9-])(--[A-Za-z0-9-]*(?:token|secret|password|passwd|passphrase|api-?key|access-key|private-key|client-key))([ \t]+)(?!-)${VALUE}`,
+  String.raw`(?<![A-Za-z0-9-])(${SECRET_FLAG})([ \t]+)(?!-)${VALUE}`,
+  "gi",
+);
+// A secret flag and its value as neighbouring array elements in JSON text.
+const QUOTED = String.raw`(\\"(?!--)[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"(?!--)[^"\\]*(?:\\.[^"\\]*)*"|'(?!--)[^'\\]*(?:\\.[^'\\]*)*')`;
+const FLAG_ELEMENT_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9-])(${SECRET_FLAG})((?:\\?["'])\s*,\s*)${QUOTED}`,
+  "gi",
+);
+const FLAG_ONLY_RE = new RegExp(`^${SECRET_FLAG}$`, "i");
+// A Cookie header or field: a quoted value, else `name=value; …` to end of line.
+const COOKIE_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9])((?:Set-)?Cookies?(?:\\?["'])?\s*[:=]\s*)(\\"[^"\\\r\n]*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s;=,:"'\\{\[]+=(?:="[^"\r\n\\]*"|[^\r\n"'\\])*)`,
   "gi",
 );
 const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*:)[^\s/?#"']+@/gi;
 const URL_TOKEN_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"']{16,}@/gi;
 const SECRET_FIELD_RE =
-  /(?:token|secret|password|passwd|passphrase|authorization|cookie|(?:api|access|private|secret|auth|client|ssh|signing|encryption|account|master)[_.-]?key)$|(?:^|[_.-])pwd$/i;
+  /(?:token|secret|password|passwd|passphrase|authorization|cookies?|(?:api|access|private|secret|auth|client|ssh|signing|encryption|account|master)[_.-]?key)$|(?:^|[_.-])pwd$/i;
 
 function redactValue(value) {
   for (const quote of ['\\"', '"', "'"]) {
@@ -92,13 +105,31 @@ function redactValue(value) {
 
 const replacePair = (_match, name, separator, value) => `${name}${separator}${redactValue(value)}`;
 
+// Key names that identify data rather than unlock it.
+const PLAIN_KEY_WORDS = new Set(
+  "primary foreign cache partition sort row composite surrogate unique index public idempotency".split(
+    " ",
+  ),
+);
+
+function isPlainKeyName(name) {
+  if (/secret|token|passw|auth|private|api/i.test(name)) return false;
+  const words = name.split(/[_.-]|(?<=[a-z0-9])(?=[A-Z])/);
+  return words.at(-1)?.toLowerCase() === "key" && PLAIN_KEY_WORDS.has(words.at(-2)?.toLowerCase());
+}
+
+const replaceKeyPair = (match, name, separator, value) =>
+  isPlainKeyName(name) ? match : replacePair(match, name, separator, value);
+
 function redactString(value) {
   return value
     .replace(AUTH_HEADER_RE, (_match, prefix) => `${prefix}${REDACTED}`)
     .replace(BEARER_RE, `Bearer ${REDACTED}`)
+    .replace(COOKIE_RE, (_match, prefix, cookie) => `${prefix}${redactValue(cookie)}`)
+    .replace(FLAG_ELEMENT_RE, replacePair)
     .replace(FLAG_RE, replacePair)
-    .replace(ASSIGNMENT_RE, replacePair)
-    .replace(CAMEL_KEY_RE, replacePair)
+    .replace(ASSIGNMENT_RE, replaceKeyPair)
+    .replace(CAMEL_KEY_RE, replaceKeyPair)
     .replace(URL_PASSWORD_RE, `$1${REDACTED}@`)
     .replace(URL_TOKEN_RE, `$1${REDACTED}@`);
 }
@@ -111,7 +142,16 @@ function redact(value, secret = false) {
     return value.length > 0 ? REDACTED : value;
   }
   if (secret && typeof value === "number") return REDACTED;
-  if (Array.isArray(value)) return value.map((item) => redact(item, secret));
+  if (Array.isArray(value))
+    return value.map((item, index) => {
+      // `["--token", value]`: the flag marks the element after it.
+      const flag = value[index - 1];
+      const marked =
+        typeof flag === "string" &&
+        FLAG_ONLY_RE.test(flag) &&
+        !(typeof item === "string" && item.startsWith("--"));
+      return redact(item, secret || marked);
+    });
   if (value && typeof value === "object") {
     const out = {};
     for (const [key, inner] of Object.entries(value))
