@@ -1,11 +1,12 @@
 "use strict";
 
-import { link, lstat, mkdir, open, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
   appendDurableJsonLine,
   atomicWrite,
+  readDurableBytes,
   readDurableJson,
   readJsonLines,
 } from "../../../lib/durable-json/index.mjs";
@@ -35,10 +36,28 @@ function redact(value) {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        /secret|token|password|credential|authorization/i.test(key) ? "[REDACTED]" : redact(item),
+        SENSITIVE_KEY.test(key)
+          ? "[REDACTED]"
+          : key === "metrics"
+            ? redactMetrics(item)
+            : redact(item),
       ]),
     );
   return value;
+}
+
+const SENSITIVE_KEY = /secret|token|password|credential|authorization/i;
+
+// Metric names are evaluator vocabulary (total_tokens), so a finite measurement
+// is kept whatever its name; anything else in the map is redacted as usual.
+function redactMetrics(metrics) {
+  if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) return redact(metrics);
+  return Object.fromEntries(
+    Object.entries(metrics).map(([name, item]) => [
+      name,
+      Number.isFinite(item) ? item : SENSITIVE_KEY.test(name) ? "[REDACTED]" : redact(item),
+    ]),
+  );
 }
 
 function evidenceHash(value, name = "hash") {
@@ -136,19 +155,14 @@ class AppendOnlyLedger {
     } catch (error) {
       if (error.code === "ENOENT") return [];
       if (error.code === "duplicate-identity")
-        return this.markCorrupt(records, error.line ?? "", "sequence-mismatch", error);
-      return this.markCorrupt(records, error.line ?? "", "invalid-record", error);
+        return this.markCorrupt(records, "sequence-mismatch", error);
+      return this.markCorrupt(records, "invalid-record", error);
     }
     for (const [index, record] of records.entries()) {
       try {
         validateLedgerRecord(record, index, this.runId, previous);
       } catch (error) {
-        return this.markCorrupt(
-          records.slice(0, index),
-          JSON.stringify(record),
-          corruptionReason(error),
-          error,
-        );
+        return this.markCorrupt(records.slice(0, index), corruptionReason(error), error);
       }
       previous = record.recordHash;
     }
@@ -173,8 +187,17 @@ class AppendOnlyLedger {
       throw error;
     }
   }
-  async markCorrupt(records, content, reason, error) {
-    await this.quarantine(content, "corrupt-ledger");
+  // Everything from the first rejected line onwards, byte for byte: the records
+  // after it are dropped from the live ledger and must stay recoverable.
+  async rejectedSuffix(kept) {
+    const lines = (await readDurableBytes(this.path)).toString("utf8").split(/(?<=\n)/);
+    let start = 0;
+    for (let seen = 0; start < lines.length && seen < kept; start += 1)
+      if (lines[start].trim()) seen += 1;
+    return lines.slice(start).join("");
+  }
+  async markCorrupt(records, reason, error) {
+    await this.quarantine(await this.rejectedSuffix(records.length), "corrupt-ledger");
     await atomicWrite(
       this.path,
       records.length ? `${records.map((record) => JSON.stringify(record)).join("\n")}\n` : "",
@@ -211,7 +234,7 @@ class AppendOnlyLedger {
   }
   async quarantine(content, reason) {
     if (!content) return;
-    const quarantine = `${this.path}.${reason}.${Date.now()}.quarantine`;
+    const quarantine = `${this.path}.${reason}.${Date.now()}.${randomUUID()}.quarantine`;
     await atomicWrite(quarantine, content, { mode: 0o600 });
   }
   async append(event, fields = {}) {
@@ -400,6 +423,28 @@ function artifactPaths(root, runId, date = new Date().toISOString().slice(0, 10)
   };
 }
 
+// A run keeps the date it started with: resuming after UTC midnight must find
+// the same ledger, report and run lock instead of starting a fresh run.
+async function locateArtifactPaths(root, runId, date) {
+  const safe = canonicalRunId(runId);
+  let names = [];
+  try {
+    names = await readdir(root);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const suffixes = ["ledger.jsonl", "ledger.jsonl.run.lock", "report.json"].map(
+    (suffix) => `-${safe}-${suffix}`,
+  );
+  const [started] = names
+    .filter(
+      (name) =>
+        /^\d{4}-\d{2}-\d{2}-/.test(name) && suffixes.includes(name.slice("yyyy-mm-dd".length)),
+    )
+    .toSorted();
+  return artifactPaths(root, runId, started?.slice(0, "yyyy-mm-dd".length) ?? date);
+}
+
 function canonicalRunId(runId) {
   if (
     typeof runId !== "string" ||
@@ -415,6 +460,7 @@ export {
   AppendOnlyLedger,
   HASH as hash,
   artifactPaths,
+  locateArtifactPaths,
   atomicJson,
   canonical,
   redact,

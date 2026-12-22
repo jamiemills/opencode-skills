@@ -1,0 +1,273 @@
+"use strict";
+
+import assert from "node:assert/strict";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, unlink } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { optimize } from "../lib/optimizer/index.mjs";
+import { validateProducerArtifacts } from "../lib/artifacts/index.mjs";
+
+const root = () => mkdtemp(join(realpathSync(tmpdir()), "csm-remediation-"));
+const ok = (metrics) => ({ status: "ok", valid: true, metrics, diagnostics: [] });
+const valid = { id: "valid", kind: "valid" };
+const hidden = { id: "held", kind: "hidden-validation" };
+const policy = (over = {}) => ({
+  format: "csm-autoresearch-policy/1",
+  mode: "hill-climb",
+  hardGates: [valid],
+  population: { enabled: false, activateAfterStagnantTrials: 2, maxArchive: 2 },
+  execution: {
+    network: "disabled",
+    credentials: "none",
+    evaluatorAssets: "isolated",
+    isolation: "trusted-in-process",
+  },
+  ...over,
+});
+const contract = (runId, over = {}) => ({
+  runId,
+  source: { mode: "registered", id: "s", sourceHash: "sha256:" + "1".repeat(64) },
+  metric: { name: "score", unit: "points", direction: "maximize", aggregation: "mean" },
+  budget: { maxTrials: 10, maxProposals: 10, timeoutMs: 60000 },
+  policy: policy(),
+  ...over,
+});
+const NOON = new Date("2026-03-01T12:00:00Z");
+const run = (ledgerRoot, c, options) =>
+  optimize({ contract: c, ledgerRoot, now: NOON, ...options });
+const byTable =
+  (table, key = "score") =>
+  async (candidate) =>
+    ok({ [key]: table[candidate.id] });
+
+test("I-06 challengers and incumbent are compared on the same partition", async () => {
+  const { report, incumbent } = await run(
+    await root(),
+    contract("i06", { policy: policy({ hardGates: [valid, hidden] }) }),
+    {
+      candidates: [{ id: "A" }, { id: "B" }],
+      evaluate: byTable({ baseline: 1, A: 10, B: 5 }),
+      validate: byTable({ A: 2, B: 2 }),
+    },
+  );
+  assert.deepEqual(
+    report.trials.map((trial) => trial.decision),
+    ["keep", "reject"],
+  );
+  assert.equal(incumbent.id, "A");
+});
+
+test("I-06 target mode does not complete when held-out misses the target", async () => {
+  const { report } = await run(
+    await root(),
+    contract("i06t", {
+      policy: policy({
+        mode: "target",
+        target: { operator: ">=", value: 9 },
+        hardGates: [valid, hidden],
+      }),
+    }),
+    {
+      candidates: [{ id: "A" }],
+      evaluate: byTable({ baseline: 1, A: 10 }),
+      validate: byTable({ A: 0 }),
+    },
+  );
+  assert.equal(report.status, "stopped");
+  assert.equal(report.trials[0].decision, "reject");
+});
+
+test("I-07 a resume after UTC midnight continues the same run", async () => {
+  const dir = await root();
+  const c = contract("i07", { budget: { maxTrials: 1, maxProposals: 1, timeoutMs: 60000 } });
+  const calls = [];
+  const options = (day, status) => ({
+    now: new Date(day),
+    candidates: [{ id: "evil" }],
+    evaluate: async (candidate) => {
+      calls.push(candidate.id);
+      return candidate.id === "baseline" ? ok({ score: 1 }) : { status, valid: false, metrics: {} };
+    },
+  });
+  const first = await run(dir, c, options("2026-03-01T23:59:00Z", "policy_violation"));
+  assert.equal(first.report.status, "blocked");
+  calls.length = 0;
+  const second = await run(dir, c, options("2026-03-02T00:01:00Z", "ok"));
+  assert.equal(second.report.status, "blocked");
+  assert.equal(second.paths.report, first.paths.report);
+  assert.deepEqual(calls, []);
+  assert.equal((await readdir(dir)).filter((name) => name.endsWith("-ledger.jsonl")).length, 1);
+});
+
+test("I-09 a candidate interrupted before its decision is evaluated on resume", async () => {
+  const dir = await root();
+  const c = contract("i09", { policy: policy({ hardGates: [valid, hidden] }) });
+  const options = (validate) => ({
+    candidates: [{ id: "A" }],
+    evaluate: byTable({ baseline: 1, A: 5 }),
+    validate,
+  });
+  await assert.rejects(
+    run(
+      dir,
+      c,
+      options(async () => {
+        throw new Error("validator blip");
+      }),
+    ),
+    /validator blip/,
+  );
+  const { report } = await run(dir, c, options(byTable({ A: 5 })));
+  assert.deepEqual(
+    report.trials.map((trial) => [trial.candidateId, trial.decision]),
+    [["A", "keep"]],
+  );
+});
+
+test("I-09 an interrupted candidate that is not resupplied stays visible", async () => {
+  const dir = await root();
+  const c = contract("i09b", { policy: policy({ hardGates: [valid, hidden] }) });
+  await assert.rejects(
+    run(dir, c, { candidates: [{ id: "A" }], evaluate: byTable({ baseline: 1, A: 5 }) }),
+    /hidden validation is required/,
+  );
+  const { report } = await run(dir, c, { candidates: [], evaluate: byTable({ baseline: 1 }) });
+  assert.equal(report.trials[0]?.candidateId, "A");
+  assert.equal(report.trials[0].decision, "quarantine");
+  assert.equal(report.gates.hardPassed, false);
+});
+
+test("I-13 metric names that look sensitive keep their numeric values", async () => {
+  const dir = await root();
+  const c = contract("i13", {
+    metric: { name: "total_tokens", unit: "tokens", direction: "minimize", aggregation: "mean" },
+  });
+  const { report, paths } = await run(dir, c, {
+    candidates: [{ id: "A" }],
+    evaluate: byTable({ baseline: 100, A: 50 }, "total_tokens"),
+  });
+  assert.equal(report.baseline.metrics.total_tokens, 100);
+  assert.equal(report.trials[0].metrics.total_tokens, 50);
+  assert.match(await readFile(paths.ledger, "utf8"), /"total_tokens":50/);
+});
+
+test("I-15 the report is the commit point and a missing manifest is rebuilt", async () => {
+  const dir = await root();
+  const c = contract("i15");
+  const options = { candidates: [], evaluate: byTable({ baseline: 1 }) };
+  const manifest = join(dir, "2026-03-01-i15-manifest.json");
+  await mkdir(manifest, { recursive: true });
+  await assert.rejects(run(dir, c, options));
+  await assert.rejects(access(join(dir, "2026-03-01-i15-report.json")), { code: "ENOENT" });
+  await rm(manifest, { recursive: true });
+  const first = await run(dir, c, options);
+  await unlink(first.paths.manifest);
+  const resumed = await run(dir, c, options);
+  await validateProducerArtifacts({
+    ledgerPath: resumed.paths.ledger,
+    reportPath: resumed.paths.report,
+    manifestPath: resumed.paths.manifest,
+    runId: "i15",
+  });
+});
+
+test("I-16 failed hard gates and provider diagnostics are reported", async () => {
+  const { report, paths } = await run(await root(), contract("i16"), {
+    candidates: [{ id: "A" }],
+    evaluate: async (candidate) =>
+      candidate.id === "baseline"
+        ? ok({ score: 1 })
+        : { status: "invalid", valid: false, metrics: {}, diagnostics: ["why it failed"] },
+  });
+  assert.equal(report.gates.hardPassed, false);
+  assert.deepEqual(report.gates.failed, ["valid"]);
+  assert.ok(report.trials[0].diagnostics.includes("why it failed"));
+  const ledger = await readFile(paths.ledger, "utf8");
+  assert.match(ledger, /why it failed/);
+  assert.match(ledger, /"reason":"candidates_exhausted"/);
+});
+
+test("I-16 a run blocked at baseline does not claim a successful baseline", async () => {
+  const { report } = await run(await root(), contract("i16b"), {
+    candidates: [{ id: "A" }],
+    evaluate: async () => ({
+      status: "sandbox_unavailable",
+      valid: false,
+      metrics: {},
+      diagnostics: ["no docker"],
+    }),
+  });
+  assert.equal(report.baseline.status, "sandbox_unavailable");
+  assert.deepEqual(
+    report.trials.map((trial) => trial.candidateId),
+    ["baseline"],
+  );
+});
+
+test("I-17 duplicate candidate ids are evaluated once", async () => {
+  const calls = [];
+  const { report } = await run(await root(), contract("i17d"), {
+    candidates: [{ id: "A" }, { id: "A" }],
+    evaluate: async (candidate) => {
+      calls.push(candidate.id);
+      return ok({ score: 1 });
+    },
+  });
+  assert.deepEqual(calls, ["baseline", "A"]);
+  assert.equal(report.trials.length, 1);
+});
+
+test("I-17 the run time budget stops new trials", async () => {
+  const { report, paths } = await run(
+    await root(),
+    contract("i17t", { budget: { maxTrials: 10, maxProposals: 10, timeoutMs: 5 } }),
+    {
+      candidates: [{ id: "A" }, { id: "B" }],
+      evaluate: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return ok({ score: 1 });
+      },
+    },
+  );
+  assert.equal(report.trials.length, 1);
+  assert.match(await readFile(paths.ledger, "utf8"), /"reason":"time_budget"/);
+});
+
+test("I-17 a cost budget that cannot be enforced is refused", async () => {
+  await assert.rejects(
+    run(
+      await root(),
+      contract("i17c", {
+        budget: { maxTrials: 1, maxProposals: 1, timeoutMs: 1000, maxCost: 1 },
+      }),
+      { evaluate: byTable({ baseline: 1 }) },
+    ),
+    /maxCost/,
+  );
+});
+
+test("I-17 declared changes outside the mutation boundary are not evaluated", async () => {
+  const calls = [];
+  const c = contract("i17m", {
+    mutation: { mode: "diff", allowedPaths: ["src/target.mjs"], maxChangedBytes: 10 },
+  });
+  const { report } = await run(await root(), c, {
+    candidates: [
+      { id: "path", changedPaths: ["src/../evaluator/score.mjs"] },
+      { id: "size", changedBytes: 11 },
+      { id: "inside", changedPaths: ["./src/target.mjs"], changedBytes: 10 },
+    ],
+    evaluate: async (candidate) => {
+      calls.push(candidate.id);
+      return ok({ score: 1 });
+    },
+  });
+  assert.deepEqual(calls, ["baseline", "inside"]);
+  assert.deepEqual(
+    report.trials.map((trial) => trial.decision),
+    ["reject", "reject", "reject"],
+  );
+  assert.equal(report.trials[0].status, "policy_violation");
+});
