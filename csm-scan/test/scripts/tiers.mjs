@@ -72,6 +72,9 @@ export const M = [
   "test/rr-arch-graph.test.mjs",
   "test/rr-maint-bounds.test.mjs",
   "test/rr-maint-tokenizer.test.mjs",
+  "test/rr-assurance-governance.test.mjs",
+  "test/rr-assurance-practices.test.mjs",
+  "test/rr-assurance-supply-chain.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
