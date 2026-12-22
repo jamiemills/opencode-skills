@@ -38,6 +38,14 @@ function imageDigest(info, reference) {
   return match?.slice(match.indexOf("@") + 1) ?? null;
 }
 
+// Only the daemon saying the object does not exist proves it is gone; a timeout,
+// an unreachable daemon or any other inspect failure proves nothing.
+const containerGone = (docker, reference) =>
+  boundedInspect(docker, reference).then(
+    () => false,
+    (error) => /no such (?:object|container)/i.test(error.message),
+  );
+
 async function processIds(docker, id) {
   try {
     const result = await runCommand(docker, ["top", id, "-eo", "pid,ppid"]);
@@ -170,6 +178,16 @@ function runCommand(docker, args, { maxOutputBytes = 2000, timeoutMs = COMMAND_T
       });
     });
   });
+}
+
+// What the candidate prints is its own doing: unreadable output rejects that
+// candidate, it does not mean the sandbox is unavailable.
+function parseOutput(stdout) {
+  try {
+    return { status: "ok", metrics: JSON.parse(stdout), diagnostics: [] };
+  } catch {
+    return { status: "invalid", diagnostics: ["Docker candidate output is not a JSON result"] };
+  }
 }
 
 async function stageFile(docker, id, path, contents, timeoutMs) {
@@ -348,6 +366,7 @@ export function createDockerSandboxProvider({ docker = "docker", image = DOCKER_
       const policyDigest = policyDigestFor(limits, sourceHash);
       const name = `csm-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       let id;
+      let createAttempted = false;
       let before;
       let after;
       let outputExceeded = false;
@@ -369,6 +388,7 @@ export function createDockerSandboxProvider({ docker = "docker", image = DOCKER_
           "import candidate from './candidate.mjs'; const value = await candidate(JSON.parse(process.argv[2])); process.stdout.write(JSON.stringify(value));\n",
           { mode: 0o600 },
         );
+        createAttempted = true;
         const created = await runCommand(
           docker,
           [
@@ -504,8 +524,7 @@ export function createDockerSandboxProvider({ docker = "docker", image = DOCKER_
             status: "resource_exhausted",
             diagnostics: ["Docker candidate output limit exceeded"],
           };
-        else if (result.code === 0)
-          outcome = { status: "ok", metrics: JSON.parse(stdout), diagnostics: [] };
+        else if (result.code === 0) outcome = parseOutput(stdout);
         else
           outcome = {
             status: "failed",
@@ -536,12 +555,16 @@ export function createDockerSandboxProvider({ docker = "docker", image = DOCKER_
           await runCommand(docker, ["rm", "-f", id], { timeoutMs: COMMAND_TIMEOUT_MS }).catch(
             () => {},
           );
-          try {
-            await boundedInspect(docker, id);
-          } catch {
-            cleanup.containerAbsent = true;
-          }
+          cleanup.containerAbsent = await containerGone(docker, id);
           cleanup.descendantsAbsent = hadNoDescendants === true && cleanup.containerAbsent;
+        } else if (createAttempted) {
+          // create can fail or time out after the daemon made the container.
+          await runCommand(docker, ["rm", "-f", name], { timeoutMs: COMMAND_TIMEOUT_MS }).catch(
+            () => {},
+          );
+          cleanup.containerAbsent = await containerGone(docker, name);
+          // It was never started, so there is nothing that could have descended.
+          cleanup.descendantsAbsent = cleanup.containerAbsent;
         }
         await rm(workspace, { recursive: true, force: true });
         try {
@@ -591,8 +614,9 @@ export function createDockerSandboxProvider({ docker = "docker", image = DOCKER_
                 before.limits.pids === policy.limits.pids &&
                 after.limits.pids === policy.limits.pids,
               outputLimit: outputExceeded === false,
-              processContainment:
-                !before.hostPid && !before.hostIpc && !before.privileged && !before.dockerSocket,
+              processContainment: [before, after].every(
+                (seen) => !seen.hostPid && !seen.hostIpc && !seen.privileged && !seen.dockerSocket,
+              ),
               descendantContainment: cleanup.descendantsAbsent,
               sourceHashBinding: stagedSourceHash === sourceHash,
               cleanupVerification: cleanup.status === "verified",
@@ -618,9 +642,11 @@ export function createDockerSandboxProvider({ docker = "docker", image = DOCKER_
               controls,
               cleanup,
               status:
-                Object.values(controls).every(Boolean) && cleanup.status === "verified"
-                  ? "verified"
-                  : cleanup.status,
+                cleanup.status !== "verified"
+                  ? cleanup.status
+                  : Object.values(controls).every(Boolean)
+                    ? "verified"
+                    : "failed",
             }
           : null;
       if (outcome.status === "ok" && outcome.attestation?.status !== "verified") {
