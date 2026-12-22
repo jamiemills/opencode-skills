@@ -119,7 +119,10 @@ const BEARER_RE = /\bBearer\s+\S+/gi;
 // base64url triples, and PEM private-key headers. Kept as one source so the
 // redactor and the fail-closed survivor net cannot silently diverge.
 const KEY_SHAPED_SOURCE =
-  "(?:\\b(?:sk|rk|pk|gw|gsk|xai|ghp|gho|ghs|ghr|github_pat|xox[baprs]|AKIA|glpat|dckr_pat|pypi|npm|hf)[_-][A-Za-z0-9_-]{8,}\\b|\\bAIza[A-Za-z0-9_-]{20,}\\b|\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)";
+  "(?:\\b(?:sk|rk|pk|gw|gsk|xai|ghp|gho|ghs|ghr|github_pat|xox[baprs]|AKIA|glpat|dckr_pat|pypi|npm|hf)[_-][A-Za-z0-9_-]{8,}\\b|\\bAIza[A-Za-z0-9_-]{20,}\\b|\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b|\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)";
+// Basic credentials are only recognised after an authorization name, so that
+// prose containing the word "Basic" is left alone.
+const BASIC_AUTH_RE = /(authorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/=_-]{8,}/gi;
 const KEY_SHAPED_RE = new RegExp(KEY_SHAPED_SOURCE, "g");
 const KEY_SHAPED_TEST_RE = new RegExp(KEY_SHAPED_SOURCE);
 const BEARER_LONG_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i;
@@ -146,6 +149,7 @@ function redactString(text, secrets) {
   for (const { name, text: secret } of secrets)
     if (out.includes(secret)) out = out.split(secret).join(`[REDACTED:${name}]`);
   out = out.replace(BEARER_RE, "[REDACTED:bearer]");
+  out = out.replace(BASIC_AUTH_RE, "$1[REDACTED:basic]");
   out = out.replace(KEY_SHAPED_RE, "[REDACTED:key]");
   return out;
 }

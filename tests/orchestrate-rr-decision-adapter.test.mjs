@@ -105,6 +105,22 @@ test("B-20 the adapter redacts state on decide, shadow and decideBatch", async (
   assert.equal(state.apiKey, OTHER, "caller state is not mutated");
 });
 
+test("B-20 AWS key ids and Basic authorization inside strings are redacted", async () => {
+  const { sent, transport } = recorder();
+  const awsId = ["AK", "IA", "Q7".repeat(8)].join("");
+  const basic = Buffer.from(`user:${"p".repeat(16)}`).toString("base64");
+  await adapterFor(transport).decide("route-classification", {
+    log: `aws_access_key_id=${awsId}`,
+    header: `Authorization: Basic ${basic}`,
+    json: `{"authorization": "Basic ${basic}"}`,
+    prose: "Basic understanding of authorization",
+  });
+  const wire = JSON.stringify(sent[0]);
+  assert.equal(wire.includes(awsId), false, wire);
+  assert.equal(wire.includes(basic), false, wire);
+  assert.ok(wire.includes("Basic understanding of authorization"), wire);
+});
+
 test("B-20 environment secret literals never reach the provider", async () => {
   const { sent, transport } = recorder();
   const adapter = createDecisionAdapter({
