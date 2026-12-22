@@ -778,3 +778,99 @@ test("harmless text holding escaped whitespace or header names is kept", async (
   for (const justification of texts)
     assert.equal((await traced({ justification })).justification, justification);
 });
+
+test("a name with no value on its own line does not swallow the next secret name", async () => {
+  const s = fake(1);
+  // [text, lines split on "\n"; the harmless start that must survive]
+  const rows = [
+    [`token_type: Bearer\naccess_token: ${s}`, "token_type: Bearer"],
+    [`token_type: Bearer\naccess_token: "${s}"`, "token_type: Bearer"],
+    [`type: bearer\ntoken: ${s}`, "type: bearer"],
+    [`auth: Bearer\npassword: ${s}`, "auth: Bearer"],
+    [`scheme=Bearer\ntoken=${s}`, "scheme=Bearer"],
+    [`scheme=bearer\npwd=${s}`, "scheme=bearer"],
+    [`Auth scheme: Bearer\nCookie: sid=${s}`, "Auth scheme: Bearer"],
+    [`secret:\n  password: ${s}`, "secret:"],
+    [`secret:\n  pwd: ${s}`, "secret:"],
+    [`secret:\n  name: x\n  password: ${s}`, "secret:"],
+    [`secret:\n  sessionKey:\n  Password: ${s}`, "secret:"],
+    [`apiKey:\n  secret: ${s}`, "apiKey:"],
+    [`key:\n  password: ${s}`, "key:"],
+    [`db_password:\nDB_PWD: ${s}`, "db_password:"],
+    [`password:\npwd: ${s}`, "password:"],
+    [`API_TOKEN=\nDB_PWD=${s}`, "API_TOKEN="],
+    [`API_TOKEN=\nDB_PWD="${s}"`, "API_TOKEN="],
+    [`API_TOKEN=\nCOOKIE=${s}`, "API_TOKEN="],
+    [`pwd=\nStoken=${s}`, "pwd="],
+    [`Cookie:\npwd: ${s}`, "Cookie:"],
+    [`Authorization: Basic\npwd=${s}`, "Authorization: Basic"],
+    [`login --token\npassword: ${s}`, "login --token"],
+    [`login --password\nPassword: ${s}`, "login --password"],
+    [`Usage: x --token\npwd=${s}`, "Usage: x --token"],
+    [`sessionKey:\n  Password: ${s}`, "sessionKey:"],
+    [`secret:\n  --password ${s}`, "secret:"],
+    [`primaryKey:\n  password: ${s}`, "primaryKey:"],
+    [`cacheKey:\n  pwd: ${s}`, "cacheKey:"],
+    [`{"a":"--password",\n"pwd":"${s}"}`, `{"a":"--password",`],
+    [`cookie:\n"password": "${s}"`, "cookie:"],
+    [`["Authorization",\n"password": "${s}"]`, `["Authorization",`],
+  ];
+  const problems = [];
+  for (const [text, kept] of rows) {
+    for (const justification of [
+      JSON.stringify({ c: text }),
+      JSON.stringify({ c: text.replace(/\n/g, "\r\n") }),
+      text,
+    ]) {
+      const out = (await traced({ justification })).justification;
+      if (out.includes("FAKEvalue")) problems.push(justification);
+      // A Cookie header legitimately takes the rest of its physical line.
+      else if (!out.includes(kept.replaceAll('"', justification === text ? '"' : '\\"')))
+        problems.push(`lost: ${justification} -> ${out}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("header pair rules keep harmless lists and cover raw header arrays", async () => {
+  const harmless = [
+    '["Cookie","Accept"]',
+    'vary: ["Cookie","Accept-Encoding"]',
+    '["Host","Cookie","Accept"]',
+    'omit("Authorization","Cookie")',
+    'foo("cookie","strict")',
+  ];
+  for (const text of harmless) {
+    for (const justification of [text, JSON.stringify({ c: text })])
+      assert.equal((await traced({ justification })).justification, justification);
+  }
+  const s = fake(1);
+  const secret = [
+    ["Cookie", `sid=${s}`],
+    ["Authorization", `Bearer ${s}`],
+    ["Host", "h", "Cookie", `sid=${s}`, "Accept", "*"],
+    ["Host", "h", "Authorization", `Basic ${s}`, "Accept", "*"],
+    ["Host", "h", "Set-Cookie", `id=${s}`, "Accept", "*"],
+    { name: "Cookie", value: s },
+    { key: "Cookie", value: s },
+    { key: "Authorization", value: s },
+  ];
+  for (const value of secret) {
+    const text = JSON.stringify(value);
+    for (const justification of [text, JSON.stringify({ c: text })]) {
+      const out = (await traced({ justification })).justification;
+      assert.doesNotMatch(out, /FAKEvalue/, justification);
+    }
+    const record = await traced({ extra: { value } });
+    assert.doesNotMatch(JSON.stringify(record), /FAKEvalue/, text);
+  }
+  const trailing = await traced({ justification: `["Authorization","${s}",]` });
+  assert.doesNotMatch(trailing.justification, /FAKEvalue/);
+  const extra = {
+    a: ["Cookie", "Accept"],
+    b: ["Host", "Cookie", "Accept"],
+    c: ["Authorization", "Cookie"],
+    d: ["x", "Cookie", "a=b"],
+  };
+  assert.deepEqual((await traced({ extra })).extra, extra);
+});
