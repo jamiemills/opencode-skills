@@ -1040,8 +1040,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/progress.mjs",
-        "sha256": "029a4e557d8e83bb2300a4a5282f368d7f35ad6183889a5390283fd35147bfd8",
-        "bytes": 16171,
+        "sha256": "6b38026c1a76dc9c43f301bee0309525a0641a8f0b1a3890b931e20887b4415a",
+        "bytes": 17249,
         "mode": "0644"
       },
       {
@@ -2363,8 +2363,8 @@
       },
       {
         "path": "payload/lib/progress-tracker.mjs",
-        "sha256": "fd7ade1c206b362322fb768079629b677d4c015129c5c8e709e848b95facb80d",
-        "bytes": 18901,
+        "sha256": "5aa481f5bdd6dfc461d4dec6cfa95aef50b59a080daa58ac8dafc51b99740dc7",
+        "bytes": 19203,
         "mode": "0644"
       },
       {

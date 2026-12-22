@@ -327,41 +327,63 @@ export function createProgressTracker({
   let telemetryCounter = 0;
   let fencingToken = null;
   let persistFailure = null;
+  // The store accepts only the next revision. Revisions are therefore assigned
+  // when a write runs, from the last one known durable, so a failed write costs
+  // no number and the next one carries its change.
+  let durableRevision = 0;
+  let pendingWrites = 0;
+  // Writes that threw: they may still have reached the store.
+  const unconfirmed = new Set();
+  const fenceOptions = () => (fencingToken === null ? {} : { fencingToken });
+  const write = async (snapshot) => {
+    const next = { ...snapshot, revision: durableRevision + 1 };
+    validateProgressDocument(next);
+    try {
+      await store.saveProgress(next, { expectedRevision: durableRevision, ...fenceOptions() });
+    } catch (error) {
+      unconfirmed.add(digest(next));
+      throw error;
+    }
+    durableRevision = next.revision;
+    unconfirmed.clear();
+    return next;
+  };
+  const writeWithRebase = async (snapshot) => {
+    try {
+      return await write(snapshot);
+    } catch (error) {
+      try {
+        const stored = await store.loadProgress?.(`progress-${slug(runId)}`, fenceOptions());
+        // Rebase only on our own earlier write. Any other stored revision
+        // belongs to another writer and must not be overwritten.
+        if (stored && unconfirmed.has(digest(stored))) durableRevision = stored.revision;
+        if (stored && stored.revision === durableRevision) return await write(snapshot);
+      } catch {}
+      throw error;
+    }
+  };
   const persist = () => {
     if (!store?.saveProgress) return Promise.resolve(document);
-    const attempt = (snapshot, expectedRevision) => {
-      const write = writes.then(() =>
-        store.saveProgress(snapshot, {
-          expectedRevision,
-          ...(fencingToken === null ? {} : { fencingToken }),
-        }),
-      );
-      // a failed write must not poison the chain: the next persist rebases
-      // on the stored revision instead of conflicting forever (F-003)
-      writes = write.catch(() => undefined);
-      return write;
+    const snapshot = structuredClone(document);
+    pendingWrites += 1;
+    // Keeps the in-memory revision at the durable one plus what is still queued.
+    const settle = () => {
+      pendingWrites -= 1;
+      document = { ...document, revision: durableRevision + pendingWrites };
     };
-    return (async () => {
-      const snapshot = structuredClone(document);
-      validateProgressDocument(snapshot);
+    const result = writes.then(async () => {
       try {
-        await attempt(snapshot, snapshot.revision - 1);
-        return snapshot;
+        return await writeWithRebase(snapshot);
       } catch (error) {
-        try {
-          const stored = await store.loadProgress?.(
-            `progress-${slug(runId)}`,
-            fencingToken === null ? {} : { fencingToken },
-          );
-          if (stored) {
-            await attempt(snapshot, stored.revision);
-            return snapshot;
-          }
-        } catch {}
         persistFailure = persistFailure ?? { revision: snapshot.revision, at: now() };
         throw error;
+      } finally {
+        settle();
       }
-    })();
+    });
+    // a failed write must not poison the chain (F-003)
+    writes = result.catch(() => undefined);
+    return result;
   };
   const notifyUpdate = () => {
     if (typeof onUpdate !== "function") return;
@@ -451,6 +473,8 @@ export function createProgressTracker({
         if (loaded) {
           validateProgressDocument(loaded);
           document = structuredClone(loaded);
+          durableRevision = loaded.revision;
+          unconfirmed.clear();
         }
       }
       return this.snapshot;

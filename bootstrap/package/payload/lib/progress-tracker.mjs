@@ -18,8 +18,10 @@
 // bad new record is refused. The read/compat path over the frozen historical
 // corpus (the `.agents/progress` scan in scripts/check-suite.mjs) stays
 // non-strict and normalizes the eight legacy records to `updatedAt = startedAt`.
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 
@@ -423,8 +425,15 @@ export function updateSkillProgress(
   return next;
 }
 
+// Real paths on both sides: a symlinked skill directory, `#` or `%` in the path
+// must not turn the CLI into a silent no-op that exits 0.
 function isMain() {
-  return process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
 async function main(argv) {
