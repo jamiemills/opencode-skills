@@ -506,30 +506,57 @@ function dropStash(root, sha) {
     git(root, ["stash", "store", "-m", "restored by wt-session", dropped]);
 }
 
+// True when something the stash would write to has changed since the push.
+// `git stash apply` only refuses unstaged changes; it merges into staged ones,
+// and the conflict reset below would then overwrite them.
+function changedSinceStash(root, stash) {
+  if (git(root, ["status", "--porcelain", "--ignored", "-uall", "--", ...stash.paths]) !== "")
+    return true;
+  // A stash also records whatever else was staged when it was pushed.
+  const others = gitRaw(root, [
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    `${stash.sha}^1`,
+    `${stash.sha}^2`,
+  ])
+    .split("\0")
+    .filter((p) => p !== "" && !stash.paths.includes(p));
+  return (
+    others.length > 0 &&
+    !gitOk(root, ["diff", "--cached", "--quiet", `${stash.sha}^2`, "--", ...others])
+  );
+}
+
 // Re-apply a reconcile stash after the merge. It is dropped only after a clean
-// apply. A refused apply (the files changed again meanwhile) touches nothing. A
-// conflicting apply resets the stashed paths, which it had required to be clean,
-// back to the merged state; the stash keeps the foreign edits.
+// apply. If the files changed again meanwhile, staged or not, nothing is
+// touched. A conflicting apply therefore started from clean stashed paths and
+// resets them to the merged state; the stash keeps the foreign edits.
 function restoreReconcileStash(root, stash) {
   if (!stash) return true;
+  const keep = (why) => {
+    console.error(
+      `reconcile: could not re-apply foreign edits from "${stash.stashMsg}" (${why}) — the named stash is preserved; resolve with: git stash apply ${stash.sha}`,
+    );
+    return false;
+  };
+  const changed = "files changed since they were stashed; left untouched";
+  if (changedSinceStash(root, stash)) return keep(changed);
   try {
     git(root, ["stash", "apply", stash.sha]);
   } catch {
     const conflicted = git(root, ["diff", "--name-only", "--diff-filter=U", "--", ...stash.paths]);
-    if (conflicted !== "") {
-      for (const p of stash.paths) {
-        try {
-          git(root, ["checkout", "HEAD", "--", p]);
-        } catch {
-          // deleted by the merge: drop the conflicted copy (it is in the stash)
-          gitOk(root, ["rm", "-f", "-q", "--", p]);
-        }
+    if (conflicted === "") return keep(changed);
+    for (const p of stash.paths) {
+      try {
+        git(root, ["checkout", "HEAD", "--", p]);
+      } catch {
+        // deleted by the merge: drop the conflicted copy (it is in the stash)
+        gitOk(root, ["rm", "-f", "-q", "--", p]);
       }
     }
-    console.error(
-      `reconcile: could not re-apply foreign edits from "${stash.stashMsg}" (${conflicted !== "" ? "conflict" : "files changed since they were stashed; left untouched"}) — the named stash is preserved; resolve with: git stash apply ${stash.sha}`,
-    );
-    return false;
+    return keep("conflict");
   }
   dropStash(root, stash.sha);
   console.log(`reconcile: restored foreign edits from "${stash.stashMsg}"`);

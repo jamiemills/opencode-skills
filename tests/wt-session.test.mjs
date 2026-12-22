@@ -585,6 +585,55 @@ test(
 );
 
 test(
+  "D-02: edits staged during the merge on a stashed path survive a conflicting restore",
+  withRepo((root, base) => {
+    reconcileFixture(root, base, "echo STAGED-NEW-WORK >> g.txt && git add g.txt");
+    commitFile(path.join(base, "rec"), "g.txt", "g\nbranch\n", "wt edits g");
+    // f.txt conflicts with the branch; both files are stashed.
+    fs.writeFileSync(path.join(root, "f.txt"), "foreign\ntwo\nthree\n");
+    fs.writeFileSync(path.join(root, "g.txt"), "g-foreign\n");
+    const run = cli(root, base, ["merge", "rec", "--reconcile"]);
+    assert.notEqual(run.status, 0);
+    assert.equal(fs.readFileSync(path.join(root, "g.txt"), "utf8"), "g\nbranch\nSTAGED-NEW-WORK\n");
+    assert.equal(git(root, ["show", ":g.txt"]), "g\nbranch\nSTAGED-NEW-WORK");
+    assert.match(git(root, ["stash", "show", "-p", "stash@{0}"]), /\+g-foreign/);
+    assert.match(run.stderr, /left untouched/);
+  }),
+);
+
+test(
+  "D-02: a staged file carried in the stash and re-staged during the merge is left alone",
+  withRepo((root, base) => {
+    commitFile(root, "u.txt", "u\n", "u");
+    reconcileFixture(root, base, "echo U-LATER > u.txt && git add u.txt");
+    // Staged but not colliding: git records it in the reconcile stash anyway.
+    fs.writeFileSync(path.join(root, "u.txt"), "U-FOREIGN\n");
+    git(root, ["add", "u.txt"]);
+    const run = cli(root, base, ["merge", "rec", "--reconcile"]);
+    assert.notEqual(run.status, 0);
+    assert.equal(fs.readFileSync(path.join(root, "u.txt"), "utf8"), "U-LATER\n");
+    assert.equal(git(root, ["diff", "--name-only", "--diff-filter=U"]), "");
+    assert.match(git(root, ["stash", "list"]), /wt-session reconcile rec/);
+  }),
+);
+
+test(
+  "D-02: an untouched staged file outside the merge does not block the restore",
+  withRepo((root, base) => {
+    commitFile(root, "u.txt", "u\n", "u");
+    reconcileFixture(root, base, ":");
+    fs.writeFileSync(path.join(root, "u.txt"), "U-FOREIGN\n");
+    git(root, ["add", "u.txt"]);
+    fs.appendFileSync(path.join(root, "u.txt"), "unstaged\n");
+    const run = cli(root, base, ["merge", "rec", "--reconcile"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(path.join(root, "f.txt"), "utf8"), "ONE\ntwo\nTHREE-foreign\n");
+    assert.equal(fs.readFileSync(path.join(root, "u.txt"), "utf8"), "U-FOREIGN\nunstaged\n");
+    assert.equal(git(root, ["stash", "list"]), "");
+  }),
+);
+
+test(
   "D-03: restore applies its own stash, not whatever is on top",
   withRepo((root, base) => {
     reconcileFixture(
