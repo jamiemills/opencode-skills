@@ -17,7 +17,8 @@
 //     coverage:    string[]|null,     // detected coverage signals (incl.
 //                                      //   fail_under gate facts when declared)
 //     configFiles: string[]|null,     // detected test config (incl. markers)
-//     script:      string|null,       // package.json test script
+//     script:      string|null,       // package.json test script, reduced to
+//                                      //   safe command words (projectCommand)
 //     markers:     string[]|undefined,// declared pytest marker taxonomy (only
 //                                      //   when [tool.pytest.ini_options]
 //                                      //   carries a markers key)
@@ -30,6 +31,7 @@ import { readManifest } from "../shared/manifest.mjs";
 import { parseToml } from "../shared/parse.mjs";
 import { enumerate } from "../shared/enum.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -883,8 +885,10 @@ function detectHypothesisCache(repoPath) {
 // ---------------------------------------------------------------------------
 
 function detectScript(repoPath) {
-  const pkg = readJSON(join(repoPath, "package.json"));
-  if (pkg && pkg.scripts && typeof pkg.scripts.test === "string") return pkg.scripts.test;
+  const pkg = readJSON(join(repoPath, "package.json"), repoPath);
+  if (pkg && pkg.scripts && typeof pkg.scripts.test === "string") {
+    return projectCommand(pkg.scripts.test);
+  }
   return null;
 }
 

@@ -20,6 +20,7 @@ import { DESCRIPTORS, descriptorFor, detectEcosystems } from "../shared/ecosyste
 import { parseToml, parseYamlShallow } from "../shared/parse.mjs";
 import { readManifest } from "../shared/manifest.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
 
 // Hook config files are ecosystem-agnostic; mirror the shared constant so this
 // scanner does not need a descriptor to have been resolved first.
@@ -739,7 +740,12 @@ export async function scan(repoPath, overview) {
   const typescript = ecosystems.includes("typescript") ? detectTsConfig(ctx) : null;
 
   const pkg = readJSON(join(repoPath, "package.json"), repoPath);
-  const scripts = pkg && pkg.scripts && Object.keys(pkg.scripts).length > 0 ? pkg.scripts : null;
+  const scripts =
+    pkg && pkg.scripts && Object.keys(pkg.scripts).length > 0
+      ? Object.fromEntries(
+          Object.entries(pkg.scripts).map(([name, body]) => [name, projectCommand(body)]),
+        )
+      : null;
   const ci = detectCI(repoPath);
   const docker = detectDocker(repoPath);
   const envVars = detectEnvVars(repoPath);

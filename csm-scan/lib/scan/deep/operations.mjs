@@ -4,6 +4,7 @@ import { commandBroker } from "../shared/command.mjs";
 import { readManifest } from "../shared/manifest.mjs";
 import { MONITORING_LIBS, matchDep } from "../shared/detection.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
 
 // Bounds for the direct-read replacements of the former rg pipelines.
 const SCAN_FILE_LIMIT = 400;
@@ -925,6 +926,18 @@ function detectMonitoring(manifest) {
   return { libraries };
 }
 
+// G2-04: keep the declared process types; command bodies are projected so no
+// credential is copied out of the Procfile.
+function projectProcfile(content) {
+  if (content == null) return null;
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/))
+    .filter(Boolean)
+    .map(([, processType, command]) => `${processType}: ${projectCommand(command)}`)
+    .join("\n");
+}
+
 export async function scan(repoPath, overview, broker = commandBroker) {
   const manifest = readManifest(repoPath);
   const files = await listFiles(repoPath, overview, broker);
@@ -986,7 +999,7 @@ export async function scan(repoPath, overview, broker = commandBroker) {
       healthChecks,
       gracefulShutdown,
       monitoring,
-      procfile: hasProcfile ? { content: procfileContent } : null,
+      procfile: hasProcfile ? { content: projectProcfile(procfileContent) } : null,
     },
   };
 }

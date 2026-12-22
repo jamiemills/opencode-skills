@@ -747,6 +747,45 @@ function matchGitleaksPaths(matchers, files, budgetMs) {
   return { matched: false, watchdogTripped: false };
 }
 
+// G2-04: command bodies (package scripts, Procfile lines) routinely carry
+// credentials in shapes no secret pattern can enumerate, so no scanner copies
+// them into its findings. Only tokens from this closed vocabulary survive; every
+// other run of text collapses to one marker.
+const SAFE_COMMAND_TOKENS = new Set(
+  [
+    // programs
+    "ava bash biome bun bundle c8 cargo celery concurrently cross-env cypress deno",
+    "django-admin docker dotnet esbuild eslint flake8 flask go gradle gunicorn husky",
+    "jest lint-staged make mocha mvn mypy next ng node nodemon npm npx nuxt nyc",
+    "oxfmt oxlint php pip playwright pm2 pnpm prettier puma pylint pyright pytest",
+    "python python3 rails rake remix rimraf rollup ruby ruff rustc serve sh",
+    "sidekiq tsc tsup tsx turbo uv uvicorn uvx vite vitest webpack yarn zsh",
+    // subcommands, targets and flags that take no value
+    "build check ci clean dev exec format lint run server start test typecheck web",
+    "worker --check --ci --coverage --fix --noEmit --test --watch --write -m .",
+    "&& || ; |",
+  ]
+    .join(" ")
+    .split(" "),
+);
+const REDACTED_COMMAND = "[redacted]";
+
+export function projectCommand(command) {
+  if (typeof command !== "string") return REDACTED_COMMAND;
+  const out = [];
+  let flagValueNext = false;
+  // Quoted strings are opaque as a whole; an unterminated quote hides the rest.
+  const unquoted = command.replace(/"[^"]*"|'[^']*'|["'][\s\S]*$/g, ` ${REDACTED_COMMAND} `);
+  for (const token of unquoted.split(/\s+/).filter(Boolean)) {
+    const safe = SAFE_COMMAND_TOKENS.has(token) && !(flagValueNext && !token.startsWith("-"));
+    // An unknown flag may take the following word as its (secret) value.
+    flagValueNext = !safe && token.startsWith("-") && !token.includes("=");
+    if (safe) out.push(token);
+    else if (out.at(-1) !== REDACTED_COMMAND) out.push(REDACTED_COMMAND);
+  }
+  return out.join(" ");
+}
+
 export async function scan(repoPath, overview, broker = commandBroker) {
   const manifest = resolveManifest(repoPath, overview);
   const depNames = collectDepNames(manifest);
