@@ -400,7 +400,13 @@ export function completeBuild(
   // COMPLETE while any work remains, and a /2 state additionally requires a
   // binding evaluator verdict receipt. `/1` stays byte-compatible (guard only).
   // Tasks from either option veto: an empty `tasks` must not mask the plan.
-  const pendingTasks = [tasks, plan?.tasks].flatMap((list) => (Array.isArray(list) ? list : []));
+  // A list that cannot be read may hold open work, so it vetoes too.
+  const lists = [tasks, plan?.tasks].filter((list) => list !== undefined);
+  if (!lists.every(Array.isArray))
+    throw Object.assign(new Error("completion refused: tasks must be an array"), {
+      code: "loop-guard",
+    });
+  const pendingTasks = lists.flat();
   const gate = assertCompletionGate({
     record: value,
     tasks: pendingTasks,

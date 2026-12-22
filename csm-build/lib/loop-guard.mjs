@@ -424,15 +424,19 @@ export async function runLoopGuardCli(argv = process.argv.slice(2)) {
   try {
     if (!recordPath) throw new TypeError("--record is required");
     record = await readRecord(recordPath, "record");
+    // Every record with any work shape is judged as a build state, whatever its
+    // schema says: dropping or changing the schema must not drop the checks. A
+    // record with no work shape already fails as unrecognized.
     const isBuildState =
       typeof record.schema === "string" && record.schema.startsWith("csm-build-state/");
-    if (isBuildState && !planPath)
+    const bound = isBuildState || hasRecognizableWorkShape(record);
+    if (bound && !planPath)
       throw new TypeError(
         "--plan is required for a csm-build-state record (source-plan tasks must be checked)",
       );
     if (planPath) {
       const plan = await readRecord(planPath, "plan");
-      if (isBuildState) {
+      if (bound) {
         if (!Array.isArray(plan.tasks)) throw new TypeError("--plan has no tasks array");
         if (!isOwnPlan(record, plan, { planPath, recordPath }))
           throw new TypeError("--plan is not the source plan of this build-state record");

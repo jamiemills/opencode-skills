@@ -56,10 +56,15 @@ test("E-02a: the build loop guard still runs when invoked through a symlinked pa
   try {
     symlinkSync(ROOT, join(dir, "repo"), "dir");
     const record = join(dir, "record.json");
-    writeFileSync(record, JSON.stringify({ status: "blocked", control: { activeTasks: [] } }));
+    writeFileSync(
+      record,
+      JSON.stringify({ runId: RUN_ID, status: "blocked", control: { activeTasks: [] } }),
+    );
+    const plan = join(dir, "plan.json");
+    writeFileSync(plan, JSON.stringify({ runId: RUN_ID, tasks: PENDING }));
     const result = spawnSync(
       process.execPath,
-      [join(dir, "repo/csm-build/lib/loop-guard.mjs"), "--record", record],
+      [join(dir, "repo/csm-build/lib/loop-guard.mjs"), "--record", record, "--plan", plan],
       { encoding: "utf8", env: { ...process.env, CSM_TRACE_LOG: join(dir, "trace.jsonl") } },
     );
     assert.equal(result.status, 2, `stdout=${result.stdout} stderr=${result.stderr}`);
@@ -316,5 +321,61 @@ test("E-14: the build's own plan still needs tasks, and open tasks still veto", 
   for (const plan of [own, { ...own, tasks: [] }, { ...own, tasks: PENDING }]) {
     const result = runGuard(finished(), plan);
     assert.equal(result.status, 2, `${JSON.stringify(plan)}: ${result.stderr}`);
+  }
+});
+
+// ── X-E-1 ────────────────────────────────────────────────────────────────────
+
+test("X-E-1: a record without a build-state schema gets the same plan checks", () => {
+  const unrelated = { artifactId: "art-unrelated", runId: "run-unrelated", tasks: DONE };
+  const bare = {
+    runId: RUN_ID,
+    status: "in_progress",
+    control: { activeTasks: [] },
+    provenance: {},
+  };
+  for (const schema of [undefined, "", 2, "csm-plan/2"]) {
+    const record = { ...bare, schema };
+    const refused = runGuard(record, unrelated);
+    assert.equal(refused.status, 2, `${String(schema)}: ${refused.stderr}`);
+    assert.match(refused.stderr, /not the source plan/);
+    const own = runGuard(record, { runId: RUN_ID, tasks: DONE });
+    assert.equal(own.status, 0, `${String(schema)}: ${own.stderr}`);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "csm-rr-build-bare-"));
+  try {
+    const path = join(dir, "record.json");
+    writeFileSync(path, JSON.stringify({ status: "in_progress", control: { activeTasks: [] } }));
+    const result = spawnSync(
+      process.execPath,
+      [join(ROOT, "csm-build/lib/loop-guard.mjs"), "--record", path],
+      { encoding: "utf8", env: { ...process.env, CSM_TRACE_LOG: join(dir, "trace.jsonl") } },
+    );
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /--plan is required/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── X-XREQ1-2 ────────────────────────────────────────────────────────────────
+
+test("X-XREQ1-2: a task list that is not an array refuses completion", () => {
+  for (const revision of [1, 2]) {
+    const options = revision === 2 ? { evaluatorReceipt: receipt() } : {};
+    for (const bad of [{ T1: { status: "pending" } }, "x", null, 0]) {
+      for (const extra of [{ plan: { tasks: bad } }, { tasks: bad }])
+        assert.throws(
+          () => completeBuild(checkpoint(revision), { ...options, ...extra }),
+          { code: "loop-guard" },
+          `/${revision} ${JSON.stringify(extra)}`,
+        );
+    }
+    for (const extra of [{}, { plan: null }, { plan: {} }, { plan: { tasks: [] } }])
+      assert.equal(
+        completeBuild(checkpoint(revision), { ...options, ...extra }).status,
+        "complete",
+      );
   }
 });
