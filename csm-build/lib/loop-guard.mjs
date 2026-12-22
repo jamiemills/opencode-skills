@@ -182,12 +182,15 @@ const DESCRIPTOR_STAMP = /-c(\d+)(?:-j(\d+))?$/;
 // Events that may follow a journaled verdict without making it stale.
 const AFTER_VERDICT = new Set(["CHECKPOINT", "COMPLETE"]);
 
+// A journaled verdict is pinned to its journal position. Without one only the
+// cycle number can date it, so that must be exactly the cycle the build is on.
 function assertFreshVerdict(descriptor, record, { journaled }) {
   const stamp = DESCRIPTOR_STAMP.exec(descriptor.artifactId);
   const position = stamp?.[2];
   const stale =
     !stamp ||
     Number(stamp[1]) < buildCycle(record) ||
+    (position === undefined && Number(stamp[1]) > buildCycle(record)) ||
     (journaled && position === undefined) ||
     (position !== undefined &&
       (record?.journal ?? [])
@@ -196,7 +199,7 @@ function assertFreshVerdict(descriptor, record, { journaled }) {
   if (stale)
     throw refusal(
       "stale-evaluator-receipt",
-      `completion refused: the evaluator verdict predates the current work; record a new verdict for cycle ${buildCycle(record)}`,
+      `completion refused: the evaluator verdict is not for the current work; record a new verdict for cycle ${buildCycle(record)}`,
     );
 }
 
@@ -204,13 +207,11 @@ export function evaluatorReceiptDescriptor(
   receipt,
   { runId = receipt?.runId, path = ".agents/build/evaluator-verdict.json" } = {},
 ) {
-  if (!receipt?.receiptDigest)
-    throw Object.assign(new TypeError("evaluator receipt is required"), {
-      code: "invalid-evaluator-receipt",
-    });
+  // Only an intact receipt becomes a descriptor, and only for its own run.
+  assertReceiptForRun(receipt, runId);
   const body = {
     schema: "csm-build-artifact/1",
-    artifactId: `art-eval-${receipt.receiptDigest.slice(-12)}-c${receipt.cycle ?? 0}`,
+    artifactId: `art-eval-${receipt.receiptDigest.slice(-12)}-c${receipt.cycle}`,
     kind: `${RECEIPT_KIND_PREFIX}${receipt.verdict}`,
     runId,
     owner: "csm-build",

@@ -93,6 +93,31 @@ test("E-10: an unrecognised verification status is not reconciled", () => {
   assert.equal(loopGuardDecision({ verificationStatus: {} }).code, 2);
 });
 
+test("E-10: a VERIFIED claim needs a known revision and a findings array", () => {
+  const map = { "F-001": { severity: "critical" } };
+  refused({ verificationStatus: VERIFIED }, "bare VERIFIED");
+  refused({ findings: map, verificationStatus: VERIFIED }, "no schema, findings map");
+  refused(
+    { schema: "csm-doctrine-findings/2", findings: map, verificationStatus: VERIFIED },
+    "unknown schema, findings map",
+  );
+  for (const schema of ["csm-review-findings/2", "csm-doctrine-findings/1"]) {
+    refused({ schema, findings: map, verificationStatus: VERIFIED }, `${schema} findings map`);
+    refused({ schema, verificationStatus: VERIFIED }, `${schema} no findings`);
+  }
+  const incomplete = { ...VERIFIED, status: "INCOMPLETE" };
+  assert.equal(loopGuardDecision({ verificationStatus: incomplete }).code, 2, "no schema");
+  assert.equal(
+    loopGuardDecision({
+      schema: "csm-doctrine-findings/1",
+      findings: map,
+      verificationStatus: incomplete,
+    }).code,
+    2,
+    "findings not an array",
+  );
+});
+
 test("E-10: the frozen /1 revision keeps its meaning", () => {
   const v1 = JSON.parse(
     readFileSync(join(ROOT, "tests/fixtures/review-json/review-valid.json"), "utf8"),

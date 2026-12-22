@@ -110,12 +110,15 @@ export function closureRequired(record) {
   );
 }
 
-// A record that carries findings (or names a findings schema) must declare a
-// revision this guard understands; anything else cannot be judged.
+// A record that carries findings or a verification status (or names a findings
+// schema) must declare a revision this guard understands; anything else cannot
+// be judged.
 function unknownRevision(record) {
   const schema = record?.schema;
   const claimsFindings =
-    Array.isArray(record?.findings) || String(schema).startsWith("csm-review-findings/");
+    record?.findings !== undefined ||
+    record?.verificationStatus !== undefined ||
+    String(schema).startsWith("csm-review-findings/");
   if (!claimsFindings) return null;
   const revision = READABLE_REVISIONS.get(schema);
   if (revision === undefined) return String(schema ?? "missing");
@@ -159,6 +162,8 @@ export function unresolvedFindings(record) {
 export function canSaveVerified(record) {
   if (record?.verificationStatus?.status !== "VERIFIED") return false;
   if (unknownRevision(record) !== null) return false;
+  // Without a findings array there is nothing to check the claim against.
+  if (!Array.isArray(record.findings)) return false;
   if ((record.verificationStatus.unresolved ?? []).length > 0) return false;
   return unresolvedFindings(record).length === 0;
 }
@@ -220,8 +225,11 @@ export function remainingWork(record) {
 
   if (!hasRecognizableWorkShape(record)) reasons.push("unrecognized-record");
   if (revision !== null) reasons.push(`unknown-revision=${revision}`);
-  if (String(record?.schema).startsWith("csm-review-findings/") && !hasFindings)
-    reasons.push("findings=missing");
+  const needsFindings =
+    record?.findings !== undefined ||
+    verification === "verified" ||
+    String(record?.schema).startsWith("csm-review-findings/");
+  if (needsFindings && !hasFindings) reasons.push("findings=missing");
   if (openTasks.length > 0) reasons.push(`tasks=${openTasks.join(",")}`);
   if (active > 0) reasons.push(`active=${active}`);
   if (openState) reasons.push(`state=${state}`);

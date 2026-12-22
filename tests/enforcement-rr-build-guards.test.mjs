@@ -12,6 +12,7 @@ import {
   completeBuild,
   createBuildState,
   createEvaluatorReceipt,
+  evaluatorReceiptDescriptor,
   recordEvaluatorReceipt,
   transitionBuildState,
   validateBuildState,
@@ -132,6 +133,39 @@ test("E-04: a verdict from before later work is stale", () => {
   // A fresh verdict for the new cycle completes.
   const fresh = recordEvaluatorReceipt(journaled, receipt({ cycle: 1 }));
   assert.equal(completeBuild(fresh).status, "complete");
+});
+
+test("E-04: evaluatorReceiptDescriptor refuses edited, forged and relabelled receipts", () => {
+  const edited = { ...receipt({ verdict: "continue" }), verdict: "complete" };
+  assert.throws(() => evaluatorReceiptDescriptor(edited), { code: "invalid-evaluator-receipt" });
+  assert.throws(
+    () =>
+      evaluatorReceiptDescriptor(
+        { verdict: "complete", receiptDigest: SOURCE_PLAN.digest },
+        { runId: RUN_ID },
+      ),
+    { code: "invalid-evaluator-receipt" },
+  );
+  assert.throws(
+    () => evaluatorReceiptDescriptor(receipt({ runId: "run-other" }), { runId: RUN_ID }),
+    { code: "evaluator-receipt-run-mismatch" },
+  );
+  const descriptor = evaluatorReceiptDescriptor(receipt());
+  assert.equal(completeBuild(checkpoint(), { evaluatorReceipt: descriptor }).status, "complete");
+});
+
+test("E-04: a receipt for a cycle the build has not reached is refused", () => {
+  const future = receipt({ cycle: 99 });
+  const later = anotherCycle(anotherCycle(anotherCycle(checkpoint())));
+  for (const state of [checkpoint(), later])
+    for (const evaluatorReceipt of [future, evaluatorReceiptDescriptor(future)])
+      assert.throws(() => completeBuild(state, { evaluatorReceipt }), {
+        code: "stale-evaluator-receipt",
+      });
+  assert.equal(
+    completeBuild(later, { evaluatorReceipt: receipt({ cycle: 3 }) }).status,
+    "complete",
+  );
 });
 
 test("E-04: a verdict journaled at REVIEW survives the checkpoint that follows it", () => {
