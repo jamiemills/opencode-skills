@@ -6,6 +6,8 @@ export const COMMAND_LIMITS = Object.freeze({
   rgFilesMaxBytes: 50 * 1024 * 1024,
   rgJsonMaxBytes: 10 * 1024 * 1024,
   gitMaxBytes: 4 * 1024 * 1024,
+  // `git ls-files` scales with the repository like `rg --files` does (F-18).
+  gitFilesMaxBytes: 50 * 1024 * 1024,
   defaultTimeoutMs: 10_000,
   rgFilesTimeoutMs: 30_000,
   rgJsonTimeoutMs: 30_000,
@@ -86,12 +88,12 @@ function literalPattern(pattern) {
   return pattern;
 }
 
-function gitCommand(argv) {
+function gitCommand(argv, maxBytes = COMMAND_LIMITS.gitMaxBytes) {
   return {
     executable: "git",
     buildArgv: () => [...argv],
     exitPolicy: "git",
-    outputPolicy: { maxBytes: COMMAND_LIMITS.gitMaxBytes, encoding: "utf8" },
+    outputPolicy: { maxBytes, encoding: "utf8" },
     timeoutMs: COMMAND_LIMITS.gitTimeoutMs,
   };
 }
@@ -126,7 +128,7 @@ const COMMANDS = Object.freeze({
   "git:rev-parse-abbrev-head": gitCommand(["rev-parse", "--abbrev-ref", "HEAD"]),
   "git:log-oneline-50": gitCommand(["log", "--oneline", "-50"]),
   "git:log-oneline-200": gitCommand(["log", "--oneline", "-200"]),
-  "git:ls-files": gitCommand(["ls-files"]),
+  "git:ls-files": gitCommand(["ls-files"], COMMAND_LIMITS.gitFilesMaxBytes),
   "git:branch-list": gitCommand(["branch", "-a"]),
   "git:symbolic-ref-origin-head": gitCommand(["symbolic-ref", "refs/remotes/origin/HEAD"]),
   "git:config-remote-origin-url": gitCommand(["config", "--get", "remote.origin.url"]),
@@ -143,7 +145,22 @@ function makeResult(id, definition, argv, outcome, extra) {
     noMatch: extra.noMatch,
     stdout: outcome.stdout ?? "",
     stderr: outcome.stderr ?? "",
+    ...(extra.partial ? { partial: true } : {}),
   });
+}
+
+// EPERM (1) and EACCES (13) on individual entries. An empty listing is never
+// accepted: an unreadable repository root must still fail closed.
+const RG_ACCESS_ERROR = /\(os error (?:1|13)\)$/;
+
+function onlyAccessErrors(outcome) {
+  const lines = String(outcome.stderr ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    Boolean(outcome.stdout) && lines.length > 0 && lines.every((line) => RG_ACCESS_ERROR.test(line))
+  );
 }
 
 function interpret(id, definition, argv, outcome) {
@@ -153,6 +170,15 @@ function interpret(id, definition, argv, outcome) {
       return makeResult(id, definition, argv, outcome, { ok: true, noMatch: false });
     if (status === 1)
       return makeResult(id, definition, argv, outcome, { ok: false, noMatch: true });
+    if (status === 2 && onlyAccessErrors(outcome)) {
+      // Some entries could not be opened but the rest were listed (F-11):
+      // hand back what was found, marked partial, instead of failing the scan.
+      return makeResult(id, definition, argv, outcome, {
+        ok: true,
+        noMatch: false,
+        partial: true,
+      });
+    }
     throw new CommandError("RG_FAILURE", id);
   }
   return makeResult(id, definition, argv, outcome, { ok: status === 0, noMatch: status !== 0 });
@@ -165,18 +191,54 @@ function sanitizeError(error, id) {
   return new CommandError(code, id);
 }
 
+// The scanned repository is untrusted data, and git executes programs named by
+// its local config (F-01). Command-line `-c` outranks every config file, so
+// these switch off each config-driven program the registered read-only commands
+// can reach, and refuse implicitly discovered (embedded) bare repositories.
+const GIT_HARDENING_ARGS = Object.freeze([
+  "--no-pager",
+  ...[
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "core.sshCommand=false",
+    "safe.bareRepository=explicit",
+    "log.showSignature=false",
+    "gpg.program=false",
+    "gpg.openpgp.program=false",
+    "gpg.ssh.program=false",
+    "gpg.x509.program=false",
+  ].flatMap((setting) => ["-c", setting]),
+]);
+
+// A partial clone would otherwise fetch missing objects on demand, running
+// whatever transport the repository config names. An empty allow-list outranks
+// any `protocol.*.allow` setting.
+const GIT_HARDENING_ENV = Object.freeze({ GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
+
+// Files must not be hidden from the scan by `.ignore`/`.rgignore` files, by
+// ignore files above the scan root, or by the host user's global ignore (F-10).
+const RG_HARDENING_ARGS = Object.freeze([
+  "--no-ignore-parent",
+  "--no-ignore-dot",
+  "--no-ignore-global",
+]);
+
+const KILL_GRACE_MS = 2_000;
+
 function defaultRun(executable, argv, options) {
   const { cwd, env, timeout, signal, outputPolicy } = options;
   const maxBytes = outputPolicy?.maxBytes ?? COMMAND_LIMITS.defaultMaxBytes;
   const encoding = outputPolicy?.encoding ?? "utf8";
+  const isGit = executable === "git";
+  const hardening = isGit ? GIT_HARDENING_ARGS : executable === "rg" ? RG_HARDENING_ARGS : [];
   return new Promise((resolve, reject) => {
-    execFile(
+    const timers = [];
+    const child = execFile(
       executable,
-      argv,
+      [...hardening, ...argv],
       {
         cwd,
-        env,
-        timeout,
+        env: isGit ? { ...env, ...GIT_HARDENING_ENV } : env,
         signal,
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],
@@ -184,6 +246,7 @@ function defaultRun(executable, argv, options) {
         encoding,
       },
       (error, stdout, stderr) => {
+        for (const timer of timers) clearTimeout(timer);
         if (error === null) {
           resolve({ status: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
           return;
@@ -195,6 +258,19 @@ function defaultRun(executable, argv, options) {
         reject(error);
       },
     );
+    // The timeout is enforced here, not with execFile's `timeout` option (L-03):
+    // that option destroys the output pipes before signalling, so when the event
+    // loop is busy and the timer fires after the child has already exited 0, the
+    // truncated output is reported as a success. Signalling alone leaves the
+    // pipes to drain, and a child that was really killed still reports an error.
+    if (timeout > 0) {
+      timers.push(
+        setTimeout(() => {
+          child.kill("SIGTERM");
+          timers.push(setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS));
+        }, timeout),
+      );
+    }
   });
 }
 

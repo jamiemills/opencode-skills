@@ -187,7 +187,28 @@ const PYTHON = {
     behave: "Behave",
     robotframework: "Robot Framework",
   },
-  testFileGlobs: ["tests/test_*.py", "tests/**/test_*.py", "conftest.py"],
+  // Test modules also live in nested `tests/`, `test/` and `src/` trees and at
+  // the root (G2-14a). Each glob is listed in the report's `naming` when it
+  // hits, so the added ones do not match the `tests/test_*.py` layout already
+  // covered. A glob without a slash would match at any depth: the brace form
+  // holds one, which anchors it to the repository root. `scripts/smoke_test.py`
+  // stays uncounted.
+  testFileGlobs: [
+    "tests/test_*.py",
+    "tests/**/test_*.py",
+    "conftest.py",
+    "test_*.py{,/}",
+    "test/**/test_*.py",
+    "src/**/test_*.py",
+    "*/**/tests/**/test_*.py",
+    "*/**/test/**/test_*.py",
+    "*_test.py{,/}",
+    "tests/**/*_test.py",
+    "test/**/*_test.py",
+    "src/**/*_test.py",
+    "*/**/tests/**/*_test.py",
+    "*/**/test/**/*_test.py",
+  ],
   testConfigFiles: [
     "pytest.ini",
     "tox.ini",

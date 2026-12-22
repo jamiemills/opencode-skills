@@ -121,11 +121,17 @@ class TomlParser {
     }
   }
 
+  // Own properties only: an inherited `constructor` or `toString` is not a key
+  // the document defined (F-04).
+  lookup(node, key) {
+    return Object.hasOwn(node, key) ? node[key] : undefined;
+  }
+
   navigateTable(path) {
     let node = this.root;
     for (let k = 0; k < path.length; k++) {
       const key = path[k];
-      const existing = node[key];
+      const existing = this.lookup(node, key);
       if (existing === undefined) {
         node[key] = {};
         node = node[key];
@@ -145,7 +151,7 @@ class TomlParser {
     for (let k = 0; k < path.length; k++) {
       const key = path[k];
       const isLast = k === path.length - 1;
-      const existing = node[key];
+      const existing = this.lookup(node, key);
       if (isLast) {
         if (!Array.isArray(existing)) {
           if (existing !== undefined) {
@@ -186,6 +192,14 @@ class TomlParser {
   }
 
   parseSingleKey() {
+    const at = this.i;
+    const key = this.parseRawKey();
+    // Assigning this key would rewrite a prototype instead of adding data.
+    if (key === "__proto__") this.error(`unsupported key "__proto__"`, at);
+    return key;
+  }
+
+  parseRawKey() {
     const c = this.peek();
     if (c === '"') return this.parseBasicString();
     if (c === "'") return this.parseLiteralString();
@@ -209,7 +223,7 @@ class TomlParser {
     let node = target;
     for (let k = 0; k < path.length - 1; k++) {
       const key = path[k];
-      const existing = node[key];
+      const existing = this.lookup(node, key);
       if (existing === undefined || existing === null) {
         node[key] = {};
         node = node[key];
@@ -530,6 +544,7 @@ export function parseYamlShallow(text) {
   if (lines.length === 0) return {};
   const parser = new YamlParser(lines);
   const node = parser.parseNode(lines[0].indent);
+  parser.expectEnd();
   if (node === null) return {};
   if (typeof node !== "object") return { value: node };
   return node;
@@ -555,6 +570,27 @@ class YamlParser {
     );
   }
 
+  // Lines left over were not understood; returning what came before them would
+  // silently truncate the document (G1-09b).
+  expectEnd() {
+    if (!this.atEnd()) this.error("unsupported construct or indentation");
+  }
+
+  // A plain (unquoted) scalar continues over following lines indented at least
+  // `minIndent` that are not themselves mapping entries.
+  foldPlain(first, minIndent) {
+    if (/^["'{[|>&*]/.test(first)) return first;
+    let text = first;
+    while (
+      !this.atEnd() &&
+      this.peek().indent >= minIndent &&
+      findTopLevelColon(this.peek().content) === -1
+    ) {
+      text += ` ${this.next().content.trim()}`;
+    }
+    return text;
+  }
+
   parseNode(indent) {
     if (this.atEnd()) return null;
     const line = this.peek();
@@ -567,7 +603,7 @@ class YamlParser {
     }
     // bare scalar line
     this.next();
-    return parseYamlScalar(line.content, line.line);
+    return parseYamlScalar(this.foldPlain(line.content, indent), line.line);
   }
 
   parseMapping(indent) {
@@ -589,13 +625,16 @@ class YamlParser {
       if (valRaw === "") {
         if (!this.atEnd() && this.peek().indent > indent) {
           value = this.parseNode(this.peek().indent);
+        } else if (!this.atEnd() && this.peek().indent === indent && isSequenceLine(this.peek())) {
+          // A sequence may sit at the same indentation as its parent key.
+          value = this.parseSequence(indent);
         } else {
           value = null;
         }
       } else {
-        value = this.parseInline(valRaw, line.line);
+        value = this.parseInline(this.foldPlain(valRaw, indent + 1), line.line);
       }
-      obj[key] = value;
+      setEntry(obj, key, value, line.line);
     }
     return obj;
   }
@@ -636,11 +675,12 @@ class YamlParser {
         }
         const sub = new YamlParser(synth);
         arr.push(sub.parseNode(itemIndent));
+        sub.expectEnd();
         continue;
       }
 
       this.next();
-      arr.push(this.parseInline(rest, line.line));
+      arr.push(this.parseInline(this.foldPlain(rest, indent + 1), line.line));
     }
     return arr;
   }
@@ -652,6 +692,17 @@ class YamlParser {
     if (s[0] === "[") return parseFlowSequence(s, lineNo);
     return parseYamlScalar(s, lineNo);
   }
+}
+
+function isSequenceLine({ content }) {
+  return content === "-" || content.startsWith("- ");
+}
+
+function setEntry(obj, key, value, lineNo) {
+  if (key === "__proto__") {
+    throw new Error(`YAML parse error at line ${lineNo ?? "?"}: unsupported key "__proto__"`);
+  }
+  obj[key] = value;
 }
 
 function stripYamlComment(line) {
@@ -829,11 +880,11 @@ function parseFlowMapping(s, lineNo) {
     if (part.trim() === "") continue;
     const ci = findTopLevelColon(part);
     if (ci === -1) {
-      obj[parseYamlScalar(part.trim(), lineNo)] = null;
+      setEntry(obj, parseYamlScalar(part.trim(), lineNo), null, lineNo);
     } else {
       const k = parseYamlScalar(part.slice(0, ci).trim(), lineNo);
       const vRaw = part.slice(ci + 1).trim();
-      obj[k] = vRaw === "" ? null : parseYamlScalar(vRaw, lineNo);
+      setEntry(obj, k, vRaw === "" ? null : parseYamlScalar(vRaw, lineNo), lineNo);
     }
   }
   return obj;
