@@ -259,7 +259,8 @@ function splitDocuments(text) {
   let current = [];
   let startLine = 1;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === "---") {
+    // A marker sits at column 0 and may carry a comment (`--- # Source: x`).
+    if (/^---(?:[ \t]+(?:#.*)?)?$/.test(lines[i])) {
       if (current.length > 0) docs.push({ text: current.join("\n"), start: startLine });
       current = [];
       startLine = i + 2;
@@ -269,6 +270,23 @@ function splitDocuments(text) {
   }
   if (current.length > 0) docs.push({ text: current.join("\n"), start: startLine });
   return docs;
+}
+
+// Qualify a label only where one bare name would merge distinct declarations.
+function qualifiedLabel(qualifier, name) {
+  return `${qualifier}/${name}`.slice(0, DEPLOYMENT_LIMITS.maxLabel);
+}
+
+// `entries` are `[name, qualifier]` pairs; returns the names that more than one
+// distinct qualifier declares.
+function collidingNames(entries) {
+  const first = new Map();
+  const colliding = new Set();
+  for (const [name, qualifier] of entries) {
+    if (!first.has(name)) first.set(name, qualifier);
+    else if (first.get(name) !== qualifier) colliding.add(name);
+  }
+  return colliding;
 }
 
 class ExtractionContext {
@@ -467,6 +485,71 @@ function parseFrom(trimmed) {
   return { reference: rest, alias };
 }
 
+// Heredoc words (`<<EOF`, `<<-"EOF"`) outside quotes, in order of appearance.
+function heredocWords(instruction) {
+  const words = [];
+  let quote = null;
+  for (let i = 0; i < instruction.length; i++) {
+    const ch = instruction[i];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch !== "<" || instruction[i + 1] !== "<" || !/^[\s\d]?$/.test(instruction[i - 1] ?? "")) {
+      continue;
+    }
+    const match = /^<<(-?)(["']?)([A-Za-z_][\w.-]*)\2(?=$|[\s;&|<>])/.exec(instruction.slice(i));
+    if (match === null) continue;
+    words.push({ stripTabs: match[1] === "-", word: match[3] });
+    i += match[0].length - 1;
+  }
+  return words;
+}
+
+// Join continuation lines into instructions and skip heredoc bodies, keeping
+// the first physical line number of each instruction.
+function dockerInstructions(lines) {
+  let escape = "\\";
+  for (const line of lines) {
+    const directive = /^#\s*([A-Za-z]+)\s*=\s*(\S+)\s*$/.exec(line.trim());
+    if (directive === null) break;
+    if (directive[1].toLowerCase() === "escape" && directive[2] === "`") escape = "`";
+  }
+  const instructions = [];
+  let pending = "";
+  let start = null;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    if (start === null) start = i + 1;
+    if (trimmed.endsWith(escape)) {
+      pending += trimmed.slice(0, -1);
+      continue;
+    }
+    const instruction = (pending + trimmed).trim();
+    instructions.push({ text: instruction, line: start });
+    pending = "";
+    start = null;
+    if (!/^(?:RUN|COPY|ADD)\s/i.test(instruction)) continue;
+    for (const { stripTabs, word } of heredocWords(instruction)) {
+      let end = i + 1;
+      while (end < lines.length) {
+        const body = stripTabs ? lines[end].replace(/^\t+/, "") : lines[end];
+        if (body.trimEnd() === word) break;
+        end++;
+      }
+      // An unterminated heredoc is left in place rather than hiding the rest.
+      if (end < lines.length) i = end;
+    }
+  }
+  if (start !== null) instructions.push({ text: pending.trim(), line: start });
+  return instructions;
+}
+
 function extractDockerfile(text, path) {
   const ctx = new ExtractionContext(path, DEPLOYMENT_LIMITS);
   ctx.kind = "dockerfile";
@@ -475,13 +558,11 @@ function extractDockerfile(text, path) {
   ctx.lineCount = lines.length;
   const declaredStages = new Set();
   let currentStage = null;
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (trimmed === "") continue;
+  for (const { text: trimmed, line } of dockerInstructions(lines)) {
     const from = parseFrom(trimmed);
     if (from !== null) {
       if (from.reference === null) {
-        ctx.addIndicator("interpolation", i + 1);
+        ctx.addIndicator("interpolation", line);
         if (from.alias !== null) declaredStages.add(from.alias);
         currentStage = from.alias !== null ? resourceId(STAGE, from.alias) : null;
         continue;
@@ -489,40 +570,40 @@ function extractDockerfile(text, path) {
       if (declaredStages.has(from.reference)) {
         if (from.alias !== null && from.alias !== from.reference) {
           declaredStages.add(from.alias);
-          ctx.addResource(STAGE, from.alias, i + 1, { baseImage: from.reference });
-          ctx.resolve(STAGE, from.reference, resourceId(STAGE, from.alias), "build_from", i + 1);
+          ctx.addResource(STAGE, from.alias, line, { baseImage: from.reference });
+          ctx.resolve(STAGE, from.reference, resourceId(STAGE, from.alias), "build_from", line);
           currentStage = resourceId(STAGE, from.alias);
         } else {
           currentStage = resourceId(STAGE, from.reference);
         }
         continue;
       }
-      ctx.addImage(from.reference, i + 1, "from");
+      ctx.addImage(from.reference, line, "from");
       if (from.alias !== null) {
         declaredStages.add(from.alias);
-        ctx.addResource(STAGE, from.alias, i + 1, { baseImage: from.reference });
+        ctx.addResource(STAGE, from.alias, line, { baseImage: from.reference });
         currentStage = resourceId(STAGE, from.alias);
       } else {
         currentStage = resourceId(STAGE, from.reference);
       }
       continue;
     }
-    const copy = trimmed.match(/^COPY\s+--from=([^\s]+)/i);
+    const copy = trimmed.match(/^COPY\s+(?:--\S+\s+)*?--from=([^\s]+)/i);
     if (copy) {
       const source = copy[1];
       if (declaredStages.has(source)) {
-        ctx.resolve(STAGE, source, currentStage, "copy_from", i + 1);
+        ctx.resolve(STAGE, source, currentStage, "copy_from", line);
       } else if (isInterpolated(source)) {
-        ctx.addIndicator("interpolation", i + 1);
+        ctx.addIndicator("interpolation", line);
       } else if (looksLikeImage(source)) {
-        ctx.addImage(source, i + 1, "from");
+        ctx.addImage(source, line, "from");
       } else {
-        ctx.addStub(STAGE, source, currentStage, "copy_from", i + 1);
+        ctx.addStub(STAGE, source, currentStage, "copy_from", line);
       }
       continue;
     }
     if (/^(?:ARG|ENV)\s/i.test(trimmed) && isInterpolated(trimmed)) {
-      ctx.addIndicator("interpolation", i + 1);
+      ctx.addIndicator("interpolation", line);
     }
   }
   return ctx.finalize();
@@ -609,7 +690,7 @@ function extractCompose(text, path) {
       }
       const dependsOn = Array.isArray(service.depends_on)
         ? service.depends_on.map((entry) => (typeof entry === "string" ? entry : entry?.service))
-        : typeof service.depends_on === "object" && !Array.isArray(service.depends_on)
+        : service.depends_on && typeof service.depends_on === "object"
           ? Object.keys(service.depends_on)
           : [];
       for (const dependency of dependsOn) {
@@ -619,7 +700,7 @@ function extractCompose(text, path) {
       }
       const networks = Array.isArray(service.networks)
         ? service.networks
-        : typeof service.networks === "object" && !Array.isArray(service.networks)
+        : service.networks && typeof service.networks === "object"
           ? Object.keys(service.networks)
           : [];
       for (const network of networks) {
@@ -673,15 +754,40 @@ function extractCompose(text, path) {
 // Kubernetes manifests
 // ---------------------------------------------------------------------------
 
-function k8sContainerRefs(ctx, resourceIdOf, container, docIndex) {
+function k8sNamespace(entry) {
+  const namespace = entry?.metadata?.namespace;
+  return typeof namespace === "string" && boundedToken(namespace) !== null ? namespace : "";
+}
+
+// Label of a declaration or same-namespace reference. Only names declared in
+// more than one namespace of this artifact are qualified.
+function k8sLabel(colliding, kind, name, namespace) {
+  return namespace !== "" && colliding.has(`${kind}\0${name}`)
+    ? qualifiedLabel(namespace, name)
+    : name;
+}
+
+function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref) {
   if (Array.isArray(container.envFrom)) {
     for (const entry of container.envFrom) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       if (typeof entry.configMapRef?.name === "string") {
-        ctx.resolve("configmap", entry.configMapRef.name, resourceIdOf, "env_from", docIndex);
+        ctx.resolve(
+          "configmap",
+          ref("configmap", entry.configMapRef.name),
+          resourceIdOf,
+          "env_from",
+          docIndex,
+        );
       }
       if (typeof entry.secretRef?.name === "string") {
-        ctx.resolve("secret", entry.secretRef.name, resourceIdOf, "env_from", docIndex);
+        ctx.resolve(
+          "secret",
+          ref("secret", entry.secretRef.name),
+          resourceIdOf,
+          "env_from",
+          docIndex,
+        );
       }
     }
   }
@@ -691,7 +797,7 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex) {
       if (typeof entry.valueFrom?.configMapKeyRef?.name === "string") {
         ctx.resolve(
           "configmap",
-          entry.valueFrom.configMapKeyRef.name,
+          ref("configmap", entry.valueFrom.configMapKeyRef.name),
           resourceIdOf,
           "value_from",
           docIndex,
@@ -700,7 +806,7 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex) {
       if (typeof entry.valueFrom?.secretKeyRef?.name === "string") {
         ctx.resolve(
           "secret",
-          entry.valueFrom.secretKeyRef.name,
+          ref("secret", entry.valueFrom.secretKeyRef.name),
           resourceIdOf,
           "value_from",
           docIndex,
@@ -710,20 +816,32 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex) {
   }
 }
 
-function k8sVolumes(ctx, resourceIdOf, spec, docIndex) {
+function k8sVolumes(ctx, resourceIdOf, spec, docIndex, ref) {
   if (!spec || typeof spec !== "object" || !Array.isArray(spec.volumes)) return;
   for (const volume of spec.volumes) {
     if (!volume || typeof volume !== "object" || Array.isArray(volume)) continue;
     if (typeof volume.configMap?.name === "string") {
-      ctx.resolve("configmap", volume.configMap.name, resourceIdOf, "volume_from", docIndex);
+      ctx.resolve(
+        "configmap",
+        ref("configmap", volume.configMap.name),
+        resourceIdOf,
+        "volume_from",
+        docIndex,
+      );
     }
     if (typeof volume.secret?.secretName === "string") {
-      ctx.resolve("secret", volume.secret.secretName, resourceIdOf, "volume_from", docIndex);
+      ctx.resolve(
+        "secret",
+        ref("secret", volume.secret.secretName),
+        resourceIdOf,
+        "volume_from",
+        docIndex,
+      );
     }
     if (typeof volume.persistentVolumeClaim?.claimName === "string") {
       ctx.resolve(
         "pvc",
-        volume.persistentVolumeClaim.claimName,
+        ref("pvc", volume.persistentVolumeClaim.claimName),
         resourceIdOf,
         "volume_from",
         docIndex,
@@ -766,13 +884,16 @@ function handleContainer(ctx, container, resourceLabel, docIndex) {
   }
 }
 
-function handleK8sEntry(ctx, entry, docIndex) {
+function handleK8sEntry(ctx, entry, docIndex, colliding) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
   if (typeof entry.kind !== "string" || entry.kind === "" || entry.metadata?.name === undefined)
     return;
-  const label = boundedToken(String(entry.metadata.name));
-  if (label === null) return;
+  const name = boundedToken(String(entry.metadata.name));
+  if (name === null) return;
   const kind = normalizeK8sKind(entry.kind);
+  const namespace = k8sNamespace(entry);
+  const label = k8sLabel(colliding, kind, name, namespace);
+  const ref = (targetKind, target) => k8sLabel(colliding, targetKind, target, namespace);
   const attributes = {};
   if (typeof entry.apiVersion === "string" && boundedToken(entry.apiVersion) !== null) {
     attributes.apiVersion = entry.apiVersion;
@@ -798,9 +919,9 @@ function handleK8sEntry(ctx, entry, docIndex) {
   if (CONTAINER_KINDS.has(kind) && templateSpec && typeof templateSpec === "object") {
     for (const container of Array.isArray(templateSpec.containers) ? templateSpec.containers : []) {
       handleContainer(ctx, container, label, docIndex);
-      k8sContainerRefs(ctx, id, container, docIndex);
+      k8sContainerRefs(ctx, id, container, docIndex, ref);
     }
-    k8sVolumes(ctx, id, templateSpec, docIndex);
+    k8sVolumes(ctx, id, templateSpec, docIndex, ref);
   }
 
   if (
@@ -841,7 +962,8 @@ function handleK8sEntry(ctx, entry, docIndex) {
       for (const item of paths) {
         if (!item || typeof item !== "object" || Array.isArray(item)) continue;
         if (typeof item.backend?.service?.name === "string") {
-          ctx.resolve("service", item.backend.service.name, id, "backend", docIndex);
+          const backend = ref("service", item.backend.service.name);
+          ctx.resolve("service", backend, id, "backend", docIndex);
         }
       }
     }
@@ -856,6 +978,7 @@ function extractKubernetes(text, path) {
   const docs = splitDocuments(text);
   let recognized = 0;
   let failed = 0;
+  const entries = [];
   for (let index = 0; index < docs.length; index++) {
     let doc;
     try {
@@ -867,14 +990,23 @@ function extractKubernetes(text, path) {
     }
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) continue;
     if (doc.kind === "List" && Array.isArray(doc.items)) {
-      for (const item of doc.items) handleK8sEntry(ctx, item, docs[index].start);
+      for (const item of doc.items) entries.push([item, docs[index].start]);
       recognized++;
       continue;
     }
     if (typeof doc.kind !== "string" && doc.apiVersion === undefined) continue;
-    handleK8sEntry(ctx, doc, docs[index].start);
+    entries.push([doc, docs[index].start]);
     recognized++;
   }
+  const colliding = collidingNames(
+    entries
+      .filter(([entry]) => typeof entry?.kind === "string" && entry.metadata?.name !== undefined)
+      .map(([entry]) => [
+        `${normalizeK8sKind(entry.kind)}\0${entry.metadata.name}`,
+        k8sNamespace(entry),
+      ]),
+  );
+  for (const [entry, start] of entries) handleK8sEntry(ctx, entry, start, colliding);
   if (recognized === 0 && failed > 0) {
     ctx.status = "malformed";
     ctx.reason = "NO_VALID_DOCUMENTS";
@@ -930,40 +1062,65 @@ function extractHelmTemplate(text, path) {
   ctx.status = "parsed";
   const lines = String(text).split(/\r?\n/);
   ctx.lineCount = lines.length;
-  let pendingKind = null;
-  let inMetadata = false;
+  // `name:` and `namespace:` count only as direct children of the `metadata:`
+  // block that is a sibling of `kind:`.
+  const declarations = [];
+  let pending = null;
+  let metadata = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.includes("{{") || line.includes("}}")) {
       ctx.addIndicator("template_marker", i + 1);
-      pendingKind = null;
-      inMetadata = false;
+      pending = null;
+      metadata = null;
       continue;
     }
-    const stripped = stripYamlComment(line).trim();
+    if (/^---(?:[ \t]+(?:#.*)?)?$/.test(line)) {
+      pending = null;
+      metadata = null;
+      continue;
+    }
+    const uncommented = stripYamlComment(line);
+    const stripped = uncommented.trim();
     if (stripped === "") continue;
+    const indent = uncommented.length - uncommented.trimStart().length;
+    if (metadata !== null && indent <= metadata.indent) metadata = null;
     const kindMatch = stripped.match(/^kind:\s*([A-Za-z0-9_-]+)\s*$/);
-    if (kindMatch) {
-      pendingKind = kindMatch[1];
-      inMetadata = false;
+    if (kindMatch && metadata === null && (pending === null || indent <= pending.indent)) {
+      pending = { kind: kindMatch[1], indent };
+      metadata = null;
       continue;
     }
-    if (/^metadata:\s*$/.test(stripped)) {
-      inMetadata = true;
+    if (pending !== null && indent === pending.indent && /^metadata:\s*$/.test(stripped)) {
+      metadata = { kind: pending.kind, indent, childIndent: null, record: null, namespace: "" };
+      pending = null;
       continue;
     }
-    if (inMetadata) {
-      const nameMatch = stripped.match(/^name:\s*([^\s]+)\s*$/);
-      if (nameMatch && pendingKind !== null && boundedToken(nameMatch[1]) !== null) {
-        const kind = normalizeK8sKind(pendingKind);
-        if (kind !== "cloud_resource") {
-          ctx.addResource(kind, nameMatch[1], i + 1, null);
-        } else {
-          ctx.addIndicator("interpolation", i + 1);
+    if (metadata !== null) {
+      metadata.childIndent ??= indent;
+      if (indent === metadata.childIndent) {
+        const nameMatch = stripped.match(/^name:\s*([^\s]+)\s*$/);
+        if (nameMatch && metadata.record === null && boundedToken(nameMatch[1]) !== null) {
+          const kind = normalizeK8sKind(metadata.kind);
+          if (kind !== "cloud_resource") {
+            metadata.record = {
+              kind,
+              name: nameMatch[1],
+              line: i + 1,
+              namespace: metadata.namespace,
+            };
+            declarations.push(metadata.record);
+          } else {
+            ctx.addIndicator("interpolation", i + 1);
+          }
+          continue;
         }
-        pendingKind = null;
-        inMetadata = false;
-        continue;
+        const namespaceMatch = stripped.match(/^namespace:\s*([^\s]+)\s*$/);
+        if (namespaceMatch && boundedToken(namespaceMatch[1]) !== null) {
+          metadata.namespace = namespaceMatch[1];
+          if (metadata.record !== null) metadata.record.namespace = namespaceMatch[1];
+          continue;
+        }
       }
     }
     const imageMatch = stripped.match(/^image:\s*([^\s]+)\s*$/);
@@ -972,6 +1129,12 @@ function extractHelmTemplate(text, path) {
       continue;
     }
   }
+  const colliding = collidingNames(
+    declarations.map(({ kind, name, namespace }) => [`${kind}\0${name}`, namespace]),
+  );
+  for (const { kind, name, line, namespace } of declarations) {
+    ctx.addResource(kind, k8sLabel(colliding, kind, name, namespace), line, null);
+  }
   return ctx.finalize();
 }
 
@@ -979,60 +1142,91 @@ function extractHelmTemplate(text, path) {
 // Terraform HCL (bounded literal subset)
 // ---------------------------------------------------------------------------
 
+// Strip comments and lift heredoc bodies out of the line stream. Body lines are
+// blanked (line numbers are kept) so their text can never open a comment, a
+// string, or a block; each body is returned under its opening line index.
 function stripHclComments(text) {
   const lines = [];
+  const heredocs = new Map();
   let current = "";
-  let inString = false;
+  // Open string (`"`) and `${` interpolation (`{`) contexts, innermost last.
+  const open = [];
+  let pendingHeredocs = [];
   let i = 0;
   const n = text.length;
   while (i < n) {
     const ch = text[i];
     const next = text[i + 1];
-    if (inString) {
-      if (ch === '"') inString = false;
+    if (ch === "\n") {
+      lines.push(current);
+      current = "";
+      open.length = 0;
+      i++;
+      for (const { word, opened } of pendingHeredocs) {
+        const terminator = new RegExp(`^[ \\t]*${word}[ \\t\\r]*$`, "gm");
+        terminator.lastIndex = i;
+        const end = terminator.exec(text);
+        if (end === null) continue;
+        const body = text.slice(i, end.index).split("\n");
+        body.pop();
+        heredocs.set(opened, `${heredocs.get(opened) ?? ""}${body.join("\n")}\n`);
+        for (let blank = 0; blank < body.length; blank++) lines.push("");
+        i = end.index + end[0].length;
+      }
+      pendingHeredocs = [];
+      continue;
+    }
+    if (open.at(-1) === '"') {
+      if (ch === "\\" && next !== undefined && next !== "\n") {
+        current += ch + next;
+        i += 2;
+        continue;
+      }
+      if (ch === "$" && next === "{" && text[i - 1] !== "$") {
+        open.push("{");
+        current += "${";
+        i += 2;
+        continue;
+      }
+      if (ch === '"') open.pop();
       current += ch;
       i++;
       continue;
     }
     if (ch === '"') {
-      inString = true;
-      current += ch;
-      i++;
-      continue;
-    }
-    if (ch === "\n") {
-      lines.push(current);
-      current = "";
-      i++;
-      continue;
-    }
-    if (ch === "#") {
+      open.push('"');
+    } else if (ch === "{" && open.length > 0) {
+      open.push("{");
+    } else if (ch === "}" && open.length > 0) {
+      open.pop();
+    } else if (ch === "#" || (ch === "/" && next === "/")) {
       while (i < n && text[i] !== "\n") i++;
       continue;
-    }
-    if (ch === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
+    } else if (ch === "/" && next === "*") {
       i += 2;
       while (i < n && !(text[i] === "*" && text[i + 1] === "/")) i++;
       i += 2;
       continue;
+    } else if (ch === "<" && next === "<") {
+      const match = /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?(?=\n)/.exec(text.slice(i, i + 160));
+      if (match !== null) pendingHeredocs.push({ word: match[1], opened: lines.length });
     }
     current += ch;
     i++;
   }
   lines.push(current);
-  return lines;
+  return { lines, heredocs };
 }
 
+// Net bracket depth change of one line, ignoring brackets inside strings.
 function bracketDepth(value) {
   let depth = 0;
   let inString = false;
   for (let i = 0; i < value.length; i++) {
     const ch = value[i];
-    if (ch === '"') {
+    if (inString && ch === "\\") {
+      i++;
+    } else if (ch === '"') {
       inString = !inString;
     } else if (!inString && (ch === "{" || ch === "[")) {
       depth++;
@@ -1043,26 +1237,42 @@ function bracketDepth(value) {
   return depth;
 }
 
-function tfReference(expression) {
+// Terraform names are unique per type, not per mapped kind. Unmapped types are
+// always labelled `type/name`; mapped kinds and data sources keep the bare name
+// unless two types declare it in the same artifact.
+function tfLabeller(declarations) {
+  const key = (block, type, name) =>
+    `${block === "data" ? "data_source" : mappedKind(type)}\0${name}`;
+  const colliding = collidingNames(
+    declarations.map(([block, type, name]) => [key(block, type, name), type]),
+  );
+  return (block, type, name) =>
+    (block !== "data" && mappedKind(type) === "cloud_resource") ||
+    colliding.has(key(block, type, name))
+      ? qualifiedLabel(type, name)
+      : name;
+}
+
+function tfReference(expression, labelFor) {
   const expr = expression.trim();
   let match;
-  if ((match = expr.match(/^var\.([A-Za-z_][\w-]*)$/)) !== null) {
+  if ((match = expr.match(/^var\.([A-Za-z_][\w-]*)(?=$|[.[])/)) !== null) {
     return { kind: "variable", label: match[1] };
   }
-  if ((match = expr.match(/^local\.([A-Za-z_][\w-]*)$/)) !== null) {
+  if ((match = expr.match(/^local\.([A-Za-z_][\w-]*)(?=$|[.[])/)) !== null) {
     return { kind: "local", label: match[1] };
   }
   if ((match = expr.match(/^data\.([A-Za-z_][\w-]*)\.([A-Za-z0-9_-]+)/)) !== null) {
-    return { kind: "data_source", label: match[2] };
+    return { kind: "data_source", label: labelFor("data", match[1], match[2]) };
   }
-  if ((match = expr.match(/^([a-z][\w-]*\.)([A-Za-z0-9_-]+)\./)) !== null) {
+  if ((match = expr.match(/^([a-z][a-z0-9-]*_[\w-]*\.)([A-Za-z0-9_-]+)\./)) !== null) {
     const type = match[1].slice(0, -1);
-    return { kind: mappedKind(type), label: match[2] };
+    return { kind: mappedKind(type), label: labelFor("resource", type, match[2]) };
   }
   return null;
 }
 
-function classifyTfValue(ctx, block, value, line) {
+function classifyTfValue(ctx, block, value, line, labelFor) {
   if (block.id === null) return;
   for (const match of value.matchAll(/\$\{([^}]+)\}/g)) {
     const inner = match[1].trim();
@@ -1070,7 +1280,7 @@ function classifyTfValue(ctx, block, value, line) {
       ctx.addStub("output", inner.split(".")[1] ?? inner, block.id, "output", line);
       continue;
     }
-    const reference = tfReference(inner);
+    const reference = tfReference(inner, labelFor);
     if (reference !== null) {
       ctx.resolve(reference.kind, reference.label, block.id, "reference", line);
     } else {
@@ -1085,7 +1295,7 @@ function classifyTfValue(ctx, block, value, line) {
     if (moduleMatch !== null) {
       ctx.addStub("output", moduleMatch[1], block.id, "output", line);
     } else {
-      const reference = tfReference(candidate);
+      const reference = tfReference(candidate, labelFor);
       if (reference !== null) {
         ctx.resolve(reference.kind, reference.label, block.id, "reference", line);
       } else if (/^[A-Za-z_][\w-]*\s*\(/.test(candidate)) {
@@ -1098,7 +1308,23 @@ function classifyTfValue(ctx, block, value, line) {
   }
 }
 
-function handleTfAttribute(ctx, block, name, valueStart, idx, lines) {
+function handleTfDependsOn(ctx, block, value, line, labelFor) {
+  if (block.id === null) return;
+  for (const match of value.matchAll(/(?:^|[\s,["])(data\.)?([a-z][\w-]*)\.([A-Za-z0-9_-]+)/g)) {
+    const [, data, type, name] = match;
+    if (data !== undefined) {
+      ctx.resolve("data_source", labelFor("data", type, name), block.id, "reference", line);
+    } else if (type !== "module") {
+      ctx.resolve(mappedKind(type), labelFor("resource", type, name), block.id, "reference", line);
+    }
+  }
+  for (const match of value.matchAll(/module\.([A-Za-z_][\w-]*)/g)) {
+    ctx.resolve("module", match[1], block.id, "reference", line);
+  }
+}
+
+function handleTfAttribute(ctx, block, name, valueStart, idx, source) {
+  const { lines, heredocs, labelFor } = source;
   if (name === "for_each") {
     ctx.addIndicator("for_each", idx + 1);
     return idx;
@@ -1108,13 +1334,7 @@ function handleTfAttribute(ctx, block, name, valueStart, idx, lines) {
     return idx;
   }
   if (name === "depends_on") {
-    for (const match of valueStart.matchAll(/(?:^|[\s,[])([a-z][\w-]*)\.([A-Za-z0-9_-]+)/g)) {
-      if (block.id !== null)
-        ctx.resolve(mappedKind(match[1]), match[2], block.id, "reference", idx + 1);
-    }
-    for (const match of valueStart.matchAll(/module\.([A-Za-z_][\w-]*)/g)) {
-      if (block.id !== null) ctx.resolve("module", match[1], block.id, "reference", idx + 1);
-    }
+    handleTfDependsOn(ctx, block, valueStart, idx + 1, labelFor);
     return idx;
   }
   let value = valueStart;
@@ -1160,19 +1380,24 @@ function handleTfAttribute(ctx, block, name, valueStart, idx, lines) {
       block.record.attributes = { ...block.record.attributes, requiredVersion: literal[1] };
     }
   }
-  classifyTfValue(ctx, block, value, idx + 1);
+  classifyTfValue(ctx, block, value, idx + 1, labelFor);
+  for (let j = idx; j <= cursor; j++) {
+    for (const match of (heredocs.get(j) ?? "").matchAll(/(?<!\$)\$\{[^}]+\}/g)) {
+      classifyTfValue(ctx, block, `"${match[0]}"`, j + 1, labelFor);
+    }
+  }
   return cursor;
 }
 
-function pushTfBlock(ctx, stack, type, l1, l2, line) {
+function pushTfBlock(ctx, stack, type, l1, l2, line, labelFor) {
   let id = null;
   let record = null;
   const recordOf = () => ctx.resources.find((candidate) => candidate.id === id) ?? null;
   if (type === "resource" && l1 !== null && l2 !== null && boundedToken(l2) !== null) {
-    id = ctx.addResource(mappedKind(l1), l2, line, { type: l1 });
+    id = ctx.addResource(mappedKind(l1), labelFor("resource", l1, l2), line, { type: l1 });
     record = recordOf();
   } else if (type === "data" && l1 !== null && l2 !== null && boundedToken(l2) !== null) {
-    id = ctx.addResource("data_source", l2, line, { type: l1 });
+    id = ctx.addResource("data_source", labelFor("data", l1, l2), line, { type: l1 });
     record = recordOf();
   } else if (type === "variable" && l1 !== null && boundedToken(l1) !== null) {
     id = ctx.addResource("variable", l1, line, null);
@@ -1198,12 +1423,36 @@ function pushTfBlock(ctx, stack, type, l1, l2, line) {
   stack.push({ type, label1: l1, label2: l2, line, id, record });
 }
 
+const TF_HEADER = /^([A-Za-z][\w-]*)(?:\s+"([^"]+)")?(?:\s+"([^"]+)")?\s*\{/;
+
+// A complete block on one line: `variable "x" { type = string }`.
+function oneLineBlock(trimmed) {
+  const header = trimmed.match(TF_HEADER);
+  if (header === null || !trimmed.endsWith("}") || bracketDepth(trimmed) !== 0) return null;
+  return {
+    type: header[1],
+    label1: header[2] ?? null,
+    label2: header[3] ?? null,
+    body: trimmed.slice(header[0].length, -1).trim(),
+  };
+}
+
 function extractTerraform(text, path) {
+  if (/\.tf\.json$/i.test(path)) return extractTerraformJson(text, path);
   const ctx = new ExtractionContext(path, DEPLOYMENT_LIMITS);
   ctx.kind = "terraform";
   ctx.status = "parsed";
-  const lines = stripHclComments(String(text));
+  const { lines, heredocs } = stripHclComments(String(text));
   ctx.lineCount = lines.length;
+  const declarations = [];
+  for (const line of lines) {
+    const header = line.trim().match(TF_HEADER);
+    if (header !== null && /^(?:resource|data)$/.test(header[1]) && header[3] !== undefined) {
+      declarations.push([header[1], header[2], header[3]]);
+    }
+  }
+  const labelFor = tfLabeller(declarations);
+  const source = { lines, heredocs, labelFor };
   const stack = [];
   for (let idx = 0; idx < lines.length; idx++) {
     const trimmed = lines[idx].trim();
@@ -1212,9 +1461,22 @@ function extractTerraform(text, path) {
       if (stack.length > 0) stack.pop();
       continue;
     }
+    const single = stack.length === 0 ? oneLineBlock(trimmed) : null;
+    if (single !== null) {
+      const { type, label1, label2, body } = single;
+      if (`${label1}${label2}`.includes("${")) {
+        ctx.addIndicator("interpolation", idx + 1);
+        continue;
+      }
+      pushTfBlock(ctx, stack, type, label1, label2, idx + 1, labelFor);
+      const inner = body.match(/^([A-Za-z][\w-]*)\s*=\s*(.*)$/);
+      if (inner) handleTfAttribute(ctx, stack.at(-1), inner[1], inner[2], idx, source);
+      stack.pop();
+      continue;
+    }
     const header = trimmed.match(/^([A-Za-z][\w-]*)(?:\s+"([^"]+)")?(?:\s+"([^"]+)")?\s*\{$/);
     if (header && !header[0].includes("${")) {
-      pushTfBlock(ctx, stack, header[1], header[2] ?? null, header[3] ?? null, idx + 1);
+      pushTfBlock(ctx, stack, header[1], header[2] ?? null, header[3] ?? null, idx + 1, labelFor);
       continue;
     }
     const dynamic = trimmed.match(/^dynamic\s+"([^"]+)"\s*\{$/);
@@ -1232,7 +1494,7 @@ function extractTerraform(text, path) {
     }
     const attr = trimmed.match(/^([A-Za-z][\w-]*)\s*=\s*(.*)$/);
     if (attr && stack.length > 0) {
-      idx = handleTfAttribute(ctx, stack[stack.length - 1], attr[1], attr[2], idx, lines);
+      idx = handleTfAttribute(ctx, stack[stack.length - 1], attr[1], attr[2], idx, source);
       continue;
     }
     if (trimmed.includes("${") && /[{(]$/.test(trimmed)) {
@@ -1258,6 +1520,104 @@ function extractTerraform(text, path) {
         record: null,
       });
       continue;
+    }
+  }
+  return ctx.finalize();
+}
+
+// Terraform JSON syntax: an object (or array of objects) at every block level.
+function tfObjects(value) {
+  return (Array.isArray(value) ? value : [value]).filter(
+    (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry),
+  );
+}
+
+// `[key, value]` pairs of one block level; `//` is the JSON comment property.
+function tfEntries(value) {
+  return tfObjects(value)
+    .flatMap((entry) => Object.entries(entry))
+    .filter(([key]) => key !== "//");
+}
+
+function tfJsonBlocks(doc) {
+  const blocks = [];
+  for (const [type, value] of tfEntries(doc)) {
+    if (type === "resource" || type === "data") {
+      for (const [label1, names] of tfEntries(value)) {
+        for (const [label2, body] of tfEntries(names)) blocks.push([type, label1, label2, body]);
+      }
+    } else if (["module", "output", "provider", "variable"].includes(type)) {
+      for (const [label1, body] of tfEntries(value)) blocks.push([type, label1, null, body]);
+    } else if (type === "locals" || type === "terraform") {
+      blocks.push([type, null, null, value]);
+    }
+  }
+  return blocks;
+}
+
+function walkTfJson(ctx, block, value, labelFor) {
+  if (typeof value === "string") {
+    if (value.includes("${")) {
+      classifyTfValue(ctx, block, JSON.stringify(value), null, labelFor);
+    }
+  } else if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) walkTfJson(ctx, block, child, labelFor);
+  }
+}
+
+function handleTfJsonAttribute(ctx, block, name, value, labelFor) {
+  if (name === "for_each" || name === "count") {
+    ctx.addIndicator(name, null);
+    return;
+  }
+  if (name === "depends_on") {
+    const targets = [value].flat().filter((entry) => typeof entry === "string");
+    handleTfDependsOn(ctx, block, targets.join(" "), null, labelFor);
+    return;
+  }
+  if (block.type === "locals") ctx.addResource("local", name, null, null);
+  if (typeof value === "string" && !isInterpolated(value)) {
+    if (
+      (block.type === "resource" || block.type === "data") &&
+      (name === "image" || name === "image_uri" || name === "ami") &&
+      looksLikeImage(value) &&
+      boundedToken(value) !== null
+    ) {
+      ctx.addImage(value, null, "value");
+      return;
+    }
+    if (block.record !== null) {
+      if (block.type === "module" && name === "source" && /^[A-Za-z0-9._/-]+$/.test(value)) {
+        block.record.attributes = { ...block.record.attributes, source: value };
+      }
+      if (block.type === "terraform" && name === "required_version") {
+        block.record.attributes = { ...block.record.attributes, requiredVersion: value };
+      }
+    }
+  }
+  walkTfJson(ctx, block, value, labelFor);
+}
+
+function extractTerraformJson(text, path) {
+  const ctx = new ExtractionContext(path, DEPLOYMENT_LIMITS);
+  ctx.kind = "terraform";
+  ctx.status = "parsed";
+  ctx.lineCount = lineCount(text);
+  let blocks;
+  try {
+    blocks = tfJsonBlocks(JSON.parse(text));
+  } catch {
+    ctx.status = "malformed";
+    ctx.reason = "PARSE_UNSUPPORTED";
+    ctx.addDiagnostic(null, "malformed", "PARSE_UNSUPPORTED");
+    return ctx.finalize();
+  }
+  const labelFor = tfLabeller(blocks.filter(([, , name]) => name !== null));
+  for (const [type, label1, label2, body] of blocks) {
+    const stack = [];
+    pushTfBlock(ctx, stack, type, label1, label2, null, labelFor);
+    for (const [name, value] of tfEntries(body)) {
+      handleTfJsonAttribute(ctx, stack[0], name, value, labelFor);
     }
   }
   return ctx.finalize();

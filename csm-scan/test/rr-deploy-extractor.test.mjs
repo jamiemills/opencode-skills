@@ -1,0 +1,364 @@
+// Regression tests for review findings G1-07, G1-08, G1-11, G1-19.
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+
+import { detectDeploymentKind, extractArtifact } from "../lib/scan/deep/deployment/extractor.mjs";
+import { createArtifactResult } from "../lib/scan/deep/deployment/model.mjs";
+import { scanDeploymentTopology } from "../lib/scan/deep/deployment/scanner.mjs";
+import { assertPrivacySafe } from "../lib/scan/shared/privacy.mjs";
+
+// Extract and push through the same privacy and schema gates as the scanner.
+function extract(path, lines) {
+  const text = lines.join("\n");
+  const raw = extractArtifact(detectDeploymentKind(path, text), text, path);
+  assertPrivacySafe(raw);
+  return createArtifactResult(raw);
+}
+
+const ids = (result) => result.resources.map(({ id }) => id).toSorted();
+const edges = (result) => result.edges.map(({ from, to }) => `${from}->${to}`).toSorted();
+const images = (result) => result.images.map(({ reference }) => reference);
+
+async function fixture(t, files) {
+  const root = await mkdtemp(join(tmpdir(), "csm-scan-rr-deploy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [rel, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, rel)), { recursive: true });
+    await writeFile(join(root, rel), content);
+  }
+  return root;
+}
+
+const namespacedWorkload = (ns) => [
+  "apiVersion: apps/v1",
+  "kind: Deployment",
+  "metadata:",
+  "  name: api",
+  `  namespace: ${ns}`,
+  "spec:",
+  "  template:",
+  "    spec:",
+  "      containers:",
+  "        - name: web",
+  `          image: nginx:${ns}`,
+  "          envFrom:",
+  "            - configMapRef:",
+  "                name: cfg",
+  "---",
+  "apiVersion: v1",
+  "kind: ConfigMap",
+  "metadata:",
+  "  name: cfg",
+  `  namespace: ${ns}`,
+  "---",
+];
+
+const namespacedTemplate = (ns) => [
+  "apiVersion: apps/v1",
+  "kind: Deployment",
+  "metadata:",
+  "  name: api",
+  `  namespace: ${ns}`,
+  "spec:",
+  "  x: {{ .Values.x }}",
+  "---",
+];
+
+// --- G1-07: Terraform ------------------------------------------------------
+
+test("G1-07 terraform: one-line blocks are declared", () => {
+  const result = extract("main.tf", [
+    'variable "region" {}',
+    'variable "name" { type = string }',
+    'resource "aws_sqs_queue" "q" {}',
+    'output "a" { value = var.region }',
+    "locals { prefix = var.name }",
+    'resource "aws_s3_bucket" "after" {',
+    "  bucket = var.name",
+    "}",
+  ]);
+  assert.deepEqual(ids(result), [
+    "bucket@after",
+    "local@default",
+    "local@prefix",
+    "output@a",
+    "queue@q",
+    "variable@name",
+    "variable@region",
+  ]);
+  assert.deepEqual(edges(result), [
+    "bucket@after->variable@name",
+    "local@default->variable@name",
+    "output@a->variable@region",
+  ]);
+});
+
+test("G1-07 terraform: resources of different types with one name stay distinct", () => {
+  const result = extract("main.tf", [
+    'resource "aws_s3_bucket_versioning" "this" {',
+    "}",
+    'resource "aws_s3_bucket_acl" "this" {',
+    "  depends_on = [aws_s3_bucket_versioning.this]",
+    "}",
+    'resource "google_compute_instance" "this" {',
+    "}",
+    'resource "azurerm_resource_group" "this" {',
+    "}",
+    'resource "aws_iam_role" "app" {',
+    "}",
+    'resource "aws_iam_instance_profile" "app" {',
+    "  role = aws_iam_role.app.name",
+    "}",
+    'data "http" "this" {',
+    "}",
+    'data "external" "this" {',
+    "}",
+  ]);
+  assert.equal(result.resources.length, 8);
+  assert.equal(new Set(ids(result)).size, 8);
+  assert.deepEqual(result.resources.map(({ attributes }) => attributes.type).toSorted(), [
+    "aws_iam_instance_profile",
+    "aws_iam_role",
+    "aws_s3_bucket_acl",
+    "aws_s3_bucket_versioning",
+    "azurerm_resource_group",
+    "external",
+    "google_compute_instance",
+    "http",
+  ]);
+  assert.deepEqual(edges(result), [
+    "cloud_resource@aws_s3_bucket_acl/this->cloud_resource@aws_s3_bucket_versioning/this",
+    "role@aws_iam_instance_profile/app->role@aws_iam_role/app",
+  ]);
+  assert.equal(result.stubs.length, 0);
+});
+
+test("G1-07 terraform: a heredoc containing /* does not swallow later resources", () => {
+  const result = extract("main.tf", [
+    'variable "bucket" {}',
+    'resource "aws_instance" "a" {',
+    "  user_data = <<-EOF",
+    "    rm -rf /tmp/*",
+    "    aws s3 ls ${var.bucket}",
+    "    }",
+    "  EOF",
+    "}",
+    'resource "aws_db_instance" "db" {',
+    '  name = "${replace(var.bucket, "/*", "")}"',
+    "}",
+    'resource "aws_lambda_function" "f" {',
+    "}",
+  ]);
+  assert.deepEqual(ids(result), ["database@db", "ec2_instance@a", "function@f", "variable@bucket"]);
+  assert.deepEqual(edges(result), ["ec2_instance@a->variable@bucket"]);
+  assert.equal(result.resources.find(({ id }) => id === "function@f").line, 12);
+  assert.ok(result.indicators.some(({ kind }) => kind === "heredoc"));
+});
+
+test("G1-07 terraform: main.tf.json is read as JSON", () => {
+  const result = extract("main.tf.json", [
+    JSON.stringify({
+      variable: { env: {} },
+      resource: {
+        aws_s3_bucket: { b: { bucket: "x-${var.env}" } },
+        aws_sqs_queue: { q: [{ depends_on: ["aws_s3_bucket.b"] }] },
+      },
+      module: { net: { source: "./net" } },
+    }),
+  ]);
+  assert.equal(result.status, "parsed");
+  assert.deepEqual(ids(result), ["bucket@b", "module@net", "queue@q", "variable@env"]);
+  assert.deepEqual(edges(result), ["bucket@b->variable@env", "queue@q->bucket@b"]);
+});
+
+test("G1-07 terraform: invalid .tf.json is reported malformed", () => {
+  const result = extract("main.tf.json", ["{not json"]);
+  assert.equal(result.status, "malformed");
+  assert.equal(result.diagnostics.length, 1);
+});
+
+test("G1-07 terraform: dotted literals and attribute access are not resource references", () => {
+  const result = extract("main.tf", [
+    'variable "cfg" {}',
+    'resource "aws_iam_role" "r" {',
+    '  service = "sts.amazonaws.com"',
+    "  path    = var.cfg.path",
+    "  value   = each.value.name",
+    "}",
+  ]);
+  assert.deepEqual(edges(result), ["role@r->variable@cfg"]);
+  assert.deepEqual(result.stubs, []);
+});
+
+// --- G1-08: artifact cap ---------------------------------------------------
+
+test("G1-08 more than maxArtifacts candidates caps and discloses instead of throwing", async (t) => {
+  const files = {};
+  for (let i = 0; i < 129; i++) {
+    files[`f${String(i).padStart(3, "0")}.tf`] = `resource "aws_sqs_queue" "q${i}" {\n}\n`;
+  }
+  const root = await fixture(t, files);
+  const result = await scanDeploymentTopology({ root, files: Object.keys(files) });
+  assert.equal(result.topology.counts.artifacts, 128);
+  assert.equal(result.topology.resources.length, 128);
+  assert.equal(result.topology.capped, true);
+  assert.ok(result.topology.cappedKinds.includes("artifacts"));
+  assert.equal(result.searchSpace.capped, true);
+  assert.equal(result.searchSpace.complete, false);
+  assert.equal(result.searchSpace.omittedCount, 1);
+  assert.deepEqual(
+    result.topology.diagnostics.map(({ path, status, reason }) => [path, status, reason]),
+    [["f128.tf", "capped", "ARTIFACT_LIMIT"]],
+  );
+});
+
+test("G1-08 generic templates/ files do not displace named manifests under the cap", async (t) => {
+  const files = { "z/Dockerfile": "FROM node:20\n" };
+  for (let i = 0; i < 130; i++) files[`a/templates/p${i}.json`] = "{}\n";
+  const root = await fixture(t, files);
+  const result = await scanDeploymentTopology({ root, files: Object.keys(files) });
+  assert.deepEqual(
+    result.topology.images.map(({ reference }) => reference),
+    ["node:20"],
+  );
+  assert.equal(result.searchSpace.omittedCount, 3);
+});
+
+// --- G1-11: Dockerfile -----------------------------------------------------
+
+test("G1-11 dockerfile: continuations and heredoc bodies are not FROM instructions", () => {
+  const result = extract("Dockerfile", [
+    "FROM python:3.12",
+    'RUN psql -c "select id \\',
+    "# a comment inside a continuation",
+    '    from users"',
+    "RUN <<EOF",
+    "from os import path",
+    "EOF",
+    "COPY <<-'END' /app/x.py",
+    "\tfrom sys import argv",
+    "\tEND",
+    "FROM \\",
+    "  nginx:1.27",
+  ]);
+  assert.deepEqual(images(result), ["python:3.12", "nginx:1.27"]);
+  assert.equal(result.images[1].line, 11);
+});
+
+test("G1-11 dockerfile: the escape parser directive changes the continuation char", () => {
+  const result = extract("Dockerfile", [
+    "# escape=`",
+    "FROM mcr.microsoft.com/windows:ltsc2022",
+    "RUN dir c:\\ `",
+    "    from nothing:here",
+  ]);
+  assert.deepEqual(images(result), ["mcr.microsoft.com/windows:ltsc2022"]);
+});
+
+test("G1-11 dockerfile: COPY --from is found after other flags", () => {
+  const result = extract("Dockerfile", [
+    "FROM node:22 AS build",
+    "FROM nginx:1 AS web",
+    "COPY --chown=nginx:nginx --from=build /a /b",
+  ]);
+  assert.deepEqual(
+    result.edges.map(({ from, to, kind }) => [from, to, kind]),
+    [["stage@web", "stage@build", "copy_from"]],
+  );
+});
+
+// --- G1-19: Kubernetes, Helm, Compose --------------------------------------
+
+test("G1-19 kubernetes: a commented document marker separates documents", () => {
+  const result = extract("k8s/a.yaml", [
+    "apiVersion: v1",
+    "kind: Service",
+    "metadata:",
+    "  name: a",
+    "--- # Source: chart/templates/b.yaml",
+    "apiVersion: v1",
+    "kind: Secret",
+    "metadata:",
+    "  name: b",
+  ]);
+  assert.deepEqual(ids(result), ["secret@b", "service@a"]);
+  assert.equal(result.diagnostics.length, 0);
+});
+
+test("G1-19 kubernetes: same name in two namespaces is two resources", () => {
+  const result = extract("k8s/a.yaml", [
+    ...namespacedWorkload("prod"),
+    ...namespacedWorkload("staging"),
+  ]);
+  assert.deepEqual(ids(result), [
+    "configmap@prod/cfg",
+    "configmap@staging/cfg",
+    "deployment@prod/api",
+    "deployment@staging/api",
+  ]);
+  assert.deepEqual(
+    result.services.map(({ id, image }) => [id, image]),
+    [
+      ["container@prod/api:web", "nginx:prod"],
+      ["container@staging/api:web", "nginx:staging"],
+    ],
+  );
+  assert.deepEqual(edges(result), [
+    "deployment@prod/api->configmap@prod/cfg",
+    "deployment@staging/api->configmap@staging/cfg",
+  ]);
+});
+
+test("G1-19 helm: a label called name: is not the resource name", () => {
+  const result = extract("charts/x/templates/d.yaml", [
+    "apiVersion: apps/v1",
+    "kind: Deployment",
+    "metadata:",
+    "  labels:",
+    "    name: web-label",
+    "  name: real-name",
+    "spec:",
+    "  x: {{ .Values.x }}",
+  ]);
+  assert.deepEqual(ids(result), ["deployment@real-name"]);
+  assert.equal(result.resources[0].line, 6);
+});
+
+test("G1-19 helm: same name in two namespaces is two resources", () => {
+  const result = extract("charts/x/templates/d.yaml", [
+    ...namespacedTemplate("prod"),
+    ...namespacedTemplate("staging"),
+  ]);
+  assert.deepEqual(ids(result), ["deployment@prod/api", "deployment@staging/api"]);
+});
+
+test("G1-19 compose: empty depends_on and networks do not lose the file", () => {
+  const result = extract("compose.yaml", [
+    "services:",
+    "  a:",
+    "    image: nginx:1",
+    "    depends_on:",
+    "    networks:",
+    "  b:",
+    "    image: redis:7",
+  ]);
+  assert.equal(result.status, "parsed");
+  assert.deepEqual(images(result), ["nginx:1", "redis:7"]);
+});
+
+test("G1-19 helm: a nested kind: inside metadata does not hide the name", () => {
+  const result = extract("charts/x/templates/d.yaml", [
+    "kind: ConfigMap",
+    "metadata:",
+    "  ownerReferences:",
+    "    - apiVersion: apps/v1",
+    "      kind: Deployment",
+    "  name: owned",
+    "data:",
+    "  x: {{ .Values.x }}",
+  ]);
+  assert.deepEqual(ids(result), ["configmap@owned"]);
+});
