@@ -84,6 +84,10 @@ export const M = [
   "test/rr-g1-privacy-secrets.test.mjs",
   "test/rr-g1-structure-scanners.test.mjs",
   "test/rr-g1-plugins-path-policy.test.mjs",
+  "test/rr-g1-pipeline-facts.test.mjs",
+  "test/rr-g1-pipeline-output.test.mjs",
+  "test/rr-g1-pipeline-paths.test.mjs",
+  "test/rr-g1-pipeline-runtime.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
