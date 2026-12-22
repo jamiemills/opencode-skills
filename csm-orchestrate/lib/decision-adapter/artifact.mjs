@@ -111,7 +111,7 @@ function resolveLatencyMs(latencyMs, decision) {
 // a value under `authorization`/`*_KEY`/`*_TOKEN`/`*_SECRET`/`apiKey` never
 // reaches disk even when it is not recognized as a token.
 export const CREDENTIAL_KEY_RE =
-  /authorization|api[-_]?key|(?:^|[_-])(?:key|token|secret|password|passwd|credential|cookie)$|^auth$/i;
+  /authorization|api[-_]?key|(?:^|[_-])(?:key|token|secret|password|passwd|pass|passphrase|credential|cookie)$|^auth$/i;
 
 const BEARER_RE = /\bBearer\s+\S+/gi;
 // Independent, vendor-aware token shapes: GitHub PATs, Google API keys, AWS
@@ -122,7 +122,12 @@ const KEY_SHAPED_SOURCE =
   "(?:\\b(?:sk|rk|pk|gw|gsk|xai|ghp|gho|ghs|ghr|github_pat|xox[baprs]|AKIA|glpat|dckr_pat|pypi|npm|hf)[_-][A-Za-z0-9_-]{8,}\\b|\\bAIza[A-Za-z0-9_-]{20,}\\b|\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b|\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)";
 // Basic credentials are only recognised after an authorization name, so that
 // prose containing the word "Basic" is left alone.
-const BASIC_AUTH_RE = /(authorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/=_-]{8,}/gi;
+// The quotes may be escaped (JSON inside a string), and a serialised header pair
+// separates name and value with a comma.
+const BASIC_AUTH_RE =
+  /(authorization(?:\\{0,16}["'])?\s{0,8}[:=,]\s{0,8}(?:\\{0,16}["'])?Basic\s{1,8})[A-Za-z0-9+/=_-]{8,}/gi;
+// A header name given as its own array item, followed by its value.
+const HEADER_NAME_RE = /^(?:proxy-)?authorization$/i;
 const KEY_SHAPED_RE = new RegExp(KEY_SHAPED_SOURCE, "g");
 const KEY_SHAPED_TEST_RE = new RegExp(KEY_SHAPED_SOURCE);
 const BEARER_LONG_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i;
@@ -155,7 +160,12 @@ function redactString(text, secrets) {
 }
 
 function redactNode(node, secrets) {
-  if (Array.isArray(node)) return node.map((item) => redactNode(item, secrets));
+  if (Array.isArray(node))
+    return node.map((item, index) =>
+      typeof node[index - 1] === "string" && HEADER_NAME_RE.test(node[index - 1])
+        ? `[REDACTED:${node[index - 1]}]`
+        : redactNode(item, secrets),
+    );
   if (node !== null && typeof node === "object") {
     const out = {};
     for (const [key, value] of Object.entries(node)) {

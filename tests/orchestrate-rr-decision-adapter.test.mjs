@@ -114,6 +114,8 @@ test("B-20 AWS key ids and Basic authorization inside strings are redacted", asy
     header: `Authorization: Basic ${basic}`,
     json: `{"authorization": "Basic ${basic}"}`,
     prose: "Basic understanding of authorization",
+    pair: ["Authorization", `Basic ${basic}`],
+    escaped: JSON.stringify(JSON.stringify({ Authorization: `Basic ${basic}` })),
   });
   const wire = JSON.stringify(sent[0]);
   assert.equal(wire.includes(awsId), false, wire);

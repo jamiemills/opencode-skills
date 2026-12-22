@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { runDecisionCli } from "../csm-orchestrate/lib/decision-adapter/cli.mjs";
+import { redactDecisionState } from "../csm-orchestrate/lib/decision-adapter/redaction.mjs";
+import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
 
 const exec = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -40,10 +42,7 @@ test("B-20a: the decision CLI sends only redacted state", async () => {
   assert.ok(!bodies[0].includes(KEY), "no planted value leaves the process");
 });
 
-for (const [name, args] of [
-  ["cli.mjs", []],
-  ["consult.mjs", []],
-])
+for (const name of ["cli.mjs", "consult.mjs"])
   test(`X-C-1: ${name} behaves the same through a symlinked checkout path`, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "g1-link-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -52,7 +51,7 @@ for (const [name, args] of [
     const env = { PATH: process.env.PATH, CSM_DECISION_CLI: "1" };
     const run = async (root) => {
       const script = join(root, "csm-orchestrate", "lib", "decision-adapter", name);
-      const { stdout } = await exec(process.execPath, [script, ...args], { cwd: dir, env });
+      const { stdout } = await exec(process.execPath, [script], { cwd: dir, env });
       return JSON.parse(stdout);
     };
     const real = await run(repoRoot);
@@ -60,3 +59,80 @@ for (const [name, args] of [
     assert.equal(linked.ok, real.ok);
     assert.equal(linked.ok, false);
   });
+
+const SECRET = ["hunter", "2-very-secret"].join("");
+const BASIC = Buffer.from(`user:${SECRET}`).toString("base64");
+const onWire = (value) => JSON.stringify(redactDecisionState(value, { env: {} }));
+const inTrace = (value) => JSON.stringify(redactTraceValue(value));
+
+test("X-Bb-3: password assignments and pass keys never leave or reach a trace", () => {
+  const leaks = [
+    { x: `password=${SECRET}` },
+    { x: `run DB_PASSWORD=${SECRET} make` },
+    { x: `export PGPASSWORD="${SECRET} with space"` },
+    { x: `MYSQL_PWD='${SECRET}'` },
+    { x: JSON.stringify({ password: SECRET }) },
+    { x: JSON.stringify({ user: "u", pass: `a\"${SECRET}` }) },
+    { x: JSON.stringify(JSON.stringify({ passphrase: SECRET })) },
+    { x: `https://h.example/?u=1&password=${SECRET}&n=2` },
+    { pass: SECRET },
+    { passphrase: SECRET },
+    { db_pass: SECRET },
+  ];
+  for (const [index, value] of leaks.entries()) {
+    assert.ok(!onWire(value).includes(SECRET), `wire ${index}: ${onWire(value)}`);
+    assert.ok(!inTrace(value).includes(SECRET), `trace ${index}: ${inTrace(value)}`);
+  }
+});
+
+test("X-Bb-3: ordinary words are left alone", () => {
+  const value = {
+    bypass: "on",
+    passed: 12,
+    compass: "north",
+    a: "bypass=1 compass=north passed=3 surpass: yes",
+    b: "tests pass: 12, password: required",
+    c: JSON.stringify({ bypass: "x", passed: "y", compass: "z" }),
+    d: "PWD=/home/u OLDPWD=/tmp",
+  };
+  assert.deepEqual(redactTraceValue(value), value);
+  assert.deepEqual(redactDecisionState(value, { env: {} }), value);
+});
+
+test("X-Bb-3: the new patterns stay linear", () => {
+  const long = [
+    "password=".repeat(20_000),
+    `password="${"\\a".repeat(100_000)}`,
+    `pass${"\\".repeat(200_000)}`,
+    `authorization${" ".repeat(200_000)}`,
+    "authorization\\\\\\\\".repeat(20_000),
+  ];
+  const started = process.hrtime.bigint();
+  for (const text of long) {
+    redactTraceValue(text);
+    redactDecisionState(text, { env: {} });
+  }
+  const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsed < 4000, `took ${elapsed}ms`);
+});
+
+test("W06: Basic credentials as a header pair and in doubly escaped JSON", () => {
+  const header = `Basic ${BASIC}`;
+  for (const value of [
+    { x: ["Authorization", header] },
+    { x: [["proxy-authorization", header]] },
+    { x: ["Host", "h.example", "Authorization", header] },
+    { x: JSON.stringify(["Authorization", header]) },
+    { x: JSON.stringify(JSON.stringify({ Authorization: header })) },
+  ])
+    assert.ok(!onWire(value).includes(BASIC), onWire(value));
+});
+
+test("W01: a trace redacts Authorization: Basic", () => {
+  for (const text of [
+    `Authorization: Basic ${BASIC}`,
+    JSON.stringify({ Authorization: `Basic ${BASIC}` }),
+  ])
+    assert.ok(!inTrace({ text }).includes(BASIC), inTrace({ text }));
+  assert.equal(redactTraceValue("Basic understanding"), "Basic understanding");
+});
