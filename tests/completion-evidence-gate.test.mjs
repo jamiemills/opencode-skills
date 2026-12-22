@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { appendPlanJournal, createPlanArtifact } from "../csm-plan/lib/plan.mjs";
+import { createPlanArtifact } from "../csm-plan/lib/plan.mjs";
 import { validatePlanLineage } from "../scripts/validate-plan-lineage.mjs";
 
 const ACTIVE = "2026-09-20T00:00:00.000Z";
@@ -38,6 +38,17 @@ function task(taskId, status = "pending") {
   return { taskId, ordinal: Number(taskId.slice(1)), status, acceptanceSignal: "test -n ok" };
 }
 
+// appendPlanJournal refuses to complete a plan with open work or without a
+// receipt, so the defective records these rules must catch are built directly.
+function closeRecord(base, event) {
+  const value = structuredClone(base);
+  value.status = value.control.status = "complete";
+  value.control.currentState = "COMPLETE";
+  value.control.nextTransition = "none (terminal)";
+  value.journal.push({ ...event, sequence: value.journal.length });
+  return value;
+}
+
 test("csm-plan/2 bulk close-out with no receipts fails the evidence gate", async (t) => {
   const root = await makeRepo(t);
   const base = createPlanArtifact({
@@ -50,7 +61,7 @@ test("csm-plan/2 bulk close-out with no receipts fails the evidence gate", async
   });
   // Close the goal on an unadvanced cursor (cycle 0) with no completionReview
   // and no per-task receipts: exactly the bulk close-out the gate must reject.
-  const closed = appendPlanJournal(base, {
+  const closed = closeRecord(base, {
     timestamp: ACTIVE,
     cycle: 0,
     transition: "NOT_STARTED -> COMPLETE",
@@ -99,7 +110,7 @@ test("a legacy csm-plan/1 completed plan with no receipts is exempt", async (t) 
     control: { blockers: [] },
     tasks: [task("T001", "completed")],
   });
-  const closed = appendPlanJournal(base, {
+  const closed = closeRecord(base, {
     timestamp: ACTIVE,
     cycle: 0,
     transition: "NOT_STARTED -> COMPLETE",
@@ -126,7 +137,7 @@ test("a pre-cutoff csm-plan/2 completed record without receipts is exempt", asyn
   });
   // Same bulk close-out shape as the failing case, but before the
   // completion-evidence cutoff: it must be grandfathered, not gated.
-  const closed = appendPlanJournal(base, {
+  const closed = closeRecord(base, {
     timestamp: PRE_CUTOFF,
     cycle: 0,
     transition: "NOT_STARTED -> COMPLETE",
@@ -151,7 +162,7 @@ test("timestamp falls back to the latest journal event when provenance is absent
     control: { blockers: [] },
     tasks: [task("T001", "completed")],
   });
-  const closed = appendPlanJournal(base, {
+  const closed = closeRecord(base, {
     timestamp: PRE_CUTOFF,
     cycle: 0,
     transition: "NOT_STARTED -> COMPLETE",

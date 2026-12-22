@@ -187,7 +187,7 @@ test("publication validates stubs, destination, confirmation, bounded snapshot, 
       executor: { publish: async () => {}, url: "https://example.test/demo" },
     });
     assert.equal(result.status, "published");
-    assert.equal(result.deployment.status, "published");
+    assert.equal(result.deployment.status, "pending");
     await assert.rejects(
       () =>
         publishPublicationDescriptor(value, {

@@ -3,12 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import {
-  appendPlanJournal,
-  createPlanArtifact,
-  readPlanArtifact,
-  writePlanArtifact,
-} from "../csm-plan/lib/plan.mjs";
+import { createPlanArtifact, readPlanArtifact, writePlanArtifact } from "../csm-plan/lib/plan.mjs";
 import { canonicalize, digest } from "../lib/schema-runtime/index.mjs";
 import { validatePlanLineage } from "../scripts/validate-plan-lineage.mjs";
 
@@ -53,6 +48,17 @@ function readyPlan({
   });
 }
 
+// appendPlanJournal refuses to complete a plan with open work or without a
+// receipt, so the defective records these rules must catch are built directly.
+function closeRecord(base, event) {
+  const value = structuredClone(base);
+  value.status = value.control.status = "complete";
+  value.control.currentState = "COMPLETE";
+  value.control.nextTransition = "none (terminal)";
+  value.journal.push({ ...event, sequence: value.journal.length });
+  return value;
+}
+
 function completePlan({
   planId = "demo-goal",
   tasks = [task("T001", "completed")],
@@ -66,7 +72,7 @@ function completePlan({
     control: { blockers },
     tasks,
   });
-  return appendPlanJournal(base, {
+  return closeRecord(base, {
     timestamp: producedAt,
     cycle: 0,
     transition: "NOT_STARTED -> COMPLETE",

@@ -64,7 +64,11 @@ import { digest, loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const POSITIVE_SIGNAL = "`node --test tests/enforcement-acceptance.test.mjs` passes (exit 0)";
 const SOURCE_PLAN = { artifactId: "art-acceptance-plan", digest: `sha256:${"a".repeat(64)}` };
-const EVIDENCE_PATH = join(ROOT, ".agents", "evidence", "enforcement", "acceptance.json");
+// The committed artifact is refreshed only on request; a plain test run writes
+// to a temp path so it can never dirty the repository.
+const EVIDENCE_PATH =
+  process.env.CSM_ACCEPTANCE_EVIDENCE_PATH ??
+  join(tmpdir(), `csm-enforcement-acceptance-${process.pid}.json`);
 
 // ── result registry + evidence artifact ──────────────────────────────────────
 
