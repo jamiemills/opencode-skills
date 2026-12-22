@@ -1,12 +1,20 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkMetadataDrift } from "../scripts/check-suite.mjs";
+import { checkMetadataDrift, checkPayloadDrift } from "../scripts/check-suite.mjs";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 
@@ -44,6 +52,85 @@ test("a missing metadata payload file is reported", () => {
   assert.ok(
     missing.some((issue) => issue.includes("payload/lib/consumer-adapters/index.mjs")),
     `expected a MISSING-IN-PAYLOAD, got: ${JSON.stringify(missing)}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// L-08c: the drift gate must see the same source set as the packer (git's
+// tracked files), not whatever a filesystem walk finds.
+
+// One skills-mapped and one metadata-mapped source dir, packed and in step.
+const SOURCE_DIRS = [
+  { src: "csm-upload/lib", dest: "payload/skills/csm-upload/lib" },
+  { src: "lib/publication", dest: "payload/lib/publication" },
+];
+
+function driftFixture(t, { withGit }) {
+  const root = mkdtempSync(join(tmpdir(), "csm-source-set-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const put = (rel, content) => {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), content);
+  };
+  for (const { src, dest } of SOURCE_DIRS) {
+    put(`${src}/index.mjs`, "export const a = 1;\n");
+    put(`bootstrap/package/${dest}/index.mjs`, "export const a = 1;\n");
+  }
+  put(".gitignore", ".env\n");
+  if (withGit) {
+    git(root, ["init", "-q"]);
+    git(root, ["add", "-A"]);
+  }
+  // Only the two fixture dirs: the fixture deliberately packs nothing else.
+  const issues = () =>
+    checkPayloadDrift(root).filter((issue) =>
+      SOURCE_DIRS.some(({ src, dest }) => issue.includes(src) || issue.includes(dest)),
+    );
+  return { root, put, issues };
+}
+
+test("L-08c: a git-ignored file in a mapped source dir is not payload drift", (t) => {
+  const { put, issues } = driftFixture(t, { withGit: true });
+  assert.deepEqual(issues(), []);
+  for (const { src } of SOURCE_DIRS) put(`${src}/.env`, "PLACEHOLDER=1\n");
+  assert.deepEqual(issues(), []);
+});
+
+test("L-08c: a git-ignored file already copied into the payload is still drift", (t) => {
+  const { put, issues } = driftFixture(t, { withGit: true });
+  for (const { src, dest } of SOURCE_DIRS) {
+    put(`${src}/.env`, "PLACEHOLDER=1\n");
+    put(`bootstrap/package/${dest}/.env`, "PLACEHOLDER=1\n");
+  }
+  const found = issues();
+  assert.equal(found.length, 2, JSON.stringify(found));
+  assert.ok(
+    found.every((issue) => issue.startsWith("UNEXPECTED")),
+    JSON.stringify(found),
+  );
+});
+
+test("L-08c: a symlink in a mapped source dir is reported, with or without git", (t) => {
+  for (const withGit of [true, false]) {
+    const { root, issues } = driftFixture(t, { withGit });
+    for (const { src } of SOURCE_DIRS) symlinkSync("index.mjs", join(root, src, "linked.mjs"));
+    if (withGit) git(root, ["add", "-A"]);
+    assert.deepEqual(
+      issues().toSorted(),
+      SOURCE_DIRS.map(({ src }) => `SYMLINK-SOURCE ${src}/linked.mjs`).toSorted(),
+      `withGit=${withGit}`,
+    );
+  }
+});
+
+test("L-08c: an untracked, unignored file in a mapped source dir still fails", (t) => {
+  const { put, issues } = driftFixture(t, { withGit: true });
+  for (const { src } of SOURCE_DIRS) put(`${src}/new.mjs`, "export const b = 1;\n");
+  assert.deepEqual(
+    issues().toSorted(),
+    SOURCE_DIRS.map(
+      ({ src }) => `UNTRACKED-SOURCE ${src}/new.mjs (git add it, then repack)`,
+    ).toSorted(),
   );
 });
 

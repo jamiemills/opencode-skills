@@ -109,9 +109,10 @@ function loadTrackedFiles(rootDir) {
 
 // `-z` is required: without it git C-quotes non-ASCII names
 // ("caf\303\251.md"), which then match no path and skip every corpus check.
-function listTrackedPaths(rootDir, pathspecs = []) {
-  const r = spawnSync("git", ["ls-files", "-z", "--", ...pathspecs], {
+function listTrackedPaths(rootDir, pathspecs = [], { selection = [], env = process.env } = {}) {
+  const r = spawnSync("git", ["ls-files", "-z", ...selection, "--", ...pathspecs], {
     cwd: rootDir,
+    env,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -668,7 +669,7 @@ function discoverSkillDirs() {
 
 // Recursively lists files under `dir`, returning paths relative to `base`
 // using forward slashes regardless of platform separator.
-function walkRelFiles(dir, base = dir) {
+function walkRelFiles(dir, base = dir, { links = false } = {}) {
   const out = [];
   let entries;
   try {
@@ -680,17 +681,65 @@ function walkRelFiles(dir, base = dir) {
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   )) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkRelFiles(full, base));
-    else if (entry.isFile()) out.push(path.relative(base, full).split(path.sep).join("/"));
+    if (entry.isDirectory()) out.push(...walkRelFiles(full, base, { links }));
+    else if (entry.isFile() || (links && entry.isSymbolicLink()))
+      out.push(path.relative(base, full).split(path.sep).join("/"));
   }
   return out;
+}
+
+function isSymlink(file) {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+const isFinderNoise = (rel) => rel === ".DS_Store" || rel.endsWith("/.DS_Store");
+
+// L-08c: the files a mapped source dir (or single source file) contributes to
+// the package, matching the packer: git's tracked set, so ignored local files
+// are not drift. Symlinks and untracked unignored files, which the packer
+// refuses, are reported in `issues`. A root without git (or where git cannot
+// list it) has no tracked set, so every file on disk counts.
+function mappedSources(rootDir, src, issues) {
+  const abs = (rel) => path.join(rootDir, rel.split("/").join(path.sep));
+  const list = (...selection) => {
+    // Ambient variables (hooks set them) must not point git at another tree.
+    const env = { ...process.env };
+    delete env.GIT_DIR;
+    delete env.GIT_WORK_TREE;
+    delete env.GIT_INDEX_FILE;
+    return listTrackedPaths(rootDir, [src], { selection, env });
+  };
+  const hasGit = fs.existsSync(path.join(rootDir, ".git"));
+  let files = hasGit ? list("--cached") : null;
+  const untracked = files === null ? [] : (list("--others", "--exclude-standard") ?? []);
+  if (files === null) {
+    const stat = fs.statSync(abs(src), { throwIfNoEntry: false });
+    files =
+      stat?.isDirectory() && !isSymlink(abs(src))
+        ? walkRelFiles(abs(src), abs(src), { links: true }).map((rel) => `${src}/${rel}`)
+        : stat
+          ? [src]
+          : [];
+  }
+  for (const rel of untracked)
+    if (!isFinderNoise(rel)) issues.push(`UNTRACKED-SOURCE ${rel} (git add it, then repack)`);
+  return [...new Set(files)].toSorted().filter((rel) => {
+    if (isFinderNoise(rel)) return false;
+    if (!isSymlink(abs(rel))) return true;
+    issues.push(`SYMLINK-SOURCE ${rel}`);
+    return false;
+  });
 }
 
 // Expands the authoritative pack-bootstrap mapping (single source of truth
 // for what ships under bootstrap/package/payload) into dest -> repo-root src.
 // Only the payload/skills/** dests are checked; metadata (e.g. LICENSE at the
 // package root) is out of scope.
-function buildPayloadSrcMap(rootDir) {
+function buildPayloadSrcMap(rootDir, issues) {
   const map = new Map();
   const manifest = loadSkillManifest(rootDir);
   for (const skill of manifest.skills ?? []) {
@@ -700,11 +749,15 @@ function buildPayloadSrcMap(rootDir) {
     if (item.srcDir) {
       const destDir = toPosix(item.destDir);
       const srcDir = toPosix(item.srcDir);
-      for (const rel of walkRelFiles(path.join(rootDir, srcDir.split("/").join(path.sep)))) {
-        map.set(`${destDir}/${rel}`, `${srcDir}/${rel}`);
+      for (const file of mappedSources(rootDir, srcDir, issues)) {
+        // A symlink standing where the directory should be has no members.
+        if (!file.startsWith(`${srcDir}/`)) continue;
+        map.set(`${destDir}/${file.slice(srcDir.length + 1)}`, file);
       }
     } else {
-      map.set(toPosix(item.dest), toPosix(item.src));
+      const src = toPosix(item.src);
+      if (isSymlink(path.join(rootDir, item.src))) issues.push(`SYMLINK-SOURCE ${src}`);
+      map.set(toPosix(item.dest), src);
     }
   }
   return map;
@@ -863,56 +916,44 @@ function checkMetadataDrift(rootDir) {
     )
       issues.push(`DIFF ${label}`);
   };
+  const sourcesByDir = new Map();
   for (const item of mapping.metadata) {
     if (item.srcDir) {
       const srcDir = toPosix(item.srcDir);
       const destDir = toPosix(item.destDir);
-      const absSrc = path.join(rootDir, srcDir.split("/").join(path.sep));
-      let files;
-      try {
-        files = walkRelFiles(absSrc);
-      } catch {
-        continue; // a metadata source dir absent in this root is not drift
-      }
-      for (const rel of files)
+      const files = mappedSources(rootDir, srcDir, issues).filter((file) =>
+        file.startsWith(`${srcDir}/`),
+      );
+      sourcesByDir.set(srcDir, new Set(files.map((file) => file.slice(srcDir.length + 1))));
+      for (const rel of sourcesByDir.get(srcDir))
         compare(
-          path.join(absSrc, rel.split("/").join(path.sep)),
-          path.join(outputRoot, destDir.split("/").join(path.sep), rel.split("/").join(path.sep)),
+          path.join(rootDir, ...srcDir.split("/"), ...rel.split("/")),
+          path.join(outputRoot, ...destDir.split("/"), ...rel.split("/")),
           `${destDir}/${rel}`,
         );
     } else {
+      if (isSymlink(path.join(rootDir, item.src)))
+        issues.push(`SYMLINK-SOURCE ${toPosix(item.src)}`);
       compare(path.join(rootDir, item.src), path.join(outputRoot, item.dest), toPosix(item.dest));
     }
   }
-  // Reverse: a committed metadata payload file whose source no longer exists is
-  // drift (a deleted/renamed source leaving a stale payload copy behind).
+  // Reverse: a committed metadata payload file whose source no longer exists (or
+  // is no longer part of the source set) is drift.
   for (const item of mapping.metadata) {
     if (!item.srcDir) continue;
-    const srcDir = toPosix(item.srcDir);
+    const sources = sourcesByDir.get(toPosix(item.srcDir));
     const destDir = toPosix(item.destDir);
     const absDest = path.join(outputRoot, destDir.split("/").join(path.sep));
-    let payloadFiles;
-    try {
-      payloadFiles = walkRelFiles(absDest);
-    } catch {
-      continue;
-    }
-    for (const rel of payloadFiles) {
-      const srcPath = path.join(
-        rootDir,
-        srcDir.split("/").join(path.sep),
-        rel.split("/").join(path.sep),
-      );
-      if (!fs.existsSync(srcPath)) issues.push(`UNEXPECTED ${destDir}/${rel} (no metadata source)`);
-    }
+    for (const rel of walkRelFiles(absDest))
+      if (!sources.has(rel)) issues.push(`UNEXPECTED ${destDir}/${rel} (no metadata source)`);
   }
   return issues;
 }
 
 function checkPayloadDrift(rootDir) {
   const payloadRoot = path.join(rootDir, "bootstrap", "package", "payload", "skills");
-  const srcMap = buildPayloadSrcMap(rootDir);
   const issues = [];
+  const srcMap = buildPayloadSrcMap(rootDir, issues);
   let compared = 0;
   let payloadExists = false;
   try {
@@ -2315,6 +2356,7 @@ export {
   README_PATH_RE,
   checkCommittedPayloadIndex,
   checkMetadataDrift,
+  checkPayloadDrift,
   loadSkillManifest,
   ALLOWLIST_ENTRY_FIELDS,
 };
