@@ -74,6 +74,24 @@ function hiddenGovernancePaths(repoPath) {
   return paths.toSorted();
 }
 
+// GitHub reads only the first CODEOWNERS file it finds, in this order.
+const CODEOWNERS_PRECEDENCE = Object.freeze([
+  ".github/CODEOWNERS",
+  "CODEOWNERS",
+  "docs/CODEOWNERS",
+]);
+
+function effectiveCodeowners(paths) {
+  const found = paths.filter((path) => classifyGovernancePath(path)?.parse === "codeowners");
+  const rank = (path) => {
+    const exact = CODEOWNERS_PRECEDENCE.indexOf(path);
+    if (exact !== -1) return exact;
+    const folded = CODEOWNERS_PRECEDENCE.findIndex((c) => c.toLowerCase() === path.toLowerCase());
+    return CODEOWNERS_PRECEDENCE.length + folded;
+  };
+  return found.toSorted((left, right) => rank(left) - rank(right))[0] ?? null;
+}
+
 function readStatusToDiagnostic(result) {
   const status = result.status === "unsupported" ? "unsupported" : "unverified";
   const reason =
@@ -185,9 +203,19 @@ export async function scan(repoPath, _overview = {}, broker = commandBroker) {
 
   const artifacts = [];
   const ownership = [];
+  const codeowners = effectiveCodeowners(requestedGovernanceFiles);
 
   for (const result of read.results) {
     const classification = classifyGovernancePath(result.path);
+    if (classification?.parse === "codeowners" && result.path !== codeowners) {
+      diagnostics.push({
+        path: result.path,
+        line: null,
+        status: "unsupported",
+        reason: "SHADOWED",
+      });
+      continue;
+    }
     if (result.status !== "read") {
       diagnostics.push(readStatusToDiagnostic(result));
       continue;

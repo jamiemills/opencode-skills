@@ -24,11 +24,22 @@
 // the assurance model/parsers; it never touches node:fs /
 // node:child_process / node:process / node:vm / node:module.
 
-import { deepFreeze, normalizeEvidencePath } from "../../contracts/evidence.mjs";
+import {
+  deepFreeze,
+  normalizeEvidencePath,
+  normalizeSearchSpace,
+} from "../../contracts/evidence.mjs";
 import { readArtifacts } from "../../shared/artifacts.mjs";
 import { enumerate } from "../../shared/enum.mjs";
-import { assertPrivacySafe, PrivacyError } from "../../shared/privacy.mjs";
-import { ASSURANCE_LIMITS, AssuranceModelError, buildAssuranceModel } from "./model.mjs";
+import { assertPrivacySafe, PRIVACY_LIMITS, PrivacyError } from "../../shared/privacy.mjs";
+import {
+  ASSURANCE_CATEGORIES,
+  ASSURANCE_LIMITS,
+  AssuranceModelError,
+  CATEGORY_LIMIT_KEYS,
+  buildAssuranceModel,
+  createMatchedKey,
+} from "./model.mjs";
 import {
   classifyAssurancePath,
   discoverAssuranceArtifacts,
@@ -104,28 +115,36 @@ export async function scanAssurance({
   if (typeof root !== "string" || root.length === 0) {
     throw new AssuranceModelError("INVALID_ROOT", "repository root is required");
   }
-  const paths = new Map();
-  for (const candidate of discoverAssuranceArtifacts(files)) paths.set(candidate, true);
+  const requested = new Set();
   for (const entry of requests) {
-    let normalized;
     try {
-      normalized = normalizeEvidencePath(requestOf(entry).path);
+      requested.add(normalizeEvidencePath(requestOf(entry).path));
     } catch {
       throw new AssuranceModelError("INVALID_PATH", "assurance request path is not normalized");
     }
-    paths.set(normalized, true);
   }
-  const sorted = [...paths.keys()].toSorted();
-  if (sorted.length > options.maxFiles) {
-    throw new AssuranceModelError(
-      "ARTIFACT_LIMIT",
-      "assurance artifact count exceeds the declared cap",
-    );
-  }
+  const discovered = discoverAssuranceArtifacts(files).filter((path) => !requested.has(path));
+  // Explicit requests take precedence over discovered files within the cap.
+  const candidates = [...[...requested].toSorted(), ...new Set(discovered)];
+  const sorted = candidates.slice(0, options.maxFiles).toSorted();
+  const overCap = candidates.slice(options.maxFiles).toSorted();
 
   const artifacts = [];
   const records = [];
   const diagnostics = [];
+  for (const path of overCap) {
+    artifacts.push(artifactFailure(path, "capped", "CAP"));
+    diagnostics.push({ path, status: "capped", reason: "CAP" });
+  }
+  const disclose = (space) =>
+    overCap.length === 0
+      ? space
+      : normalizeSearchSpace({
+          ...space,
+          complete: false,
+          capped: true,
+          omittedCount: space.omittedCount + overCap.length,
+        });
 
   const contentRequests = [];
   for (const path of sorted) {
@@ -173,14 +192,19 @@ export async function scanAssurance({
           format: classification.format,
           kind: classification.kind,
         });
-        const combined = {
-          records: [...records, ...extracted.records],
-          diagnostics: [...diagnostics, ...extracted.diagnostics],
-        };
-        assertPrivacySafe(combined);
+        // The privacy node budget applies to each record, not to the total.
+        for (const item of [...extracted.records, ...extracted.diagnostics])
+          assertPrivacySafe(item);
+        // An invalid record fails its own artifact, never the whole model.
+        for (const record of extracted.records) createMatchedKey(record);
         records.push(...extracted.records);
         diagnostics.push(...extracted.diagnostics);
-        artifacts.push({ path: result.path, status: "parsed", reason: null });
+        const [rejected] = extracted.records.length === 0 ? extracted.diagnostics : [];
+        artifacts.push({
+          path: result.path,
+          status: rejected?.status ?? "parsed",
+          reason: rejected?.reason ?? null,
+        });
       } catch (error) {
         if (error instanceof PrivacyError) {
           artifacts.push(artifactFailure(result.path, "unverified", "privacy"));
@@ -191,21 +215,65 @@ export async function scanAssurance({
         }
       }
     }
-    const searchSpace = read.searchSpace;
+    const searchSpace = disclose(read.searchSpace);
     const model = buildAssuranceModel({ records, diagnostics, searchSpace });
     return deepFreeze({ artifacts, model, searchSpace });
   }
 
-  const model = buildAssuranceModel({
-    records,
-    diagnostics,
+  const empty = buildAssuranceModel({
     measurement: {
       filesInspected: sorted.length,
       bytesInspected: 0,
       recordsInspected: sorted.length,
     },
   });
+  const model = buildAssuranceModel({
+    records,
+    diagnostics,
+    searchSpace: disclose(empty.searchSpace),
+  });
   return deepFreeze({ artifacts, model, searchSpace: model.searchSpace });
+}
+
+// The pipeline re-checks the whole model against the default privacy node
+// budget; the headroom covers what it adds around the scanner's model.
+const MODEL_NODE_BUDGET = PRIVACY_LIMITS.maxNodes - 1024;
+
+function fitsGate(model) {
+  try {
+    assertPrivacySafe(model, { maxNodes: MODEL_NODE_BUDGET });
+    return true;
+  } catch (error) {
+    if (error instanceof PrivacyError && error.code === "NODE_LIMIT") return false;
+    throw error;
+  }
+}
+
+// Trim the heaviest category until the model fits the pipeline gate, which
+// would otherwise abort the whole run. A trimmed category is disclosed as capped.
+function fitToGate(model) {
+  let fitted = model;
+  while (!fitsGate(fitted)) {
+    const [category] = ASSURANCE_CATEGORIES.map((name) => [
+      name,
+      JSON.stringify(fitted[name]).length,
+    ]).toSorted((left, right) => right[1] - left[1])[0];
+    const records = fitted[category];
+    const kept = records.slice(0, Math.floor(records.length * 0.9));
+    const key = CATEGORY_LIMIT_KEYS[category];
+    fitted = {
+      ...fitted,
+      [category]: kept,
+      cappedTotal: true,
+      summary: {
+        ...fitted.summary,
+        [key]: kept.length,
+        records: fitted.summary.records - (records.length - kept.length),
+        capped: { ...fitted.summary.capped, [key]: true },
+      },
+    };
+  }
+  return deepFreeze(fitted);
 }
 
 /**
@@ -222,7 +290,8 @@ export async function scan(repoPath, overview = {}) {
     overview && Array.isArray(overview.files) && overview.files.length > 0
       ? { files: overview.files }
       : await enumerate(repoPath);
-  const { model } = await scanAssurance({ root: repoPath, files: enumerated.files });
+  const scanned = await scanAssurance({ root: repoPath, files: enumerated.files });
+  const model = fitToGate(scanned.model);
   const total = model.summary.records;
   return {
     dimension: "assurance",

@@ -64,6 +64,14 @@ function capCount(value) {
   return Math.min(value, PRACTICES_LIMITS.maxCount);
 }
 
+// A declared number outside the model's count bound (for example `-1`) is kept
+// as a token; passing it on as a count would fail the whole dimension.
+function countRecord(kind, value) {
+  return value >= 0 && value <= PRACTICES_LIMITS.maxCount
+    ? { kind, count: value }
+    : { kind, kinds: [String(value)] };
+}
+
 // Convention headings always become lower-case hyphenated slugs (a single-word
 // heading like `# Contributing` must not keep its title case in a kind token).
 function headingSlug(value) {
@@ -170,7 +178,7 @@ export function extractRuffRules({ path, text = "" }) {
   if (ignoreRecord !== null) records.push(ignoreRecord);
 
   if (typeof ruff["line-length"] === "number" && Number.isSafeInteger(ruff["line-length"])) {
-    records.push({ kind: "line-length", count: ruff["line-length"] });
+    records.push(countRecord("line-length", ruff["line-length"]));
   }
   if (typeof ruff["quote-style"] === "string") {
     const token = slugToken(ruff["quote-style"]);
@@ -602,7 +610,7 @@ export function extractGateValues({ path, text = "" }) {
       continue;
     }
     if (GATE_INTEGER.test(value)) {
-      records.push({ kind, count: Math.min(parseInt(value, 10), PRACTICES_LIMITS.maxCount) });
+      records.push(countRecord(kind, capCount(parseInt(value, 10))));
       continue;
     }
     if (GATE_FLOAT.test(value)) {

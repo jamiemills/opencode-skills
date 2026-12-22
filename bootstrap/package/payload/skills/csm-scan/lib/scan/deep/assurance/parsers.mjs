@@ -30,7 +30,7 @@
 // node:module.
 
 import { parseToml } from "../../shared/parse.mjs";
-import { projectSarif, projectSbom } from "../../shared/privacy.mjs";
+import { PRIVACY_LIMITS, projectSarif, projectSbom } from "../../shared/privacy.mjs";
 import { resolveAssuranceStandard } from "../../standards/assurance-pack.mjs";
 import { ASSURANCE_LIMITS } from "./model.mjs";
 
@@ -114,7 +114,22 @@ const ACCESSIBILITY_FILES = Object.freeze({
   "wcag.md": ["statement"],
 });
 
-const LICENSE_FILES = /^(?:LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE|UNLICENSE)(?:[._-].*)?$/i;
+const LICENSE_STEM = /^(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE|UNLICENSE)(?=$|[._-])/i;
+const SOURCE_EXTENSION =
+  /\.(?:[cm]?[jt]sx?|pyi?|go|rs|java|kts?|scala|rb|php|pl|c|h|cc|cpp|hpp|cs|mm?|swift|dart|lua|exs?|erl|cljs?|sh|bash|zsh|ps1|sql|vue|svelte|s?css|less)$/i;
+// Nested pages such as `docs/copyright.md` are prose about the subject.
+const PROSE_PAGE = /\.(?:md|markdown|rst|adoc|html)$/i;
+
+// A licence file is the stem with any suffix (`-binary`, `.en.md`, `.OpenSSL`)
+// except a source-code extension. A nested, lower-case "copyright"/"notice"
+// documentation page does not count either.
+function isLicenseFile(path) {
+  const base = basenameOf(path);
+  const stem = base.match(LICENSE_STEM)?.[1];
+  if (stem === undefined || SOURCE_EXTENSION.test(base)) return false;
+  const nestedProse = path.includes("/") && PROSE_PAGE.test(base);
+  return !(nestedProse && (stem === "copyright" || stem === "notice"));
+}
 
 const MANIFEST_DEEP = new Set([
   "Cargo.toml",
@@ -183,7 +198,7 @@ export function classifyAssurancePath(path) {
   if (Object.hasOwn(TOOL_CONFIG_FILES, base)) return { kind: "configuration", format: "text" };
   if (Object.hasOwn(TOOL_RESULT_FILES, base)) return { kind: "tool_result", format: "text" };
   if (Object.hasOwn(ACCESSIBILITY_FILES, base)) return { kind: "accessibility", format: "text" };
-  if (LICENSE_FILES.test(base)) return { kind: "license", format: "text" };
+  if (isLicenseFile(path)) return { kind: "license", format: "text" };
 
   if (
     /\.sbom\.json$/i.test(base) ||
@@ -271,10 +286,31 @@ function sourceRecord(path, kind, rawUrl, label) {
   return candidate("source", path, "observed", details);
 }
 
+const SCOPED_PACKAGE = /^@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/[A-Za-z0-9~-][A-Za-z0-9._~-]*$/;
+
+// A scoped npm name is recorded in its package-URL form (`%40scope/name`). A
+// literal `@scope` reads as an owner identity to the downstream privacy gates,
+// which would withhold the record or abort the pipeline.
+function packageToken(name) {
+  return typeof name === "string" && SCOPED_PACKAGE.test(name) ? `%40${name.slice(1)}` : name;
+}
+
 function pinRecord(path, name, version, scope) {
-  if (name === null || version === null || !PIN_SCOPES.has(scope)) return null;
-  if (boundedToken(name) === null || boundedToken(version) === null) return null;
-  return candidate("pin", path, "observed", { package: name, scope, version });
+  if (!PIN_SCOPES.has(scope)) return null;
+  const packageName = packageToken(name);
+  for (const value of [packageName, version]) {
+    if (boundedToken(value) === null || value.includes(" ")) return null;
+  }
+  return candidate("pin", path, "observed", { package: packageName, scope, version });
+}
+
+// `name[extras]==version` or `===version`; wildcard versions are ranges.
+const REQUIREMENT_PIN = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([^\s;,]+)/;
+
+function requirementPin(path, spec, scope) {
+  const match = spec.match(REQUIREMENT_PIN);
+  if (match === null || match[2].includes("*")) return null;
+  return pinRecord(path, match[1], match[2], scope);
 }
 
 function standardRecord(path, identity) {
@@ -378,27 +414,19 @@ function parseRequirements(text, path) {
     if (line === "" || line.startsWith("#")) continue;
     const hash = line.indexOf(" #");
     if (hash !== -1) line = line.slice(0, hash).trim();
-    if (
-      line.startsWith("-i") ||
-      line.startsWith("--index-url") ||
-      line.startsWith("--extra-index-url")
-    ) {
-      const url = line.split(/\s+/).pop();
-      if (/^https?:\/\//.test(url) && boundedToken(url, 256) !== null) {
-        boundedPush(records, sourceRecord(path, "index", url, "index"), PARSER_SOURCE_LIMIT);
+    const index = line.match(
+      /^(?:-i|--index-url|--extra-index-url)(?:\s*=\s*|\s+)?(https?:\/\/\S+)/,
+    );
+    if (index !== null) {
+      if (boundedToken(index[1], 256) !== null) {
+        boundedPush(records, sourceRecord(path, "index", index[1], "index"), PARSER_SOURCE_LIMIT);
       }
       continue;
     }
-    const eq = line.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;]+)/);
-    if (eq && pinCount < ASSURANCE_LIMITS.pins) {
-      const name = boundedToken(eq[1], 128);
-      const version = boundedToken(eq[2], 128);
-      if (name !== null && version !== null) {
-        records.push(
-          candidate("pin", path, "observed", { package: name, scope: "requirements", version }),
-        );
-        pinCount++;
-      }
+    const pin = requirementPin(path, line, "requirements");
+    if (pin !== null && pinCount < ASSURANCE_LIMITS.pins) {
+      records.push(pin);
+      pinCount++;
     }
   }
   return { records, diagnostics };
@@ -426,16 +454,10 @@ function parsePyproject(text, path) {
       let pinCount = 0;
       for (const spec of project.dependencies) {
         if (typeof spec !== "string" || pinCount >= ASSURANCE_LIMITS.pins) continue;
-        const eq = spec.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;,]+)/);
-        if (eq) {
-          const name = boundedToken(eq[1], 128);
-          const version = boundedToken(eq[2], 128);
-          if (name !== null && version !== null) {
-            records.push(
-              candidate("pin", path, "observed", { package: name, scope: "manifest", version }),
-            );
-            pinCount++;
-          }
+        const pin = requirementPin(path, spec, "manifest");
+        if (pin !== null) {
+          records.push(pin);
+          pinCount++;
         }
       }
     }
@@ -562,6 +584,10 @@ function parseManifest({ path, text, value, _format }) {
 // Lockfile parsers
 // ---------------------------------------------------------------------------
 
+function isMap(node) {
+  return node !== null && typeof node === "object" && !Array.isArray(node);
+}
+
 function parseNpmLock(value, path) {
   const records = [];
   const diagnostics = [];
@@ -569,34 +595,61 @@ function parseNpmLock(value, path) {
     return { records, diagnostics: [diagnostic(path, "malformed", "MALFORMED")] };
   }
   records.push(candidate("lock", path, "observed", { format: "npm" }));
-  const packages = value.packages;
-  if (packages !== null && typeof packages === "object" && !Array.isArray(packages)) {
-    let pinCount = 0;
-    for (const [key, entry] of Object.entries(packages)) {
-      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
-      if (typeof entry.version !== "string") continue;
-      const segments = key.split("/").filter(Boolean);
-      const name = key === "" || segments.length === 0 ? null : segments[segments.length - 1];
-      if (name !== null && boundedToken(name) !== null && pinCount < ASSURANCE_LIMITS.pins) {
-        records.push(
-          candidate("pin", path, "observed", {
-            package: name,
-            scope: "lockfile",
-            version: entry.version,
-          }),
-        );
+  let pinCount = 0;
+  const add = (name, entry) => {
+    let version = entry.version;
+    if (typeof version !== "string") return;
+    // lockfileVersion 1 records aliases as `npm:name@version` and git
+    // dependencies as a URL in the version field.
+    const alias = version.match(/^npm:(.+)@([^@]+)$/);
+    if (alias !== null) [, name, version] = alias;
+    if (/^git(?:\+[a-z]+)?:\/\//.test(version)) {
+      boundedPush(records, sourceRecord(path, "git", version, "git"), PARSER_SOURCE_LIMIT);
+    } else if (!version.includes(":")) {
+      const pin = pinRecord(path, name, version, "lockfile");
+      if (pin !== null && pinCount < ASSURANCE_LIMITS.pins) {
+        records.push(pin);
         pinCount++;
       }
-      if (typeof entry.resolved === "string") {
-        boundedPush(
-          records,
-          sourceRecord(path, "registry", entry.resolved, "registry"),
-          PARSER_SOURCE_LIMIT,
-        );
+    }
+    if (typeof entry.resolved === "string") {
+      boundedPush(
+        records,
+        sourceRecord(path, "registry", entry.resolved, "registry"),
+        PARSER_SOURCE_LIMIT,
+      );
+    }
+  };
+  if (isMap(value.packages)) {
+    for (const [key, entry] of Object.entries(value.packages)) {
+      if (key === "" || !isMap(entry)) continue;
+      const marker = key.lastIndexOf("node_modules/");
+      const installed =
+        marker === -1 ? key.split("/").pop() : key.slice(marker + "node_modules/".length);
+      add(typeof entry.name === "string" ? entry.name : installed, entry);
+    }
+  } else if (isMap(value.dependencies)) {
+    const stack = [value.dependencies];
+    while (stack.length > 0) {
+      for (const [name, entry] of Object.entries(stack.pop())) {
+        if (!isMap(entry)) continue;
+        add(name, entry);
+        if (isMap(entry.dependencies)) stack.push(entry.dependencies);
       }
     }
+  } else if (![1, 2, 3].includes(value.lockfileVersion)) {
+    diagnostics.push(diagnostic(path, "unsupported", "UNKNOWN_SCHEMA"));
   }
   return { records, diagnostics };
+}
+
+const CRATES_IO =
+  /^(?:registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index|sparse\+https:\/\/index\.crates\.io\/?)$/;
+
+function cargoSource(path, source) {
+  if (source.startsWith("git+")) return sourceRecord(path, "git", source, "git");
+  const label = CRATES_IO.test(source) ? "crates.io" : "registry";
+  return sourceRecord(path, "registry", source.replace(/^sparse\+/, ""), label);
 }
 
 function parseCargoLock(text, path) {
@@ -614,11 +667,7 @@ function parseCargoLock(text, path) {
     if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) continue;
     boundedPush(records, pinRecord(path, pkg.name, pkg.version, "lockfile"), PARSER_PIN_LIMIT);
     if (typeof pkg.source === "string") {
-      boundedPush(
-        records,
-        sourceRecord(path, "registry", pkg.source, "crates.io"),
-        PARSER_SOURCE_LIMIT,
-      );
+      boundedPush(records, cargoSource(path, pkg.source), PARSER_SOURCE_LIMIT);
     }
   }
   return { records, diagnostics };
@@ -730,6 +779,25 @@ function parseComposerLock(value, path) {
   return { records, diagnostics };
 }
 
+const YARN_PACKAGE_NAME = /^(?:@[^/@\s]+\/)?[^@\s:/]+$/;
+
+// Read the package a top-level yarn.lock line declares, for both the classic
+// (`name@range:`) and Berry (`"name@npm:range":`) forms. Returns the name,
+// null for entries that are not third-party packages, or undefined when the
+// line is not a recognised header.
+function yarnHeader(line) {
+  if (line === "__metadata:") return null;
+  if (!line.endsWith(":")) return undefined;
+  const spec = line.slice(0, -1).split(",")[0].trim().replace(/^"|"$/g, "");
+  const at = spec.indexOf("@", 1);
+  if (at === -1) return undefined;
+  const range = spec.slice(at + 1);
+  if (range.startsWith("workspace:")) return null;
+  const alias = range.match(/^npm:((?:@[^/@]+\/)?[^@]+)@/);
+  const name = alias === null ? spec.slice(0, at) : alias[1];
+  return YARN_PACKAGE_NAME.test(name) ? name : undefined;
+}
+
 function parseYarnLock(text, path) {
   const records = [];
   const diagnostics = [];
@@ -737,25 +805,27 @@ function parseYarnLock(text, path) {
   const lines = String(text ?? "").split(/\r?\n/);
   let currentName = null;
   let pinCount = 0;
+  let unrecognised = false;
   for (const line of lines) {
-    const header = line.match(/^"?([A-Za-z0-9@][^:@]*?)(?:@[^:]+)?":$/);
-    if (header && boundedToken(header[1]) !== null) {
-      currentName = header[1];
+    if (line === "" || line.startsWith("#")) continue;
+    if (!/^\s/.test(line)) {
+      // Every top-level line ends the previous entry, recognised or not.
+      const header = yarnHeader(line.trimEnd());
+      unrecognised ||= header === undefined;
+      currentName = header ?? null;
       continue;
     }
-    const version = line.match(/^\s+version "([^"]+)"/);
-    if (version && currentName !== null && pinCount < ASSURANCE_LIMITS.pins) {
-      records.push(
-        candidate("pin", path, "observed", {
-          package: currentName,
-          scope: "lockfile",
-          version: version[1],
-        }),
-      );
-      pinCount++;
+    if (currentName === null) continue;
+    const version = line.match(/^ {2}version:? +"?([^"\s]+)"?\s*$/);
+    if (version) {
+      const pin = pinRecord(path, currentName, version[1], "lockfile");
+      if (pin !== null && pinCount < ASSURANCE_LIMITS.pins) {
+        records.push(pin);
+        pinCount++;
+      }
       continue;
     }
-    const resolved = line.match(/^\s+resolved "([^"]+)"/);
+    const resolved = line.match(/^ {2}resolved "([^"]+)"/);
     if (resolved) {
       boundedPush(
         records,
@@ -764,6 +834,7 @@ function parseYarnLock(text, path) {
       );
     }
   }
+  if (unrecognised) diagnostics.push(diagnostic(path, "unsupported", "UNRECOGNIZED_ENTRY"));
   return { records, diagnostics };
 }
 
@@ -828,6 +899,69 @@ function parseLock({ path, text, value }) {
 // SBOM / VEX / SARIF
 // ---------------------------------------------------------------------------
 
+// projectSbom bounds the node count of its whole input, which real documents
+// exceed at a few hundred components. Hand it only the fields it reads, in
+// batches, so every emitted value still passes its checks.
+const SBOM_BATCH = 500;
+const SBOM_FIELDS = Object.freeze([
+  "name",
+  "version",
+  "versionInfo",
+  "purl",
+  "licenseConcluded",
+  "licenseDeclared",
+]);
+
+function slimComponent(component) {
+  if (component === null || typeof component !== "object") return component;
+  const slim = {};
+  for (const field of SBOM_FIELDS) {
+    if (component[field] !== undefined) slim[field] = component[field];
+  }
+  if (Array.isArray(component.licenses)) {
+    slim.licenses = component.licenses.map((item) => {
+      const id = item?.license?.id;
+      if (id !== undefined && id !== null) return { license: { id } };
+      return item?.expression === undefined ? {} : { expression: item.expression };
+    });
+  }
+  return slim;
+}
+
+function projectComponents(value, diagnostics, path) {
+  const key = Array.isArray(value.components) ? "components" : "packages";
+  const stack = Array.isArray(value[key]) ? [...value[key]] : [];
+  const components = [];
+  let total = 0;
+  while (stack.length > 0) {
+    const component = stack.pop();
+    total++;
+    if (components.length < PRIVACY_LIMITS.maxItems) components.push(slimComponent(component));
+    if (Array.isArray(component?.components)) {
+      for (const child of component.components) stack.push(child);
+    }
+  }
+  if (total > components.length) diagnostics.push(diagnostic(path, "capped", "CAP"));
+  const header = {};
+  for (const field of ["bomFormat", "specVersion", "spdxVersion"]) {
+    if (value[field] !== undefined) header[field] = value[field];
+  }
+  const coordinates = new Set();
+  const licenses = new Set();
+  let projection = null;
+  for (let start = 0; projection === null || start < components.length; start += SBOM_BATCH) {
+    projection = projectSbom({ ...header, [key]: components.slice(start, start + SBOM_BATCH) });
+    for (const coordinate of projection.packageCoordinates) coordinates.add(coordinate);
+    for (const license of projection.licenses) licenses.add(license);
+  }
+  return {
+    ...projection,
+    componentCount: total,
+    licenses: [...licenses].toSorted(),
+    packageCoordinates: [...coordinates].toSorted(),
+  };
+}
+
 function parseSbom(value, path) {
   const records = [];
   const diagnostics = [];
@@ -841,11 +975,11 @@ function parseSbom(value, path) {
     if (value.bomFormat === "CycloneDX") {
       format = "CycloneDX";
       specVersion = typeof value.specVersion === "string" ? value.specVersion : null;
-      projection = projectSbom(value);
+      projection = projectComponents(value, diagnostics, path);
     } else if (typeof value.spdxVersion === "string") {
       format = "SPDX";
       specVersion = value.spdxVersion;
-      projection = projectSbom(value);
+      projection = projectComponents(value, diagnostics, path);
     } else {
       return { records, diagnostics: [diagnostic(path, "unsupported", "UNKNOWN_SCHEMA")] };
     }
@@ -981,8 +1115,7 @@ function parseAttestation(path) {
 }
 
 function parseLicense(path) {
-  const base = basenameOf(path);
-  if (!LICENSE_FILES.test(base)) {
+  if (!isLicenseFile(path)) {
     return { records: [], diagnostics: [diagnostic(path, "unsupported", "UNSUPPORTED")] };
   }
   return {
