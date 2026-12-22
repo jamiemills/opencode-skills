@@ -59,6 +59,15 @@ function lifecycle(envelope) {
   return null;
 }
 
+// A norms payload carries its own digest, so that field is excluded from the
+// hash. The producer (csm-scan) hashes it as null; csm-build's input check
+// hashes the payload without the key. Both bind every other field.
+function normsDigestMatches(payload, claimed) {
+  const { artifactDigest, ...body } = payload;
+  if (artifactDigest !== claimed) return false;
+  return claimed === digest({ ...body, artifactDigest: null }) || claimed === digest(body);
+}
+
 async function validateEnvelope(edge, envelope, expectedSourceDigest) {
   const expected = EDGES[edge];
   if (envelope?.schema !== "csm-envelope/1")
@@ -85,12 +94,12 @@ async function validateEnvelope(edge, envelope, expectedSourceDigest) {
     return reject("lineage-mismatch", "artifact and run IDs do not match");
   if (expectedSourceDigest && envelope.artifact.digest !== expectedSourceDigest)
     return reject("digest-mismatch", "source digest does not match expected lineage");
-  const payloadDigest =
-    envelope.payload.schema === "csm-norms/1"
-      ? envelope.payload.artifactDigest
-      : digest(envelope.payload);
-  if (envelope.artifact.digest !== payloadDigest)
-    return reject("digest-mismatch", "artifact digest does not match payload");
+  // The norms rules follow the edge, never the payload's own schema label.
+  const matchesPayload =
+    expected.schema === "csm-norms/1"
+      ? normsDigestMatches(envelope.payload, envelope.artifact.digest)
+      : envelope.artifact.digest === digest(envelope.payload);
+  if (!matchesPayload) return reject("digest-mismatch", "artifact digest does not match payload");
   const terminal = lifecycle(envelope);
   if (terminal) return terminal;
   return {

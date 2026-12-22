@@ -2345,8 +2345,8 @@
       },
       {
         "path": "payload/lib/consumer-adapters/index.mjs",
-        "sha256": "e6577ca7c2207214037c46212f6b903983153153506ba19e27b49ccb81908082",
-        "bytes": 6684,
+        "sha256": "729ea1223bdc3c9c75a4880268603f2dbb27237daf1000ad10f690492e277a14",
+        "bytes": 7242,
         "mode": "0644"
       },
       {
