@@ -87,7 +87,9 @@ test("H-09 a non-zero ffmpeg exit fails screencast-stop and keeps its log", asyn
 
 // Capture a page of `bodyH` pixels in a `winH` viewport and return the
 // [from, to) page rows that each stitched tile contributes.
-async function stitchedRows({ sid, bodyH, winH, sticky = 0 }) {
+// `stuck` models a page where window.scrollTo has no effect; `report` receives
+// the verb's JSON result.
+async function stitchedRows({ sid, bodyH, winH, sticky = 0, stuck = false, report = {} }) {
   const dir = await sessionAt(sid);
   const log = join(dir, "ffmpeg.log");
   process.env.FAKE_FFMPEG_LOG = log;
@@ -99,7 +101,7 @@ async function stitchedRows({ sid, bodyH, winH, sticky = 0 }) {
       "Target.attachToTarget": () => ({ sessionId: "s" }),
       "Runtime.evaluate": ({ expression }) => {
         const scroll = expression.match(/scrollTo\(0,(\d+)\)/);
-        if (scroll) scrollY = Math.min(Number(scroll[1]), Math.max(0, bodyH - winH));
+        if (scroll && !stuck) scrollY = Math.min(Number(scroll[1]), Math.max(0, bodyH - winH));
         if (expression === "window.scrollY") return { result: { value: scrollY } };
         if (expression.includes("getComputedStyle(e)") && expression.includes("sticky"))
           return { result: { value: sticky } };
@@ -119,6 +121,7 @@ async function stitchedRows({ sid, bodyH, winH, sticky = 0 }) {
       state: { wsUrl: fake.url, sessionDir: dir },
     });
     assert.equal(result.code, 0, result.stderr);
+    Object.assign(report, JSON.parse(result.stdout.trim().split("\n").at(-1)));
   } finally {
     await fake.stop();
     delete process.env.FAKE_FFMPEG_LOG;
@@ -156,6 +159,25 @@ test("H-11 overlap is cropped together with a sticky header", async () => {
       [700, 1000],
     ],
   );
+});
+
+test("X-H-4 a page that cannot scroll is reported as truncated", async () => {
+  for (const sticky of [0, 100]) {
+    const report = {};
+    const sid = `stitch-stuck-${sticky}`;
+    await stitchedRows({ sid, bodyH: 3000, winH: 875, sticky, stuck: true, report });
+    assert.equal(report.tiles, 1);
+    assert.equal(report.truncated, true);
+    assert.equal(report.sourceHeight, 3000);
+    assert.equal(report.cappedHeight, 875);
+  }
+});
+
+test("X-H-4 a complete capture counts its tiles and is not truncated", async () => {
+  const report = {};
+  await stitchedRows({ sid: "stitch-whole", bodyH: 1000, winH: 400, report });
+  assert.equal(report.tiles, 3);
+  assert.equal(report.truncated, undefined);
 });
 
 const networkEvent = (n) => JSON.stringify({ type: "network", payload: { url: `http://x/${n}` } });

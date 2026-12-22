@@ -183,7 +183,6 @@ export async function run({ args, state }) {
       const winH = body.wh || 875;
       const step = winH - stickyHeight;
       const cappedH = Math.min(bodyH, MAX_STITCH_HEIGHT_PX);
-      const truncated = bodyH > cappedH;
       const totalTiles = cappedH <= winH ? 1 : 1 + Math.ceil((cappedH - winH) / step);
       const MAX_TILES = 60;
 
@@ -196,10 +195,11 @@ export async function run({ args, state }) {
 
       const tmpFiles = [];
       const outPath = join(artifactsDir, outName);
+      // Page height already present in the tiles taken so far.
+      let covered = 0;
+      let tiles = 0;
       try {
         let y = 0;
-        // Page height already present in the tiles taken so far.
-        let covered = 0;
         while (covered < cappedH) {
           const tileNum = tmpFiles.length + 1;
           process.stderr.write(JSON.stringify({ tile: tileNum, total: totalTiles }) + "\n");
@@ -228,6 +228,7 @@ export async function run({ args, state }) {
             tmpFiles.push(tmpPath);
           }
           covered = actualY + top + height;
+          tiles = tmpFiles.length;
           y += step;
         }
 
@@ -266,14 +267,16 @@ export async function run({ args, state }) {
         format: cfg.ext,
         preset,
         stitched: true,
-        tiles: totalTiles,
+        tiles,
         width,
         height,
       };
-      if (truncated) {
+      // Short of the page either because of the height cap or because the page
+      // would not scroll any further.
+      if (covered < bodyH) {
         output.truncated = true;
         output.sourceHeight = bodyH;
-        output.cappedHeight = cappedH;
+        output.cappedHeight = covered;
       }
       process.stdout.write(JSON.stringify(output) + "\n");
     } else {
