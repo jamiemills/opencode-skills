@@ -362,3 +362,123 @@ test("G1-19 helm: a nested kind: inside metadata does not hide the name", () => 
   ]);
   assert.deepEqual(ids(result), ["configmap@owned"]);
 });
+
+// --- Cross-file references to qualified declarations -----------------------
+
+async function scanFiles(t, files) {
+  const root = await fixture(t, files);
+  const { topology } = await scanDeploymentTopology({ root, files: Object.keys(files) });
+  return topology;
+}
+
+const stubRows = (topology) => topology.stubs.map(({ kind, label }) => `${kind}@${label}`);
+
+test("G1-07 terraform: a data reference resolves across files when names collide", async (t) => {
+  const topology = await scanFiles(t, {
+    "data.tf": 'data "aws_caller_identity" "current" {\n}\ndata "aws_region" "current" {\n}\n',
+    "main.tf":
+      'resource "aws_sqs_queue" "q" {\n  owner = data.aws_caller_identity.current.account_id\n}\n',
+  });
+  assert.deepEqual(edges(topology), ["queue@q->data_source@aws_caller_identity/current"]);
+  assert.deepEqual(topology.stubs, []);
+});
+
+test("G1-07 terraform: a resource reference resolves across files when names collide", async (t) => {
+  const topology = await scanFiles(t, {
+    "iam.tf": [
+      'resource "aws_iam_role" "app" {',
+      "}",
+      'resource "aws_iam_instance_profile" "app" {',
+      "  role = aws_iam_role.app.name",
+      "}",
+      "",
+    ].join("\n"),
+    "ec2.tf": [
+      'resource "aws_instance" "web" {',
+      "  iam_instance_profile = aws_iam_instance_profile.app.name",
+      "  depends_on = [aws_iam_role.app]",
+      "}",
+      "",
+    ].join("\n"),
+  });
+  assert.deepEqual(edges(topology), [
+    "ec2_instance@web->role@aws_iam_instance_profile/app",
+    "ec2_instance@web->role@aws_iam_role/app",
+    "role@aws_iam_instance_profile/app->role@aws_iam_role/app",
+  ]);
+  assert.deepEqual(topology.stubs, []);
+});
+
+test("G1-07 terraform: a reference never binds to another type with the same name", async (t) => {
+  const topology = await scanFiles(t, {
+    // The referring file declares a role `app` but points at the profile `app`.
+    "a.tf": [
+      'resource "aws_iam_role" "app" {',
+      "}",
+      'resource "aws_instance" "web" {',
+      "  iam_instance_profile = aws_iam_instance_profile.app.name",
+      "}",
+      "",
+    ].join("\n"),
+    "b.tf": 'resource "aws_lambda_function" "f" {\n  role = aws_iam_policy.other.arn\n}\n',
+    "c.tf": 'resource "aws_sns_topic_policy" "other" {\n}\n',
+  });
+  assert.deepEqual(edges(topology), []);
+  assert.deepEqual(stubRows(topology), ["policy@other", "role@app"]);
+  assert.deepEqual(Object.keys(topology.stubs[0]).toSorted(), [
+    "from",
+    "kind",
+    "label",
+    "line",
+    "path",
+    "source",
+  ]);
+});
+
+test("G1-07 terraform: a reference declared in two places stays unresolved", async (t) => {
+  const declaration = 'resource "aws_sqs_queue" "q" {\n}\n';
+  const topology = await scanFiles(t, {
+    "x/a.tf": declaration,
+    "y/a.tf": declaration,
+    "z/main.tf": 'resource "aws_instance" "web" {\n  q = aws_sqs_queue.q.arn\n}\n',
+  });
+  assert.deepEqual(edges(topology), []);
+  assert.deepEqual(stubRows(topology), ["queue@q"]);
+});
+
+const service = (name, ns) =>
+  `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\n  namespace: ${ns}\n`;
+const ingress = (backend, ns) =>
+  [
+    "apiVersion: networking.k8s.io/v1",
+    "kind: Ingress",
+    "metadata:",
+    "  name: i",
+    `  namespace: ${ns}`,
+    "spec:",
+    "  rules:",
+    "    - http:",
+    "        paths:",
+    "          - backend:",
+    "              service:",
+    `                name: ${backend}`,
+    "",
+  ].join("\n");
+
+test("G1-19 kubernetes: a backend resolves across files to its own namespace", async (t) => {
+  const topology = await scanFiles(t, {
+    "k8s/svc.yaml": `${service("api", "prod")}---\n${service("api", "staging")}`,
+    "k8s/ing.yaml": ingress("api", "prod"),
+  });
+  assert.deepEqual(edges(topology), ["ingress@i->service@prod/api"]);
+  assert.deepEqual(topology.stubs, []);
+});
+
+test("G1-19 kubernetes: a qualified backend finds the bare declaration elsewhere", async (t) => {
+  // The referring file declares `api` twice, so it qualifies; svc.yaml does not.
+  const topology = await scanFiles(t, {
+    "k8s/ing.yaml": `${ingress("api", "prod")}---\n${service("api", "a")}---\n${service("api", "b")}`,
+    "k8s/svc.yaml": service("api", "prod"),
+  });
+  assert.deepEqual(edges(topology), ["ingress@i->service@api"]);
+});

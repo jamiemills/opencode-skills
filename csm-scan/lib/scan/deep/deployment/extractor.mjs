@@ -23,7 +23,13 @@
 // node:child_process / node:process / node:vm / node:module.
 
 import { parseYamlShallow } from "../../shared/parse.mjs";
-import { DEPLOYMENT_LIMITS, DeploymentModelError, RESOURCE_KINDS, resourceId } from "./model.mjs";
+import {
+  DEPLOYMENT_LIMITS,
+  DeploymentModelError,
+  RESOURCE_KINDS,
+  declaresTarget,
+  resourceId,
+} from "./model.mjs";
 
 const STAGE = "stage";
 
@@ -385,9 +391,10 @@ class ExtractionContext {
     });
   }
 
-  addStub(kind, label, from, source, line) {
+  addStub(kind, label, from, source, line, target = {}) {
     this.cap("stubs", "STUB_LIMIT");
     this.stubs.push({
+      ...target,
       kind,
       label,
       from: from ?? null,
@@ -407,12 +414,13 @@ class ExtractionContext {
     this.diagnostics.push({ path: this.path, status, reason, doc: doc ?? null });
   }
 
-  resolve(kind, label, from, source, line) {
+  resolve(kind, label, from, source, line, target = {}) {
     const id = resourceId(kind, label);
-    if (from !== null && this.declared.has(id) && this.declared.has(from)) {
+    const record = this.declared.get(id);
+    if (from !== null && record && declaresTarget(record, target) && this.declared.has(from)) {
       this.addEdge(from, id, source, line);
     } else {
-      this.addStub(kind, label, from, source, line);
+      this.addStub(kind, label, from, source, line, target);
     }
   }
 
@@ -437,7 +445,7 @@ class ExtractionContext {
       const resolved =
         stub.kind === "cloud_resource"
           ? this.labelResolved(stub.label)
-          : this.declared.has(exactId)
+          : this.declared.has(exactId) && declaresTarget(this.declared.get(exactId), stub)
             ? exactId
             : null;
       if (stub.from !== null && this.declared.has(stub.from) && resolved !== null) {
@@ -767,7 +775,11 @@ function k8sLabel(colliding, kind, name, namespace) {
     : name;
 }
 
-function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref) {
+function k8sTarget(namespace) {
+  return namespace === "" ? {} : { targetNamespace: namespace };
+}
+
+function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref, target) {
   if (Array.isArray(container.envFrom)) {
     for (const entry of container.envFrom) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
@@ -778,6 +790,7 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref) {
           resourceIdOf,
           "env_from",
           docIndex,
+          target,
         );
       }
       if (typeof entry.secretRef?.name === "string") {
@@ -787,6 +800,7 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref) {
           resourceIdOf,
           "env_from",
           docIndex,
+          target,
         );
       }
     }
@@ -801,6 +815,7 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref) {
           resourceIdOf,
           "value_from",
           docIndex,
+          target,
         );
       }
       if (typeof entry.valueFrom?.secretKeyRef?.name === "string") {
@@ -810,13 +825,14 @@ function k8sContainerRefs(ctx, resourceIdOf, container, docIndex, ref) {
           resourceIdOf,
           "value_from",
           docIndex,
+          target,
         );
       }
     }
   }
 }
 
-function k8sVolumes(ctx, resourceIdOf, spec, docIndex, ref) {
+function k8sVolumes(ctx, resourceIdOf, spec, docIndex, ref, target) {
   if (!spec || typeof spec !== "object" || !Array.isArray(spec.volumes)) return;
   for (const volume of spec.volumes) {
     if (!volume || typeof volume !== "object" || Array.isArray(volume)) continue;
@@ -827,6 +843,7 @@ function k8sVolumes(ctx, resourceIdOf, spec, docIndex, ref) {
         resourceIdOf,
         "volume_from",
         docIndex,
+        target,
       );
     }
     if (typeof volume.secret?.secretName === "string") {
@@ -836,6 +853,7 @@ function k8sVolumes(ctx, resourceIdOf, spec, docIndex, ref) {
         resourceIdOf,
         "volume_from",
         docIndex,
+        target,
       );
     }
     if (typeof volume.persistentVolumeClaim?.claimName === "string") {
@@ -845,6 +863,7 @@ function k8sVolumes(ctx, resourceIdOf, spec, docIndex, ref) {
         resourceIdOf,
         "volume_from",
         docIndex,
+        target,
       );
     }
   }
@@ -894,6 +913,7 @@ function handleK8sEntry(ctx, entry, docIndex, colliding) {
   const namespace = k8sNamespace(entry);
   const label = k8sLabel(colliding, kind, name, namespace);
   const ref = (targetKind, target) => k8sLabel(colliding, targetKind, target, namespace);
+  const target = k8sTarget(namespace);
   const attributes = {};
   if (typeof entry.apiVersion === "string" && boundedToken(entry.apiVersion) !== null) {
     attributes.apiVersion = entry.apiVersion;
@@ -919,9 +939,9 @@ function handleK8sEntry(ctx, entry, docIndex, colliding) {
   if (CONTAINER_KINDS.has(kind) && templateSpec && typeof templateSpec === "object") {
     for (const container of Array.isArray(templateSpec.containers) ? templateSpec.containers : []) {
       handleContainer(ctx, container, label, docIndex);
-      k8sContainerRefs(ctx, id, container, docIndex, ref);
+      k8sContainerRefs(ctx, id, container, docIndex, ref, target);
     }
-    k8sVolumes(ctx, id, templateSpec, docIndex, ref);
+    k8sVolumes(ctx, id, templateSpec, docIndex, ref, target);
   }
 
   if (
@@ -963,7 +983,7 @@ function handleK8sEntry(ctx, entry, docIndex, colliding) {
         if (!item || typeof item !== "object" || Array.isArray(item)) continue;
         if (typeof item.backend?.service?.name === "string") {
           const backend = ref("service", item.backend.service.name);
-          ctx.resolve("service", backend, id, "backend", docIndex);
+          ctx.resolve("service", backend, id, "backend", docIndex, target);
         }
       }
     }
@@ -1253,6 +1273,10 @@ function tfLabeller(declarations) {
       : name;
 }
 
+function tfTarget(type) {
+  return { targetType: type.slice(0, DEPLOYMENT_LIMITS.maxLabel) };
+}
+
 function tfReference(expression, labelFor) {
   const expr = expression.trim();
   let match;
@@ -1263,11 +1287,19 @@ function tfReference(expression, labelFor) {
     return { kind: "local", label: match[1] };
   }
   if ((match = expr.match(/^data\.([A-Za-z_][\w-]*)\.([A-Za-z0-9_-]+)/)) !== null) {
-    return { kind: "data_source", label: labelFor("data", match[1], match[2]) };
+    return {
+      kind: "data_source",
+      label: labelFor("data", match[1], match[2]),
+      target: tfTarget(match[1]),
+    };
   }
   if ((match = expr.match(/^([a-z][a-z0-9-]*_[\w-]*\.)([A-Za-z0-9_-]+)\./)) !== null) {
     const type = match[1].slice(0, -1);
-    return { kind: mappedKind(type), label: labelFor("resource", type, match[2]) };
+    return {
+      kind: mappedKind(type),
+      label: labelFor("resource", type, match[2]),
+      target: tfTarget(type),
+    };
   }
   return null;
 }
@@ -1282,7 +1314,7 @@ function classifyTfValue(ctx, block, value, line, labelFor) {
     }
     const reference = tfReference(inner, labelFor);
     if (reference !== null) {
-      ctx.resolve(reference.kind, reference.label, block.id, "reference", line);
+      ctx.resolve(reference.kind, reference.label, block.id, "reference", line, reference.target);
     } else {
       ctx.addIndicator(/\b\w+\(/.test(inner) ? "template_function" : "interpolation", line);
     }
@@ -1297,7 +1329,7 @@ function classifyTfValue(ctx, block, value, line, labelFor) {
     } else {
       const reference = tfReference(candidate, labelFor);
       if (reference !== null) {
-        ctx.resolve(reference.kind, reference.label, block.id, "reference", line);
+        ctx.resolve(reference.kind, reference.label, block.id, "reference", line, reference.target);
       } else if (/^[A-Za-z_][\w-]*\s*\(/.test(candidate)) {
         ctx.addIndicator("template_function", line);
       }
@@ -1313,9 +1345,11 @@ function handleTfDependsOn(ctx, block, value, line, labelFor) {
   for (const match of value.matchAll(/(?:^|[\s,["])(data\.)?([a-z][\w-]*)\.([A-Za-z0-9_-]+)/g)) {
     const [, data, type, name] = match;
     if (data !== undefined) {
-      ctx.resolve("data_source", labelFor("data", type, name), block.id, "reference", line);
+      const label = labelFor("data", type, name);
+      ctx.resolve("data_source", label, block.id, "reference", line, tfTarget(type));
     } else if (type !== "module") {
-      ctx.resolve(mappedKind(type), labelFor("resource", type, name), block.id, "reference", line);
+      const label = labelFor("resource", type, name);
+      ctx.resolve(mappedKind(type), label, block.id, "reference", line, tfTarget(type));
     }
   }
   for (const match of value.matchAll(/module\.([A-Za-z_][\w-]*)/g)) {

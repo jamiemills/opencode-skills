@@ -372,12 +372,27 @@ function edgeRecord(value) {
   });
 }
 
+// Optional stub keys that say which declaration a reference means: the
+// Terraform type it names, or the Kubernetes namespace it is made from. They
+// steer resolution and are not part of the aggregate topology.
+const STUB_TARGET_KEYS = Object.freeze(["targetNamespace", "targetType"]);
+
 function stubRecord(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     fail("INVALID_RECORD", "stub must be an object");
   }
-  exactKeys(value, ["from", "kind", "label", "line", "path", "source"], "stub");
+  const fields = Object.fromEntries(
+    Object.entries(value).filter(([key]) => !STUB_TARGET_KEYS.includes(key)),
+  );
+  exactKeys(fields, ["from", "kind", "label", "line", "path", "source"], "stub");
+  const target = {};
+  for (const key of STUB_TARGET_KEYS) {
+    if (value[key] !== undefined) {
+      target[key] = token(value[key], DEPLOYMENT_LIMITS.maxLabel, `stub ${key}`);
+    }
+  }
   return deepFreeze({
+    ...target,
     kind: assertMembers(value.kind, RESOURCE_KINDS, "stub kind"),
     label: boundedLabel(value.label),
     from: value.from === null ? null : token(value.from, 512, "stub from"),
@@ -385,6 +400,45 @@ function stubRecord(value) {
     path: token(value.path, 255, "stub path"),
     line: optionalLine(value.line),
   });
+}
+
+// Whether a declaration can be what a reference names. A reference that names a
+// Terraform type never binds to a declaration of another type.
+export function declaresTarget(record, stub) {
+  return stub.targetType === undefined || record.attributes?.type === stub.targetType;
+}
+
+// The one declared id a cross-artifact stub refers to, or null when there is
+// none or more than one.
+function stubTarget(stub, declared, declaredCount) {
+  const only = (id) => (declaredCount.get(id) === 1 ? id : null);
+  if (stub.targetType !== undefined) {
+    // Each artifact decides on its own whether to label `name` or `type/name`,
+    // so accept either form of the referenced declaration.
+    const prefix = `${stub.targetType}/`;
+    const name = stub.label.startsWith(prefix) ? stub.label.slice(prefix.length) : stub.label;
+    const labels = [name, `${prefix}${name}`.slice(0, DEPLOYMENT_LIMITS.maxLabel)];
+    const matches = [...declared.values()].filter(
+      (record) =>
+        record.kind === stub.kind && labels.includes(record.label) && declaresTarget(record, stub),
+    );
+    return matches.length === 1 ? only(matches[0].id) : null;
+  }
+  if (stub.kind === "cloud_resource") {
+    const matches = [...declared.values()].filter((record) => record.label === stub.label);
+    return matches.length === 1 ? matches[0].id : null;
+  }
+  if (stub.targetNamespace !== undefined) {
+    // As above for `name` and `namespace/name`, within the referenced namespace.
+    const prefix = `${stub.targetNamespace}/`;
+    const qualified = stub.label.startsWith(prefix);
+    const other = qualified ? stub.label.slice(prefix.length) : `${prefix}${stub.label}`;
+    const id = resourceId(stub.kind, other.slice(0, DEPLOYMENT_LIMITS.maxLabel));
+    if (declared.get(id)?.attributes?.namespace === stub.targetNamespace && only(id) !== null) {
+      return id;
+    }
+  }
+  return only(resourceId(stub.kind, stub.label));
 }
 
 function indicatorRecord(value) {
@@ -556,14 +610,7 @@ export function mergeTopology(artifacts, options = DEPLOYMENT_LIMITS) {
       unresolved.push(record);
       continue;
     }
-    let targetId = null;
-    if (record.kind === "cloud_resource") {
-      const matches = [...declared.keys()].filter((id) => declared.get(id).label === record.label);
-      if (matches.length === 1) targetId = matches[0];
-    } else {
-      const exactId = resourceId(record.kind, record.label);
-      if (declaredCount.get(exactId) === 1) targetId = exactId;
-    }
+    const targetId = stubTarget(record, declared, declaredCount);
     if (targetId !== null) {
       edges.push({
         from: record.from,
@@ -637,7 +684,19 @@ export function mergeTopology(artifacts, options = DEPLOYMENT_LIMITS) {
     images: apply("images", options.maxImages, images, "images"),
     services: apply("services", options.maxServices, services, "services"),
     edges: apply("edges", options.maxEdges, dedupedEdges, "edges"),
-    stubs: apply("stubs", options.maxStubs, unresolved, "stubs"),
+    stubs: apply(
+      "stubs",
+      options.maxStubs,
+      unresolved.map(({ kind, label, from, source, path, line }) => ({
+        kind,
+        label,
+        from,
+        source,
+        path,
+        line,
+      })),
+      "stubs",
+    ),
     indicators: apply("indicators", options.maxIndicators, indicators, "indicators"),
     diagnostics: apply("diagnostics", options.maxDiagnostics, diagnostics, "diagnostics"),
     crossArtifactEdges,
