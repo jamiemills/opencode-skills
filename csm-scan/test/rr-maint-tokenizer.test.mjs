@@ -273,3 +273,121 @@ test("G2-20: a type alias ending in `>` does not swallow the next function", () 
     );
   }
 });
+
+test("G2-09: nested quoting inside a double-quoted shell string does not swallow the file", () => {
+  for (const line of [
+    'n="$(tr -d \'"\' < f)"',
+    'n="$(sed \'s/"//g\' f)"',
+    'm="$(echo "don\'t")"',
+    'v="${x//\'"\'/}"',
+    'd="$(cd "$(dirname "$0")" && pwd)"',
+    'c="$(case $x in a) echo \'"\' ;; esac)"',
+    'u="${x:-it\'s}"',
+    'n="$( # a " comment\n echo 1)"',
+  ]) {
+    const source = `${line}\n${SHELL_F}`;
+    const at = line.split("\n").length;
+    assert.deepEqual(functionsOf(source, "shell"), [["f", at + 1, at + 3, 1]], line);
+    assert.equal(tokenize(source, "shell").truncated, false, line);
+  }
+  assert.deepEqual(functionsOf(`x="$(cat <<EOF\nit's ( "\nEOF\n)"\n${SHELL_F}`, "shell"), [
+    ["f", 5, 7, 1],
+  ]);
+});
+
+test("G2-09: two heredocs announced on one line are both consumed", () => {
+  const source = `cat <<A <<B\nit's\nA\n"x\nB\n${SHELL_F}`;
+  assert.deepEqual(functionsOf(source, "shell"), [["f", 6, 8, 1]]);
+});
+
+test("G2-09: unterminated shell quoting is reported as truncated", () => {
+  for (const open of ['a="abc\n', "a='abc\n", 'a="$(echo 1"\n']) {
+    assert.equal(tokenize(open + SHELL_F, "shell").truncated, true, open);
+  }
+  // A later `}` would close an open `${`, so nothing may follow.
+  assert.equal(tokenize("a=${x:-\n", "shell").truncated, true);
+  assert.equal(tokenize(SHELL_F, "shell").truncated, false);
+});
+
+const JSX_DIALECTS = ["javascript", "typescript"];
+
+test("X-G2a-4: a backtick or comment opener in JSX text does not hide the next function", () => {
+  for (const dialect of JSX_DIALECTS) {
+    for (const text of ["a ` b", "a /* b", "// don't", 'say "', "if for while"]) {
+      const source = `const A = () => <p>${text}</p>;\nfunction f(a) {\n  if (a) {}\n}\n`;
+      assert.deepEqual(
+        functionsOf(source, dialect),
+        [
+          ["anonymous", 1, 1, 0],
+          ["f", 2, 4, 1],
+        ],
+        `${dialect} ${text}`,
+      );
+    }
+  }
+});
+
+test("G2-20: JSX text ending in ':' or 'as' does not hide the callbacks after it", () => {
+  const cases = [
+    "Total: {(rows ?? []).map((r) => {",
+    "As: {rows[0].map((r) => {",
+    "Items: {rows ? rows.map((r) => {",
+    "such as {render((r) => {",
+  ];
+  for (const [index, open] of cases.entries()) {
+    const close = index === 2 ? "  }) : null}</p>;" : "  })}</p>;";
+    const source = `function f(rows) {\n  return <p>${open}\n    if (r) return 1;\n${close}\n}\n`;
+    for (const dialect of JSX_DIALECTS) {
+      assert.deepEqual(
+        functionsOf(source, dialect).map(([name, start, , complexity]) => [
+          name,
+          start,
+          complexity,
+        ]),
+        [
+          ["f", 1, index === 2 ? 1 : 0],
+          ["anonymous", 2, 1],
+        ],
+        `${dialect} ${open}`,
+      );
+    }
+  }
+});
+
+test("G2-20: nested elements, self-closing tags and braces leave the code after JSX intact", () => {
+  const source = `function A() {
+  return (
+    <Box.Item
+      title="it's"
+      {...props}
+    >
+      {children}
+      <br />
+      <p>{x ? <b>don't</b> : null}: {y}</p>
+    </Box.Item>
+  );
+}
+function f(a) {
+  if (a) {}
+}
+`;
+  assert.deepEqual(functionsOf(source, "typescript"), [
+    ["A", 1, 12, 1],
+    ["f", 13, 15, 1],
+  ]);
+});
+
+test("G2-20: an object after a cast or '!' keeps its callbacks", () => {
+  for (const head of ["const o = <any>", "const o = !", "call(<Record<string, F>>"]) {
+    const source = `${head}{ k: (x) => {\n  if (x) return 1;\n} };\n`;
+    assert.deepEqual(functionsOf(source, "typescript"), [["anonymous", 1, 3, 1]], head);
+  }
+});
+
+test("X-G2b-5: typescript optional markers are not ternaries", () => {
+  const source = "function f(a?: number, b?: string, ...c: [string?]) {\n  return a;\n}\n";
+  assert.deepEqual(functionsOf(source, "typescript"), [["f", 1, 3, 0]]);
+  assert.equal(countBranchPoints(tokenize(source, "typescript").tokens, "typescript").ternary, 0);
+  const real = "function g(a?: number) {\n  return a ? 1 : 2;\n}\n";
+  assert.deepEqual(functionsOf(real, "typescript"), [["g", 1, 3, 1]]);
+});

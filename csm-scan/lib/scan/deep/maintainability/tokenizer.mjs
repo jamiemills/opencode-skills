@@ -292,7 +292,7 @@ const TYPE_ARGUMENT_PUNCTUATION = new Set([",", ".", "|", "&", "?", ":", "=", "=
 const MAX_TYPE_ARGUMENT_TOKENS = 512;
 const MAX_TYPE_NESTING = 64;
 // A `?` followed by one of these is an optional marker, not a ternary.
-const AFTER_OPTIONAL_MARK = new Set([":", ")", ",", ";", "=", ">"]);
+const AFTER_OPTIONAL_MARK = new Set([":", ")", ",", ";", "=", ">", "]"]);
 // A `{` preceded by one of these opens an object literal or pattern, not a block.
 const BEFORE_OBJECT = new Set(
   "= ( , [ ? return || && ?? ... yield await default throw ||= &&= ??= == != === !== + const let var".split(
@@ -425,6 +425,28 @@ function typeReader(stream) {
   return { end, angles };
 }
 
+// True when the `>` before the `{` at `index` closes an old-style cast
+// (`<any>{ ... }`): its `<` sits where an expression starts.
+function followsCast(stream, index) {
+  let depth = 0;
+  const limit = Math.max(0, index - MAX_TYPE_ARGUMENT_TOKENS);
+  for (let cursor = index - 1; cursor >= limit; cursor--) {
+    depth -= ANGLE_STEPS.get(stream[cursor].value) ?? 0;
+    if (depth === 0) {
+      const before = previousTokenValue(stream, cursor);
+      return before === undefined || before === "=>" || BEFORE_OBJECT.has(before);
+    }
+  }
+  return false;
+}
+
+// A `!` that negates the value after it, not a non-null assertion.
+function isNegation(stream, index) {
+  if (stream[index]?.value !== "!") return false;
+  const before = previousTokenValue(stream, index);
+  return before !== ")" && before !== "]" && !NAME_TOKEN_PATTERN.test(before ?? "");
+}
+
 // Adds the tokens of every type annotation, `as`/`satisfies` operand and
 // type-argument list to `inside`. A `:` is an annotation unless it closes a
 // ternary, a `case` or statement label, or an object-literal property.
@@ -449,7 +471,9 @@ function addTypescriptAnnotationIndexes(stream, inside) {
         else if (
           BEFORE_OBJECT.has(previous) ||
           (previous === ":" && colon === "value") ||
-          (previous === "{" && frame.kind === "object")
+          (previous === "{" && frame.kind === "object") ||
+          isNegation(stream, index - 1) ||
+          ((ANGLE_STEPS.get(previous) ?? 0) < 0 && followsCast(stream, index))
         )
           kind = "object";
         else kind = "block";
@@ -908,6 +932,10 @@ function branchKeywordFilter(stream, dialect) {
     const value = stream[index].value;
     const previous = previousTokenValue(stream, index);
     if (previous === "." || previous === "?.") return false;
+    // `a?: number` marks an optional parameter or member.
+    if (dialect === "typescript" && value === "?") {
+      return !AFTER_OPTIONAL_MARK.has(stream[index + 1]?.value);
+    }
     if (soft !== null && (value === "match" || value === "case")) return soft.has(index);
     return !implFor.has(index);
   };
@@ -1151,6 +1179,12 @@ const REGEX_PREV_ALLOWED = new Set([
   "do",
 ]);
 
+// A JSX element can start where a regex literal can, and after these.
+const BEFORE_JSX = new Set([...REGEX_PREV_ALLOWED, "}", "default"]);
+const JSX_OPENING = /<(?:>|([A-Za-z_$][A-Za-z0-9_$.:-]*)(?=[\s/>{<]))/y;
+const JSX_CLOSING = /<\/\s*(?:([A-Za-z_$][A-Za-z0-9_$.:-]*)\s*)?>/g;
+const JSX_TEXT_END = /[<{]/g;
+
 // Words after which a javascript quote still opens a string (`return'x'`).
 const BEFORE_QUOTE_WORDS = new Set(
   "return case typeof instanceof in of void delete new await yield throw else do from import export default as extends".split(
@@ -1158,6 +1192,12 @@ const BEFORE_QUOTE_WORDS = new Set(
   ),
 );
 const SHELL_ESCAPABLE = new Set(["'", '"', "\\", "$", "`", "<", "#", "(", ")", "{", "}"]);
+// A `#` after one of these starts a comment inside a `$( )` substitution.
+const SHELL_COMMENT_STARTERS = new Set([" ", "\t", "\n", ";", "&", "|", "("]);
+// The operators of `${name...}` whose word honours single quotes even inside
+// double quotes (pattern removal, replacement and case modification).
+const SHELL_PATTERN_EXPANSION =
+  /[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:\[[^\]\n]{0,128}\])?[/#%^,]/y;
 // `r"`, `r#"`, `br"`, `cr#"` and friends.
 const RUST_RAW_PREFIX = /(?:b|c)?r(#*)"/y;
 // Longest rust char escape body is `\u{10FFFF}`.
@@ -1233,8 +1273,11 @@ export function tokenize(text, dialect) {
   let lastPunct = undefined;
   let prevToken = undefined;
   const parens = [];
-  let heredoc = null;
-  let heredocStripTabs = false;
+  // Shell heredocs announced on the current line; their bodies start after it.
+  const heredocs = [];
+  // Open JSX tags, child lists and `{ }` expressions, innermost last.
+  const jsx = [];
+  const script = dialect === "javascript" || dialect === "typescript";
   const n = source.length;
 
   const push = (value, endLine = line) => {
@@ -1268,14 +1311,12 @@ export function tokenize(text, dialect) {
     }
     countNewlines(i, end);
     i = end;
+    // `trackJsx` reads the character after the token.
+    if (jsx.length > 0) trackJsx(value);
   };
 
   const skipLineComment = () => {
     while (i < n && source[i] !== "\n") i++;
-    if (i < n) {
-      i++;
-      line++;
-    }
   };
 
   // Per quote character, the offset before which a failed single-line scan has
@@ -1345,18 +1386,94 @@ export function tokenize(text, dialect) {
     return n;
   };
 
-  const scanBraceExpansion = () => {
-    let depth = 1;
-    let j = i + 2;
+  const braceFrame = (open, quoted) => {
+    SHELL_PATTERN_EXPANSION.lastIndex = open;
+    return { kind: "brace", quoted, pattern: quoted && SHELL_PATTERN_EXPANSION.test(source) };
+  };
+
+  // Returns the index after the shell double quote or `${` that opens at
+  // `start`, or -1 when it is never closed. Nested `$( )`, `${ }`, backticks,
+  // quotes and heredocs are tracked on an explicit stack.
+  const scanShellNested = (start) => {
+    const frames = [source[start] === '"' ? { kind: "dq" } : braceFrame(start + 2, false)];
+    let j = start + (source[start] === '"' ? 1 : 2);
     while (j < n) {
-      if (source[j] === "{") depth++;
-      else if (source[j] === "}") {
-        depth--;
-        if (depth === 0) return j + 1;
+      const c = source[j];
+      const frame = frames.at(-1);
+      const next = source[j + 1];
+      if (c === "\\") {
+        j += 2;
+        continue;
+      }
+      if (frame.kind === "backtick") {
+        if (c === "`") frames.pop();
+      } else if (c === "`") {
+        frames.push({ kind: "backtick" });
+      } else if (c === "$" && next === "(") {
+        const arithmetic = source[j + 2] === "(";
+        frames.push({ kind: "paren", depth: 0, cases: 0, heredocs: [], arithmetic });
+        j += 2;
+        continue;
+      } else if (c === "$" && next === "{") {
+        const quoted = frame.kind === "dq" || frame.quoted === true;
+        frames.push(braceFrame(j + 2, quoted));
+        j += 2;
+        continue;
+      } else if (c === '"') {
+        if (frame.kind === "dq") frames.pop();
+        else frames.push({ kind: "dq" });
+      } else if (frame.kind === "dq") {
+        // Everything else is literal between double quotes.
+      } else if (c === "'" && (frame.kind === "paren" || !frame.quoted || frame.pattern)) {
+        let close = j + 1;
+        const escapes = source[j - 1] === "$";
+        while (close < n && source[close] !== "'") {
+          close += escapes && source[close] === "\\" ? 2 : 1;
+        }
+        if (close >= n) return -1;
+        j = close;
+      } else if (frame.kind === "brace") {
+        if (c === "}") frames.pop();
+      } else if (c === "(") {
+        frame.depth++;
+      } else if (c === ")") {
+        if (frame.depth > 0) frame.depth--;
+        // Otherwise it may end a `case` pattern rather than the substitution.
+        else if (frame.cases === 0) frames.pop();
+      } else if (c === "#" && SHELL_COMMENT_STARTERS.has(source[j - 1])) {
+        while (j < n && source[j] !== "\n") j++;
+        continue;
+      } else if (c === "\n" && frame.heredocs.length > 0) {
+        j = heredocBodiesEnd(j + 1, frame.heredocs);
+        continue;
+      } else if (c === "<" && next === "<" && !frame.arithmetic && source[j + 2] !== "<") {
+        const info = heredocAt(j);
+        if (info !== null) {
+          frame.heredocs.push(info);
+          j = info.end;
+          continue;
+        }
+        j++;
+      } else if (/[A-Za-z_]/.test(c)) {
+        let k = j + 1;
+        while (k < n && /[A-Za-z0-9_]/.test(source[k])) k++;
+        const word = source.slice(j, k);
+        if (word === "case") frame.cases++;
+        else if (word === "esac" && frame.cases > 0) frame.cases--;
+        j = k;
+        continue;
       }
       j++;
+      if (frames.length === 0) return j;
     }
-    return n;
+    return -1;
+  };
+
+  // Emits one literal for the shell construct at `i`. An unterminated one runs
+  // to the end of the file and is reported as truncated.
+  const emitShellLiteral = (end) => {
+    if (end === -1 || end > n) truncated = true;
+    emit(STRING_TOKEN, end === -1 || end > n ? n : end);
   };
 
   // A javascript quote that cannot open a string literal: it follows a word
@@ -1364,28 +1481,25 @@ export function tokenize(text, dialect) {
   const isTextQuote = () =>
     i > 0 && config.cont.test(source[i - 1]) && !BEFORE_QUOTE_WORDS.has(prevToken);
 
-  const scanHeredocBody = () => {
-    while (i < n) {
-      const nl = source.indexOf("\n", i);
-      const lineEnd = nl === -1 ? n : nl;
-      let content = source.slice(i, lineEnd);
+  // Offset after the bodies of the heredocs announced on the previous line.
+  const heredocBodiesEnd = (start, pending) => {
+    let offset = start;
+    while (pending.length > 0 && offset < n) {
+      const { delimiter, dash } = pending[0];
+      const nl = source.indexOf("\n", offset);
+      let content = source.slice(offset, nl === -1 ? n : nl);
       if (content.endsWith("\r")) content = content.slice(0, -1);
-      if (heredocStripTabs) content = content.replace(/^\t+/, "");
-      if (content.trimEnd() === heredoc) {
-        i = nl === -1 ? n : nl + 1;
-        if (nl !== -1) line++;
-        heredoc = null;
-        return;
-      }
-      i = nl === -1 ? n : nl + 1;
-      if (nl !== -1) line++;
+      if (dash) content = content.replace(/^\t+/, "");
+      if (content.trimEnd() === delimiter) pending.shift();
+      offset = nl === -1 ? n : nl + 1;
     }
+    return offset;
   };
 
   // Offset of the last line matching each candidate heredoc terminator, built
   // once on first use. A `<<` with no terminator line below it is a shift.
   let terminators = null;
-  const hasTerminator = (delimiter, dash) => {
+  const hasTerminator = (delimiter, dash, after) => {
     if (terminators === null) {
       terminators = [new Map(), new Map()];
       let offset = 0;
@@ -1395,23 +1509,99 @@ export function tokenize(text, dialect) {
         offset += content.length + 1;
       }
     }
-    return (terminators[dash ? 1 : 0].get(delimiter) ?? -1) > i;
+    return (terminators[dash ? 1 : 0].get(delimiter) ?? -1) > after;
   };
 
-  const readHeredocDelimiter = (dash) => {
-    let j = i + 2 + (dash ? 1 : 0);
+  const readHeredocDelimiter = (start, dash) => {
+    let j = start + 2 + (dash ? 1 : 0);
     while (j < n && (source[j] === " " || source[j] === "\t")) j++;
     if (j >= n) return null;
     if (source[j] === "'" || source[j] === '"') {
       const close = source.indexOf(source[j], j + 1);
       if (close === -1) return null;
-      return { delimiter: source.slice(j + 1, close), dash };
+      return { delimiter: source.slice(j + 1, close), dash, end: close + 1 };
     }
     if (source[j] === "\\") j++;
     let k = j;
     while (k < n && /[A-Za-z0-9_.-]/.test(source[k])) k++;
     if (k === j) return null;
-    return { delimiter: source.slice(j, k), dash };
+    return { delimiter: source.slice(j, k), dash, end: k };
+  };
+
+  // The heredoc opened by the `<<` at `start`, or null when it is not one.
+  const heredocAt = (start) => {
+    const info = readHeredocDelimiter(start, source[start + 2] === "-");
+    if (info === null || info.delimiter.length === 0) return null;
+    return hasTerminator(info.delimiter, info.dash, start) ? info : null;
+  };
+
+  const trackJsx = (value) => {
+    const frame = jsx.at(-1);
+    if (frame === undefined) return;
+    if (frame.kind === "children") {
+      if (value === "<") {
+        // `source[i]` follows the `<`, so a `/` there starts a closing tag.
+        jsx.push({ kind: "tag", closing: source[i] === "/", angles: 0, selfClosing: false });
+        trackJsx(value);
+      } else if (value === "{") {
+        jsx.push({ kind: "expression", depth: 0 });
+      }
+    } else if (frame.kind === "tag") {
+      if (value === "{") jsx.push({ kind: "expression", depth: 0 });
+      else if (value === "<") frame.angles++;
+      else if (value === "/" && source[i] === ">") frame.selfClosing = true;
+      else if (value === ">") {
+        frame.angles--;
+        if (frame.angles > 0) return;
+        jsx.pop();
+        if (frame.closing) jsx.pop();
+        else if (!frame.selfClosing) jsx.push({ kind: "children" });
+      }
+    } else if (frame.kind === "expression") {
+      if (value === "{") frame.depth++;
+      else if (value === "}") {
+        if (frame.depth === 0) jsx.pop();
+        else frame.depth--;
+      }
+    }
+  };
+
+  // Offset of the last closing tag per element name, built on first use. An
+  // element with no closing tag below it is a cast or a type parameter list.
+  let closingTags = null;
+  const opensElement = () => {
+    JSX_OPENING.lastIndex = i;
+    const match = JSX_OPENING.exec(source);
+    if (match === null) return false;
+    if (closingTags === null) {
+      closingTags = new Map();
+      for (const found of source.matchAll(JSX_CLOSING)) {
+        closingTags.set(found[1] ?? "", found.index);
+      }
+    }
+    return (closingTags.get(match[1] ?? "") ?? -1) > i;
+  };
+
+  // Consumes JSX child text up to the next `<` or `{` as one literal, so that
+  // its quotes, backticks, comment openers and words are never read as code.
+  const scanJsxText = () => {
+    JSX_TEXT_END.lastIndex = i;
+    const found = JSX_TEXT_END.exec(source);
+    if (found === null) {
+      // Not an element after all: fall back to reading code.
+      jsx.length = 0;
+      return false;
+    }
+    let from = i;
+    let to = found.index;
+    while (from < to && /\s/.test(source[from])) from++;
+    while (to > from && /\s/.test(source[to - 1])) to--;
+    countNewlines(i, from);
+    i = from;
+    if (to > from) emit(STRING_TOKEN, to);
+    countNewlines(i, found.index);
+    i = Math.max(i, found.index);
+    return true;
   };
 
   const tryRegexLiteral = () => {
@@ -1472,20 +1662,35 @@ export function tokenize(text, dialect) {
   while (i < n) {
     const ch = source[i];
 
-    if (heredoc !== null) {
-      scanHeredocBody();
-      continue;
+    if (jsx.at(-1)?.kind === "children") {
+      if (ch === "<" || ch === "{") {
+        emit(ch, i + 1);
+        continue;
+      }
+      if (scanJsxText()) continue;
     }
 
     if (ch === "\n") {
       line++;
       i++;
       lastPunct = undefined;
+      // A backslash joins the next line to the one that announced a heredoc.
+      if (heredocs.length > 0 && source[i - 2] !== "\\") {
+        const end = heredocBodiesEnd(i, heredocs);
+        countNewlines(i, end);
+        i = end;
+      }
       continue;
     }
     if (isWhitespace(ch)) {
       lastPunct = " ";
       i++;
+      continue;
+    }
+
+    // A tag ends at its own `>`, never at a `>=` or `>>` that runs into the text.
+    if (ch === ">" && jsx.at(-1)?.kind === "tag") {
+      emit(">", i + 1);
       continue;
     }
 
@@ -1562,6 +1767,10 @@ export function tokenize(text, dialect) {
     }
 
     // Strings ----------------------------------------------------------
+    if (dialect === "shell" && ch === '"') {
+      emitShellLiteral(scanShellNested(i));
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       if (dialect === "python" && (source.startsWith("'''", i) || source.startsWith('"""', i))) {
         emit(STRING_TOKEN, scanTripleString(ch, i));
@@ -1576,7 +1785,13 @@ export function tokenize(text, dialect) {
       } else {
         // Shell single quotes take no escapes, except in `$'...'`.
         const raw = dialect === "shell" && ch === "'" && source[i - 1] !== "$";
-        emit(STRING_TOKEN, scanString(ch, raw, i));
+        if (dialect === "shell") {
+          const end = scanString(ch, raw, i, false);
+          if (source[end - 1] !== ch || end === i + 1) truncated = true;
+          emit(STRING_TOKEN, end);
+        } else {
+          emit(STRING_TOKEN, scanString(ch, raw, i));
+        }
       }
       continue;
     }
@@ -1591,7 +1806,7 @@ export function tokenize(text, dialect) {
       continue;
     }
     if (dialect === "shell" && ch === "$") {
-      if (source[i + 1] === "{") emit(STRING_TOKEN, scanBraceExpansion());
+      if (source[i + 1] === "{") emitShellLiteral(scanShellNested(i));
       else emit("$", i + 1);
       continue;
     }
@@ -1607,24 +1822,26 @@ export function tokenize(text, dialect) {
       continue;
     }
     if (dialect === "shell" && ch === "<" && parens.at(-1) !== true) {
-      let info = null;
-      if (source.startsWith("<<-", i)) info = readHeredocDelimiter(true);
-      else if (
-        source.startsWith("<<", i) &&
-        source[i + 2] !== "<" &&
-        source[i - 1] !== "<" &&
-        source[i + 2] !== "=" &&
-        source[i + 2] !== "("
-      )
-        info = readHeredocDelimiter(false);
-      if (info !== null && info.delimiter.length > 0 && hasTerminator(info.delimiter, info.dash)) {
-        heredoc = info.delimiter;
-        heredocStripTabs = info.dash;
-        const nl = source.indexOf("\n", i);
-        i = nl === -1 ? n : nl + 1;
-        if (nl !== -1) line++;
+      const announces =
+        source.startsWith("<<-", i) ||
+        (source.startsWith("<<", i) &&
+          source[i + 2] !== "<" &&
+          source[i - 1] !== "<" &&
+          source[i + 2] !== "=" &&
+          source[i + 2] !== "(");
+      const info = announces ? heredocAt(i) : null;
+      if (info !== null) {
+        heredocs.push(info);
+        i = info.end;
         continue;
       }
+    }
+
+    // JSX --------------------------------------------------------------
+    if (script && ch === "<" && BEFORE_JSX.has(prevToken) && opensElement()) {
+      jsx.push({ kind: "tag", closing: false, angles: 0, selfClosing: false });
+      emit("<", i + 1);
+      continue;
     }
 
     // Numbers ----------------------------------------------------------
