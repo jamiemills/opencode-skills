@@ -8,11 +8,13 @@ const PATH_START_RE = /(?:[A-Za-z]:\\|(?<![\p{L}\p{N}/_.\-)\]+@%]|<redacted-[a-z
 // Well-known absolute roots are redacted after any punctuation or non-ASCII
 // letter too ("-d @/home/..."). Apart from /Users, "./" and "../" stay relative.
 const ROOTED_PATH_RE =
-  /(?<![A-Za-z0-9/])(?:\/Users\/|(?<!(?<![\p{L}\p{N}_.-])\.{1,2})\/(?:home|root|private|tmp|var|etc|opt|usr|Volumes|mnt|srv|data|workspaces?|Library|Applications)\/)/u;
+  /(?<![A-Za-z0-9/])(?:\/Users\/|(?<!(?<![\p{L}\p{N}_.-])\.{1,2})\/(?:home|root|private|tmp|var|etc|opt|usr|Volumes|mnt|srv|data|workspaces?|Library|Applications|System|nfs|builds|run|proc|nix)\/)/u;
 const ABSOLUTE_PATH_RE = new RegExp(
   `(?:${PATH_START_RE.source}[^\\s"'\`,;)\\]]+|${ROOTED_PATH_RE.source}[^\\s"'\`,;)\\]]*)`,
   "gu",
 );
+// A file URL names a local or shared path; web URLs are left alone.
+const FILE_URL_RE = /(?<![A-Za-z0-9+.-])file:\/+[^\s"'`,;)\]]+/giu;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const SECRET_TOKEN_RE =
   /(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
@@ -53,6 +55,7 @@ export function redactText(text) {
   }
   out = out.replace(WEBHOOK_TOKEN_RE, "<redacted-secret>");
   out = out.replace(LABELLED_SECRET_RE, "$1<redacted-secret>");
+  out = out.replace(FILE_URL_RE, "<redacted-path>");
   out = out.replace(ABSOLUTE_PATH_RE, "<redacted-path>");
   out = out.replace(EMAIL_RE, "<redacted-email>");
   out = out.replace(HANDLE_RE, "<redacted-identity>");

@@ -188,3 +188,30 @@ test("I-30 a publication failure is not described as a pre-write failure", (t) =
   assert.doesNotMatch(result.stderr, /pre-write/);
   assert.match(result.stderr, /publication failed/);
 });
+
+test("X-Ib-3 remaining system roots and file URLs are redacted", () => {
+  for (const root of ["System", "nfs", "builds", "run", "proc", "nix"])
+    assert.equal(redactText(`curl -d @/${root}/x/secret.txt`), "curl -d @<redacted-path>", root);
+  assert.equal(redactText("see (/nfs/a/b)"), "see (<redacted-path>)");
+  for (const url of [
+    "file:///Users/alice/x",
+    "file://localhost/Users/alice/x",
+    "file:///C:/Users/alice/x",
+    "FILE:///home/alice/x",
+    "file://fileserver/share/alice",
+    "file:/Users/alice/x",
+  ])
+    assert.equal(redactText(`open ${url} now`).includes("alice"), false, url);
+});
+
+test("X-Ib-3 relative paths and web URLs are kept", () => {
+  for (const text of [
+    "./run/a.mjs",
+    "../../builds/a.mjs",
+    "src/proc/a.mjs",
+    "docs/nix/a.md",
+    "https://example.com/builds/run/1",
+    "profile://settings",
+  ])
+    assert.equal(redactText(text), text);
+});
