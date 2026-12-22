@@ -279,7 +279,6 @@ function unrepresentable(input) {
   } catch {
     return (
       !path.includes("\0") &&
-      !/^[A-Za-z]:/.test(path) &&
       path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
     );
   }
@@ -310,9 +309,13 @@ export function omittedByName(path) {
   return unrepresentable({ path }) || withheld({ path });
 }
 
-// A backslash is an ordinary character in a POSIX file name, so such a path is
-// omitted like any other when it names a file in the repository. A request that
-// names nothing is still refused.
+// A backslash or a leading "c:" is ordinary in a POSIX file name, but elsewhere
+// reads as a separator or a drive. Such a path is omitted like any other when it
+// names a file in the repository; a request that names nothing is still refused.
+function readsAsWindowsPath(path) {
+  return path.includes("\\") || /^[A-Za-z]:/.test(path);
+}
+
 async function namesFile(root, path) {
   try {
     await lstat(join(root, path));
@@ -345,7 +348,7 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
     const expressible = [];
     for (const input of inputs) {
       const omit = unrepresentable(input)
-        ? !input.path.includes("\\") || (sep === "/" && (await namesFile(root, input.path)))
+        ? !readsAsWindowsPath(input.path) || (sep === "/" && (await namesFile(root, input.path)))
         : withheld(input);
       if (!omit) {
         expressible.push(input);
@@ -464,5 +467,6 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
     recordLimit: bound.maxRecords,
     omittedCount,
   });
-  return deepFreeze({ results, searchSpace });
+  // The caller cannot tell a by-name omission from a cap in searchSpace.
+  return deepFreeze({ results, searchSpace, omittedByNameCount: inexpressible });
 }

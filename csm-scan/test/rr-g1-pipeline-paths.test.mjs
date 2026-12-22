@@ -41,6 +41,8 @@ for (const [label, name] of [
   ["a backslash", "src/a\\b.py"],
   ["more than 512 characters", LONG],
   ["a control character", "src/bell\u0007.py"],
+  ["a drive letter and backslashes", "C:\\temp\\x.py"],
+  ["a drive letter", "c:x.py"],
 ]) {
   test(`X-G2a-1 a tracked name with ${label} is omitted, counted and disclosed`, async (t) => {
     const repo = temp(t, { "src/ok.py": PY("kept"), [name]: PY("odd") });
@@ -69,3 +71,22 @@ test("G2-01 a name the privacy gate reads as a person is omitted, not fatal", as
   assert.ok(reasons(dimensions.data).includes("UNREPRESENTABLE_PATH"));
   assert.ok(dimensions.data.coverage < 100);
 });
+
+for (const [label, name, dimension] of [
+  ["a spaced workflow", ".github/workflows/Build App.yml", "practices"],
+  ["a backslash workflow", ".github/workflows/a\\b.yml", "practices"],
+  ["a spaced plan", ".agents/plans/My Plan.md", "practices"],
+  ["a spaced issue template", ".github/ISSUE_TEMPLATE/Bug Report.md", "governance"],
+]) {
+  test(`G2-01 an omitted name under a hidden directory is disclosed: ${label}`, async (t) => {
+    const repo = temp(t, { "src/ok.py": PY("kept"), [name]: "* @team\n" });
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    const { dimensions } = await scanRepo(t, repo);
+    const entry = dimensions[dimension];
+    assert.equal(entry.findings.searchSpace.omittedCount, 1, "the file is a candidate");
+    assert.deepEqual(reasons(entry), ["UNREPRESENTABLE_PATH"]);
+    assert.equal(entry.confidence, "incomplete");
+    assert.ok(entry.coverage < 100);
+  });
+}

@@ -160,7 +160,7 @@ function linkArtifacts(path, text) {
  *
  * @param {string} repoPath - absolute repository root.
  * @param {object} _overview - survey overview (unused; retained for the shared
- *   unverified.
+ *   scanner signature).
  * @param {object} broker - T208 command broker (injectable for tests).
  * @returns {Promise<object>} `{ dimension: 'governance', signal, findings }`
  *   where `findings` is the deep-frozen governance model.
@@ -190,6 +190,15 @@ export async function scan(repoPath, _overview = {}, broker = commandBroker) {
       line: null,
       status: "unverified",
       reason: "GIT_UNAVAILABLE",
+    });
+  }
+  // Hidden files are not in the survey's list, so report their omission here.
+  if (read.omittedByNameCount > 0) {
+    diagnostics.push({
+      path: "repository",
+      line: null,
+      status: "unverified",
+      reason: "UNREPRESENTABLE_PATH",
     });
   }
 

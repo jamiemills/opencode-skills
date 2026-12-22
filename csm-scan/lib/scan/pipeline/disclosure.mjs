@@ -30,7 +30,11 @@ function reasonsFor(entry, overview, hasOmittedName) {
   if (overview.enumerationIncomplete) reasons.push("ENUMERATION_INCOMPLETE");
   if (overview.gitTrackedUnavailable) reasons.push("GIT_TRACKED_LIST_UNAVAILABLE");
   if (overview.gitError && GIT_DIMENSIONS.has(entry.dimension)) reasons.push("GIT_UNAVAILABLE");
-  if (hasOmittedName && entry.findings?.searchSpace?.omittedCount > 0) {
+  // Either the survey listed such a name, or the scanner found a hidden one.
+  const reported = entry.findings?.diagnostics?.some(
+    (diagnostic) => diagnostic?.reason === "UNREPRESENTABLE_PATH",
+  );
+  if (reported || (hasOmittedName && entry.findings?.searchSpace?.omittedCount > 0)) {
     reasons.push("UNREPRESENTABLE_PATH");
   }
   return reasons;
