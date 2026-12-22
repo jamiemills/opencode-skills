@@ -980,14 +980,14 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/egress-broker.mjs",
-        "sha256": "2eebaa588b5176c60ee016304fef58b1f626ac15afbbfebabebfce23cb9cf159",
-        "bytes": 41274,
+        "sha256": "a58e7b6fed5ed11ef22fa76996f347456abe16158dd5256b65ee06f3c9c22cef",
+        "bytes": 49633,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/egress-network.mjs",
-        "sha256": "d745309dceb34a41f22277d1eb88be512b1d007fcca7471d1aedc5192cb316e3",
-        "bytes": 26146,
+        "sha256": "503faeaea8105c5dbb7e088700f5553505f6e232165a2f2eefeceffdd0b10a69",
+        "bytes": 27465,
         "mode": "0644"
       },
       {
