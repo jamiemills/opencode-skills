@@ -16,6 +16,8 @@ packageSchema.$defs.sourcePlan.properties.schema.enum = [...PLAN_SOURCE_SCHEMAS]
 const validator = createSchemaValidator({ schemas: [packageSchema] });
 const terminal = new Set(["SAVED", "STOP"]);
 const THEN_KEY = String.fromCharCode(116, 104, 101, 110);
+// createBddPackage's stand-in lineage: acceptable in memory, never on disk.
+const PLACEHOLDER_DIGEST = "sha256:" + "0".repeat(64);
 
 export function validateBddPackage(value) {
   const result = validator.validate("csm-bdd-tdd-package/1", value);
@@ -56,9 +58,21 @@ export function validateBddPackage(value) {
   }
   for (const trace of value.traceability) {
     if (!scenarioIds.has(trace.scenarioId)) errors.push(`/traceability orphan ${trace.scenarioId}`);
+    const own = value.testDesigns.filter((design) => design.scenarioId === trace.scenarioId);
     for (const id of trace.testIds)
       if (!testIds.has(id)) errors.push(`/traceability missing test ${id}`);
+      else if (!own.some((design) => design.testId === id))
+        errors.push(`/traceability test ${id} belongs to another scenario`);
+    for (const path of trace.testPaths)
+      if (!own.some((design) => design.path === path))
+        errors.push(`/traceability test path ${path} does not belong to ${trace.scenarioId}`);
   }
+  const designed = new Set(value.testDesigns.map((design) => design.scenarioId));
+  for (const id of scenarioIds)
+    if (!designed.has(id)) errors.push(`/scenarios ${id} has no test design`);
+  const covered = new Set(value.scenarios.flatMap((scenario) => scenario.criteria ?? []));
+  for (const id of criteria)
+    if (!covered.has(id)) errors.push(`/criteria ${id} is not covered by any scenario`);
   if (value.journal.some((event, index) => event.runId !== value.runId || event.sequence !== index))
     errors.push("/journal must have contiguous sequence and package runId");
   if (!isSupportedPlanSchema(value.sourcePlan?.schema))
@@ -89,7 +103,7 @@ export function createBddPackage(overrides = {}) {
       runId: "run-source-plan",
       schema: "csm-plan/1",
       path: ".agents/plans/source-csm.json",
-      digest: "sha256:" + "0".repeat(64),
+      digest: PLACEHOLDER_DIGEST,
     },
     objective: { id: "objective", statement: "Specify the planned behavior" },
     scope: { in: ["planned behavior"], out: ["implementation"] },
@@ -148,12 +162,14 @@ export function createBddPackage(overrides = {}) {
         testPaths: ["specs/example/tests/design/behavior.json"],
       },
     ],
-    provenance: { createdAt: "2026-08-25T00:00:00Z", sourceDigest: "sha256:" + "0".repeat(64) },
+    provenance: { createdAt: "2026-08-25T00:00:00Z", sourceDigest: PLACEHOLDER_DIGEST },
     projection: { allowed: ["gherkin", "markdown"], sourceOnly: true },
     ...overrides,
   };
   if (!isSupportedPlanSchema(value.sourcePlan?.schema))
     throw new TypeError(`unsupported source plan schema: ${value.sourcePlan?.schema}`);
+  if (!overrides.provenance)
+    value.provenance = { ...value.provenance, sourceDigest: value.sourcePlan.digest };
   value.journal = value.journal.map((event) => ({ ...event, runId: value.runId }));
   value.digest = packageDigest(value);
   return value;
@@ -206,6 +222,10 @@ export async function writeBddPackage(path, value, { root = process.cwd() } = {}
     throw Object.assign(new Error("invalid BDD package"), {
       code: "schema-invalid",
       errors: result.errors,
+    });
+  if ([candidate.sourcePlan.digest, candidate.provenance.sourceDigest].includes(PLACEHOLDER_DIGEST))
+    throw Object.assign(new Error("BDD package has no source-plan digest"), {
+      code: "placeholder-lineage",
     });
   await mkdir(dirname(resolve(root, path)), { recursive: true });
   await writeFile(
