@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { maskRustCommentsAndStrings } from "../lib/scan/deep/architecture/rust-mask.mjs";
 import { extractDataArtifact } from "../lib/scan/deep/data/extractor.mjs";
 import { buildDataModel } from "../lib/scan/deep/data/model.mjs";
 import { scan } from "../lib/scan/deep/data/scanner.mjs";
@@ -529,4 +530,25 @@ test("X-G1-4: a commented-out column after a plain class does not make it a mode
     "class Helper:\n    pass\n# id = Column(Integer)\n\nclass Other:\n    pass\n",
   );
   assert.deepEqual(signatures(result, "entity"), []);
+});
+
+// ---------------------------------------------------------------------------
+// X-G1-6 — the Rust mask (shared by the architecture and conventions scanners)
+// ---------------------------------------------------------------------------
+
+test("X-G1-6: tightly packed quote character literals do not hide later code", () => {
+  for (const literals of [
+    "['\\'','\"']",
+    "[b'\\'',b'\"']",
+    "['\\\\','\"']",
+    "['\\u{22}','\"','x']",
+    "['\"','\\n']",
+  ]) {
+    const masked = maskRustCommentsAndStrings(
+      `const A: &[char] = &${literals};\nuse crate::b::X;\nfn f<'a>(x: &'a str) {} // "c\nuse crate::c::Y;\n`,
+    );
+    assert.match(masked, /^use crate::b::X;$/m, literals);
+    assert.match(masked, /^use crate::c::Y;$/m, literals);
+    assert.doesNotMatch(masked, /["\\]/, literals);
+  }
 });
