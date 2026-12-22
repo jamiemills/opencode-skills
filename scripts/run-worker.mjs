@@ -63,19 +63,32 @@ function normalizeResult(invocation, value) {
   };
 }
 
+// process.exit discards anything still buffered in a pipe, so every write is
+// awaited before the entry exits (a handler may leave handles open, so exiting
+// explicitly is still required).
+function write(stream, text) {
+  return new Promise((done) => stream.write(text, () => done()));
+}
+
+const emit = (result) => write(process.stdout, `${JSON.stringify(result)}\n`);
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const invocation = readJsonFile(args.invocation, "invocation");
 
   if (process.env[EXEC_ENV] !== "1") {
-    process.stdout.write(
-      `${JSON.stringify(blockedResult(invocation, "agent-session-required", "thin worker entry is disabled (CSM_AGENT_SESSION_EXEC != 1)"))}\n`,
+    await emit(
+      blockedResult(
+        invocation,
+        "agent-session-required",
+        "thin worker entry is disabled (CSM_AGENT_SESSION_EXEC != 1)",
+      ),
     );
     return 0;
   }
   if (!args.handler) {
-    process.stdout.write(
-      `${JSON.stringify(blockedResult(invocation, "worker-handler-required", "no worker handler was supplied"))}\n`,
+    await emit(
+      blockedResult(invocation, "worker-handler-required", "no worker handler was supplied"),
     );
     return 0;
   }
@@ -83,14 +96,14 @@ async function main() {
   if (typeof handler.execute !== "function")
     throw new Error("worker handler must export an execute(request) function");
   const value = await handler.execute(invocation);
-  process.stdout.write(`${JSON.stringify(normalizeResult(invocation, value))}\n`);
+  await emit(normalizeResult(invocation, value));
   return 0;
 }
 
 main().then(
   (code) => process.exit(code),
-  (error) => {
-    process.stderr.write(`${error.message}\n`);
+  async (error) => {
+    await write(process.stderr, `${error.message}\n`);
     process.exit(2);
   },
 );
