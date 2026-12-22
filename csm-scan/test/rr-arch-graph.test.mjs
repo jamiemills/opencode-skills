@@ -294,3 +294,44 @@ test("X-G1-1: two supers inside an inline mod block give no wrong edge", async (
   // The statement after the block is outside it again.
   assert.deepEqual(deps(graph, "src/b/f.rs"), ["src/error.rs"]);
 });
+
+test("X-G1-1: excess supers stay inside an auto-discovered crate", async () => {
+  const graph = await graphOf("rr-rustauto", {
+    "Cargo.toml": '[package]\nname = "r"\n',
+    "src/lib.rs": "mod a;\n",
+    "src/a.rs": "",
+    "src/bin/y.rs": "fn main() {}\n",
+    "src/bin/z.rs": "use super::super::a::Q;\n",
+    "src/bin/t/main.rs": "mod x;\nmod v;\nmod w;\n",
+    "src/bin/t/v.rs": "use super::super::super::a::Q;\n",
+    "src/bin/t/w.rs": "use super::x::Q;\n",
+    "src/bin/t/x.rs": "use super::super::y::Q;\n",
+    "examples/y.rs": "fn main() {}\n",
+    "examples/t/main.rs": "mod x;\n",
+    "examples/t/x.rs": "use super::super::y::Q;\n",
+    "benches/y.rs": "fn main() {}\n",
+    "benches/common/h.rs": "use self::super::super::y::Q;\n",
+  });
+  for (const file of [
+    "src/bin/z.rs",
+    "src/bin/t/v.rs",
+    "src/bin/t/x.rs",
+    "examples/t/x.rs",
+    "benches/common/h.rs",
+  ])
+    assert.deepEqual(deps(graph, file), [], file);
+  // A single super is resolved as before.
+  assert.deepEqual(deps(graph, "src/bin/t/w.rs"), ["src/bin/t/x.rs"]);
+});
+
+test("X-G1-1: a main.rs inside a library module does not stop super", async () => {
+  const graph = await graphOf("rr-rustmainmod", {
+    "Cargo.toml": '[package]\nname = "r"\n',
+    "src/lib.rs": "mod a;\nmod cli;\n",
+    "src/a.rs": "",
+    "src/cli/mod.rs": "mod main;\nmod run;\n",
+    "src/cli/main.rs": "",
+    "src/cli/run.rs": "use super::super::a::Q;\n",
+  });
+  assert.deepEqual(deps(graph, "src/cli/run.rs"), ["src/a.rs"]);
+});

@@ -720,29 +720,35 @@ function resolveRustMod(name, file, crateRoots, repoPath) {
   return [];
 }
 
-// The directory `super` may not climb out of: that of the nearest crate root. A
-// root directory that is also a module of an outer crate (a `[[bin]]` inside the
-// library's source tree) passes the limit on to that crate's root.
+// The directory `super` may not climb out of: that of the nearest crate root,
+// declared or auto-discovered (a directory with main.rs or lib.rs, or src/bin).
+// A root directory that is also a module of an outer crate (a `[[bin]]` inside
+// the library's source tree) passes the limit on to that crate's root.
 function rustClimbLimit(file, crateRoots, repoPath) {
-  const dirs = [...crateRoots]
-    .map(dirnameOf)
-    .filter((dir) => dir === "" || file.startsWith(`${dir}/`))
-    .toSorted((a, b) => b.length - a.length);
-  const isModule = (dir) =>
-    dir !== "" &&
-    (existsSync(join(repoPath, dir, "mod.rs")) || existsSync(join(repoPath, `${dir}.rs`)));
-  return dirs.find((dir, i) => i === dirs.length - 1 || !isModule(dir)) ?? null;
+  const declared = new Set([...crateRoots].map(dirnameOf));
+  const has = (path) => existsSync(join(repoPath, path));
+  const holdsRoot = (dir) =>
+    /(?:^|\/)src\/bin$/.test(dir) || ["main.rs", "lib.rs"].some((n) => has(join(dir, n)));
+  let outermost = null;
+  for (let dir = dirnameOf(file); ; dir = dirnameOf(dir)) {
+    if (declared.has(dir) || holdsRoot(dir)) {
+      if (dir === "" || !(has(join(dir, "mod.rs")) || has(`${dir}.rs`))) return dir;
+      if (declared.has(dir)) outermost = dir;
+    }
+    if (dir === "") return outermost;
+  }
 }
 
 // The directory and remaining segments of a `self::`/`super::` path: each
 // leading `super` goes up one module. Null when the path climbs past the crate
-// root.
+// root, or climbs more than once in a file that no known crate contains.
 function rustRelativeModule(path, file, crateRoots, repoPath) {
   let base = rustModuleBaseDir(file, crateRoots);
   let next = path[0] === "self" ? 1 : 0;
   const top = rustClimbLimit(file, crateRoots, repoPath);
   for (; path[next] === "super"; next++) {
     if (crateRoots.has(toPosix(file)) || base === "" || base === top) return null;
+    if (top === null && path[next - 1] === "super") return null;
     base = dirnameOf(base);
   }
   return { base, segs: path.slice(next) };
