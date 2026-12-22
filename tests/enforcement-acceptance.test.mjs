@@ -15,8 +15,9 @@
 //   A4  a mid-run /1 plan/build-state passes through the updated readers and
 //       guards without being failed (dual-revision tolerance).
 //
-// The suite records its own results (assertion id, status, evidence) into
-// `.agents/evidence/enforcement/acceptance.json` after all tests run.
+// After all tests run, the suite writes its own results (assertion id, status,
+// evidence) to the file named by CSM_ACCEPTANCE_EVIDENCE_PATH. Without that
+// variable it writes nothing, so a plain run leaves no file behind.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -64,11 +65,8 @@ import { digest, loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const POSITIVE_SIGNAL = "`node --test tests/enforcement-acceptance.test.mjs` passes (exit 0)";
 const SOURCE_PLAN = { artifactId: "art-acceptance-plan", digest: `sha256:${"a".repeat(64)}` };
-// The committed artifact is refreshed only on request; a plain test run writes
-// to a temp path so it can never dirty the repository.
-const EVIDENCE_PATH =
-  process.env.CSM_ACCEPTANCE_EVIDENCE_PATH ??
-  join(tmpdir(), `csm-enforcement-acceptance-${process.pid}.json`);
+// The committed artifact is refreshed only on request.
+const EVIDENCE_PATH = process.env.CSM_ACCEPTANCE_EVIDENCE_PATH;
 
 // ── result registry + evidence artifact ──────────────────────────────────────
 
@@ -93,6 +91,7 @@ function acceptanceTest(id, title, fn) {
 }
 
 after(async () => {
+  if (!EVIDENCE_PATH) return;
   const assertions = [...results.values()];
   const failedAssertions = assertions
     .filter((assertion) => assertion.status !== "pass")
@@ -255,7 +254,12 @@ acceptanceTest(
       await writeFile(recordPath, JSON.stringify(state));
       await writeFile(
         planPath,
-        JSON.stringify({ schema: "csm-plan/2", status: "ready", tasks: pending }),
+        JSON.stringify({
+          schema: "csm-plan/2",
+          artifactId: SOURCE_PLAN.artifactId,
+          status: "ready",
+          tasks: pending,
+        }),
       );
       return runCli("csm-build/lib/loop-guard.mjs", ["--record", recordPath, "--plan", planPath]);
     });
