@@ -19,7 +19,7 @@ import {
 } from "./lib/contracts.mjs";
 import { checkDrift } from "./sync-skill-boilerplate.mjs";
 import { checkDrift as checkMatrixDrift } from "./gen-readme-matrix.mjs";
-import { lintPlanSignals } from "./check-plan-signals.mjs";
+import { lintPlanSignals, lintSignalText } from "./check-plan-signals.mjs";
 import { checkDependencyPolicy } from "./lib/dependency-policy.mjs";
 import { agentsIndexSectionFor, agentsIndexSubjectsBySection } from "./lib/agents-index.mjs";
 import { validateSkillProgress } from "../lib/progress-tracker.mjs";
@@ -103,14 +103,26 @@ function containsOutsideFences(content, needle) {
 // they cannot block the gate (the F-053 defect).
 function loadTrackedFiles(rootDir) {
   if (!fs.existsSync(path.join(rootDir, ".git"))) return null;
-  const r = spawnSync("git", ["ls-files"], { cwd: rootDir, encoding: "utf8" });
+  const files = listTrackedPaths(rootDir);
+  return files === null ? null : new Set(files);
+}
+
+// `-z` is required: without it git C-quotes non-ASCII names
+// ("caf\303\251.md"), which then match no path and skip every corpus check.
+function listTrackedPaths(rootDir, pathspecs = []) {
+  const r = spawnSync("git", ["ls-files", "-z", "--", ...pathspecs], {
+    cwd: rootDir,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
   if (r.status !== 0) return null;
-  const set = new Set();
-  for (const line of r.stdout.split("\n")) {
-    const t = line.trim();
-    if (t) set.add(t);
-  }
-  return set;
+  return r.stdout.split("\0").filter(Boolean);
+}
+
+// True when `relative` (as read from disk) is not in git's tracked set. git on
+// macOS records names precomposed (NFC) while readdir returns them as created.
+function isUntracked(tracked, relative) {
+  return tracked !== null && !tracked.has(relative) && !tracked.has(relative.normalize("NFC"));
 }
 
 // GitHub-style heading anchor for README TOC correspondence (F-061): lowercase,
@@ -1111,7 +1123,46 @@ function checkDeferredCitations(planFile, content, ledgerIds) {
   return { isComplete, hasDeferred, issues, warnings };
 }
 
-// T007: every git-tracked tests/**/*.test.mjs must be reachable from a Makefile
+// Legacy JSON plans whose open-status signals predate the JSON signal lint.
+// .agents/** is a historical record and is not rewritten. Each entry is pinned
+// to the file's exact bytes, so any edit is linted again.
+const LEGACY_JSON_SIGNAL_EXEMPTIONS = Object.freeze({
+  // T002 names `<exact-run-id>`, known only once the CI run exists.
+  ".agents/plans/2026-09-02-ci-runner-unblock-csm.json":
+    "01a6cc813b8a2d07a9ac5865f9e92eef5c847997a0af313454d5c2a7e6dacd35",
+  // T003 names `<exact-run-id>`, as above.
+  ".agents/plans/2026-09-03-npm-audit-ci-resilience-csm.json":
+    "32e3527fec9613137d290be2990a4a1bfdac19512a80c52caf4fd1bded68103c",
+  // T015 names `<id>`, assigned by skills.sh at publication.
+  ".agents/plans/2026-09-13-skills-sh-publish-csm.json":
+    "d91c723c6bdf387b6a743f193ebe45c14a13e14c203c4eefbaa96a01b37d079d",
+});
+
+// JSON twin of lintPlanSignals. A JSON acceptanceSignal is prose that may embed
+// commands: inline or fenced code gets the full lint (as in markdown plans); the
+// surrounding text gets every check except `bash -n`, which prose cannot pass.
+export function lintJsonPlanSignals(plan) {
+  const status = plan?.control?.status ?? plan?.status ?? null;
+  const issues = [];
+  if (status !== "ready" && status !== "in_progress") return { status, issues };
+  for (const task of plan.tasks ?? []) {
+    const signal = task?.acceptanceSignal;
+    if (typeof signal !== "string") continue;
+    const found = lintSignalText(signal.replace(/`/g, " ")).filter((i) => i.kind !== "syntax");
+    const code = [...signal.matchAll(/```[^\n]*\n([\s\S]*?)```|`([^`\n]+)`/g)].map((m) =>
+      (m[1] ?? m[2]).trim(),
+    );
+    for (const text of new Set(code)) {
+      found.push(...lintSignalText(text));
+    }
+    for (const message of new Set(found.map((i) => i.message))) {
+      issues.push({ taskId: task.taskId, message });
+    }
+  }
+  return { status, issues };
+}
+
+// T007: every git-tracked *.test.mjs (tests/** and csm-*/**) must be reachable from a Makefile
 // target or a CI workflow reference, so a newly added test cannot silently
 // become CI-orphaned. Reachability matches a literal path or a simple
 // segment-scoped `*` glob. Enumeration is driven by git's tracked set, so an
@@ -1210,12 +1261,47 @@ export function validateAllowlistPolicy(entries, options = {}) {
 // True when a Makefile/CI `reference` (literal path or `*` glob) covers a
 // tracked test path. `*` never crosses a path segment.
 function globTestReferenceMatches(reference, relative) {
+  if (reference.endsWith("/**")) return relative.startsWith(reference.slice(0, -2));
   if (!reference.includes("*")) return reference === relative;
   const pattern = reference
     .split("*")
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("[^/]*");
   return new RegExp(`^${pattern}$`).test(relative);
+}
+
+const TEST_REFERENCE_RE = /[\p{L}\p{M}\p{N}_./*-]+\.test\.mjs/gu;
+
+// Test references made by one recipe / `run:` line, as repo-relative paths.
+// A `cd <dir> &&` prefix scopes relative paths; a bare `node --test` or
+// `npm test` inside <dir> covers what that command discovers there.
+function recipeTestReferences(rootDir, line) {
+  const cd = line.match(/\bcd\s+([^\s&;|]+)\s*&&/);
+  const dir = cd ? cd[1].replace(/^\.\//, "").replace(/\/+$/, "") : "";
+  const scoped = (reference) => (dir === "" ? reference : `${dir}/${reference}`);
+  const references = [...line.matchAll(TEST_REFERENCE_RE)].map((m) => scoped(m[0]));
+  if (dir === "") return references;
+  const run = line.match(/\bnode\s+--test\b([^&;|#]*)/);
+  // Only flags after `--test`: node discovers every test file under <dir>.
+  if (
+    run &&
+    run[1]
+      .trim()
+      .split(/\s+/)
+      .every((arg) => arg === "" || arg.startsWith("-"))
+  )
+    references.push(`${dir}/**`);
+  if (/\b(?:npm|pnpm)\s+(?:run\s+)?test(?![\w:-])/.test(line)) {
+    let script = "";
+    try {
+      const manifest = readOrNull(path.join(rootDir, dir, "package.json"));
+      script = JSON.parse(manifest ?? "{}").scripts?.test ?? "";
+    } catch {
+      // unparseable package.json: nothing is proven wired by it
+    }
+    for (const m of script.matchAll(TEST_REFERENCE_RE)) references.push(scoped(m[0]));
+  }
+  return references;
 }
 
 function collectTestReferences(rootDir) {
@@ -1232,19 +1318,38 @@ function collectTestReferences(rootDir) {
   for (const rel of sources) {
     const content = readOrNull(path.join(rootDir, rel));
     if (content === null) continue;
-    for (const match of content.matchAll(/[A-Za-z0-9_./*-]+\.test\.mjs/g))
-      references.push(match[0]);
+    for (const line of content.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+      if (line.trimStart().startsWith("#")) continue;
+      references.push(...recipeTestReferences(rootDir, line));
+    }
   }
   return references;
 }
 
+// Every test file the repo owns: tests/** plus the per-skill and script suites.
+// Fixture projects and the generated bootstrap payload are not suites.
+function isOwnedTestFile(relative) {
+  if (!relative.endsWith(".test.mjs")) return false;
+  if (relative.startsWith("tests/")) return true;
+  if (relative.startsWith("bootstrap/package/") || relative.startsWith(".agents/")) return false;
+  return !/(^|\/)(node_modules|fixtures[^/]*)\//.test(relative);
+}
+
 function trackedTestFiles(rootDir, tracked) {
-  if (tracked !== null)
-    return [...tracked].filter((file) => /^tests\/.*\.test\.mjs$/.test(file)).toSorted();
-  // No git (planted-defect corpora): walk the tree so every test stays visible.
-  return walkRelFiles(path.join(rootDir, "tests"))
-    .filter((file) => file.endsWith(".test.mjs"))
-    .map((file) => `tests/${file}`)
+  if (tracked !== null) return [...tracked].filter(isOwnedTestFile).toSorted();
+  // No git (planted-defect corpora): walk the trees so every test stays visible.
+  let tops = [];
+  try {
+    tops = fs
+      .readdirSync(rootDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && /^(tests|scripts|lib|csm-.+)$/.test(e.name))
+      .map((e) => e.name);
+  } catch {
+    tops = [];
+  }
+  return tops
+    .flatMap((top) => walkRelFiles(path.join(rootDir, top)).map((file) => `${top}/${file}`))
+    .filter(isOwnedTestFile)
     .toSorted();
 }
 
@@ -1650,7 +1755,7 @@ function main() {
     `no *-csm.md plan corpus found under ${path.join(".agents", "plans")}`,
   );
   for (const f of planFiles) {
-    if (tracked !== null && !tracked.has(`.agents/plans/${f}`)) continue;
+    if (isUntracked(tracked, `.agents/plans/${f}`)) continue;
     const content = readOrNull(path.join(plansDir, f));
     if (content === null) {
       check(false, `plan corpus .agents/plans/${f} unreadable`);
@@ -1738,6 +1843,37 @@ function main() {
     }
   }
 
+  let jsonPlanFiles = [];
+  try {
+    jsonPlanFiles = fs
+      .readdirSync(plansDir)
+      .filter((f) => f.endsWith(".json"))
+      .toSorted();
+  } catch {
+    jsonPlanFiles = [];
+  }
+  for (const f of jsonPlanFiles) {
+    const rel = `.agents/plans/${f}`;
+    if (isUntracked(tracked, rel)) continue;
+    const file = path.join(plansDir, f);
+    let signals;
+    try {
+      if (LEGACY_JSON_SIGNAL_EXEMPTIONS[rel] === fileSha256(file)) continue;
+      signals = lintJsonPlanSignals(JSON.parse(fs.readFileSync(file, "utf8")));
+    } catch (err) {
+      check(false, `plan corpus ${rel} unreadable: ${err.message}`);
+      continue;
+    }
+    if (signals.status !== "ready" && signals.status !== "in_progress") continue;
+    if (signals.issues.length === 0) {
+      check(true, `plan corpus ${rel} acceptance signals OK`);
+    } else {
+      for (const iss of signals.issues) {
+        check(false, `plan corpus ${rel} task ${iss.taskId} acceptance signal: ${iss.message}`);
+      }
+    }
+  }
+
   // T003 plan-lineage gate: active/new JSON plans (producedAt >= the lineage
   // cutoff) must form a sound lineage — one terminal tip per goal, no terminal
   // plan retaining blockers or non-terminal tasks, and superseded plans
@@ -1777,6 +1913,9 @@ function main() {
       );
       const missing = [];
       const misHomed = [];
+      // Bullets name bare files, so same-named artifacts in one section each
+      // need their own bullet.
+      const claimed = new Map();
       for (const rel of agentsArtifacts) {
         const want = agentsIndexSectionFor(rel);
         const basename = path.basename(rel);
@@ -1790,7 +1929,10 @@ function main() {
         for (const [section, subjects] of subjectsBySection) {
           if (subjects.includes(basename)) foundSections.push(section);
         }
-        if (!foundSections.includes(want))
+        const key = `${want}\0${basename}`;
+        claimed.set(key, (claimed.get(key) ?? 0) + 1);
+        const bullets = (subjectsBySection.get(want) ?? []).filter((s) => s === basename).length;
+        if (bullets < claimed.get(key))
           missing.push(`${rel} has no bullet line under the ## ${want} section`);
         for (const section of foundSections) {
           if (section !== want)
@@ -1830,7 +1972,7 @@ function main() {
     `no *-review.md review corpus found under ${path.join(".agents", "reviews")}`,
   );
   for (const f of reviewFiles) {
-    if (tracked !== null && !tracked.has(`.agents/reviews/${f}`)) continue;
+    if (isUntracked(tracked, `.agents/reviews/${f}`)) continue;
     const content = readOrNull(path.join(reviewsDir, f));
     if (content === null) {
       check(false, `review corpus .agents/reviews/${f} unreadable`);
@@ -1880,7 +2022,7 @@ function main() {
     `no *-approach.md approach corpus found under ${path.join(".agents", "approaches")}`,
   );
   for (const f of approachFiles) {
-    if (tracked !== null && !tracked.has(`.agents/approaches/${f}`)) continue;
+    if (isUntracked(tracked, `.agents/approaches/${f}`)) continue;
     const content = readOrNull(path.join(approachesDir, f));
     if (content === null) {
       check(false, `approach corpus .agents/approaches/${f} unreadable`);
@@ -1919,7 +2061,7 @@ function main() {
     `no *-research.md research corpus found under ${path.join(".agents", "research")}`,
   );
   for (const f of researchFiles) {
-    if (tracked !== null && !tracked.has(`.agents/research/${f}`)) continue;
+    if (isUntracked(tracked, `.agents/research/${f}`)) continue;
     const content = readOrNull(path.join(researchDir, f));
     if (content === null) {
       check(false, `research corpus .agents/research/${f} unreadable`);
@@ -2104,13 +2246,8 @@ function main() {
   // installed so the gate stays runnable on fresh clones without node_modules.
   const oxlintBin = path.join(root, "node_modules", ".bin", "oxlint");
   if (fs.existsSync(oxlintBin)) {
-    const trackedFiles = spawnSync(
-      "git",
-      ["ls-files", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.mts", "*.cts"],
-      { cwd: root, encoding: "utf8" },
-    );
     const lintFiles =
-      trackedFiles.status === 0 ? trackedFiles.stdout.split(/\r?\n/).filter(Boolean) : [];
+      listTrackedPaths(root, ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.mts", "*.cts"]) ?? [];
     const lint = spawnSync(
       oxlintBin,
       ["--deny-warnings", "--no-error-on-unmatched-pattern", ...lintFiles],
