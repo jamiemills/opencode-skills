@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, symlink, writeFile, rename } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -122,3 +122,35 @@ test("shared durable JSONL append produces a recovered complete record", async (
     { id: "two", value: 2 },
   ]);
 });
+
+for (const [kind, plant] of [
+  ["an unreadable lock", (lock) => writeFile(lock, "{}", { mode: 0 })],
+  ["a directory in the lock's place", (lock) => mkdir(lock)],
+])
+  test(`C-14: ${kind} costs one full wait, not one per append`, async (t) => {
+    if (kind === "an unreadable lock" && process.getuid?.() === 0)
+      return t.skip("root can read any file");
+    const directory = await root();
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "journal.jsonl");
+    const lock = `${path}.append-lock`;
+    await plant(lock);
+    const waitMs = 3000;
+    const elapsed = async () => {
+      const started = Date.now();
+      await assert.rejects(() => appendDurableJsonLine(path, {}, { waitMs }), {
+        code: "durable-locked",
+      });
+      return Date.now() - started;
+    };
+    assert.ok((await elapsed()) >= waitMs);
+    for (let index = 0; index < 2; index += 1) assert.ok((await elapsed()) < waitMs * 0.75);
+
+    // A different holder in its place is waited for again.
+    await rm(lock, { recursive: true, force: true });
+    const holder = await acquireLock(lock);
+    const released = new Promise((done) => setTimeout(() => done(holder.release()), 200));
+    await appendDurableJsonLine(path, { ok: true }, { waitMs });
+    await released;
+    assert.deepEqual(await readJsonLines(path), [{ ok: true }]);
+  });
