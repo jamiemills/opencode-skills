@@ -1,9 +1,32 @@
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
+import { assertNoSymlinkComponents } from "../lib/durable-json/index.mjs";
+
 const uid = process.getuid();
-const root = resolve(process.env.RUNNER_TEMP || tmpdir(), "csm-adapter-runtime");
+
+// Root-owned system links (macOS /var and /tmp) are part of the platform, not of
+// the caller's choosing: the shared durable-json rule accepts only those and
+// refuses every other link. The walk below then checks the resolved path.
+async function resolveSystemLinks(path) {
+  await assertNoSymlinkComponents(path, { allowMissingLeaf: true });
+  let existing = path;
+  const missing = [];
+  for (;;) {
+    try {
+      return join(await realpath(existing), ...missing);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      missing.unshift(basename(existing));
+      existing = dirname(existing);
+    }
+  }
+}
+
+const root = await resolveSystemLinks(
+  resolve(process.env.RUNNER_TEMP || tmpdir(), "csm-adapter-runtime"),
+);
 
 async function validate(path, { requirePrivate = false } = {}) {
   const absolute = resolve(path);

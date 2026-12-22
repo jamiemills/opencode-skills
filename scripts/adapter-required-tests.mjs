@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const MAX_DIAGNOSTIC_BYTES = 200_000;
@@ -217,7 +218,19 @@ async function main() {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// argv[1] keeps the caller's spelling, so compare real paths: otherwise a run
+// through a symlinked checkout would do nothing and exit 0.
+function isMainModule() {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolvePath(process.argv[1]))
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && isMainModule()) {
   if (process.argv[2] === "--redact") await redactStdin();
   else await main();
 }

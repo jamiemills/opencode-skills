@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,6 +207,68 @@ test("adapter preflight supports local output and GitHub environment output", as
     ]);
     assert.match(local, /HOME=.+\/csm-adapter-runtime\/home/);
     assert.equal(ci, local);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function preflight(runnerTemp, output) {
+  return spawnSync(process.execPath, ["scripts/adapter-ci-preflight.mjs", "--output", output], {
+    cwd: root,
+    env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: "" },
+    encoding: "utf8",
+  });
+}
+
+test("X-L-1: preflight accepts a root spelled through a system symlink", async () => {
+  // /tmp is a root-owned system link on macOS and a real directory on Linux.
+  const dir = await mkdtemp("/tmp/adapter-preflight-system-");
+  try {
+    const result = preflight(dir, join(dir, "local.env"));
+    assert.equal(result.status, 0, result.stderr);
+    const real = await realpath(dir);
+    assert.ok(
+      (await readFile(join(dir, "local.env"), "utf8")).startsWith(
+        `HOME=${real}/csm-adapter-runtime/home\n`,
+      ),
+    );
+    assert.equal((await lstat(join(real, "csm-adapter-runtime", "home"))).mode & 0o7777, 0o700);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("X-L-1: preflight still refuses user-made links and unsafe modes", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "adapter-preflight-refuse-")));
+  try {
+    await mkdir(join(dir, "real"), { mode: 0o700 });
+    await symlink(join(dir, "real"), join(dir, "linked"));
+    const linked = preflight(join(dir, "linked"), join(dir, "linked.env"));
+    assert.notEqual(linked.status, 0, "a user-made symlink was accepted");
+    assert.match(linked.stderr, /symlink/);
+    await assert.rejects(lstat(join(dir, "real", "csm-adapter-runtime")), { code: "ENOENT" });
+
+    await mkdir(join(dir, "open"));
+    await chmod(join(dir, "open"), 0o777);
+    const open = preflight(join(dir, "open"), join(dir, "open.env"));
+    assert.notEqual(open.status, 0, "a world-writable component was accepted");
+    assert.match(open.stderr, /unsafe path mode/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("X-L-1: adapter-required-tests runs its main through a symlinked path", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "adapter-linked-scripts-"));
+  try {
+    await symlink(join(root, "scripts"), join(dir, "scripts"));
+    const result = spawnSync(
+      process.execPath,
+      [join(dir, "scripts", "adapter-required-tests.mjs"), "--redact"],
+      { input: "access_token=abc123\n", encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "access_token=[REDACTED]\n");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
