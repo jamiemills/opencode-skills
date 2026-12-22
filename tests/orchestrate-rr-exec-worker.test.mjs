@@ -38,6 +38,22 @@ const SENSITIVE = [
   "GIT_CONFIG_VALUE_0",
   "SESSION_COOKIE",
   "https_proxy",
+  "DB_PASS",
+  "SMTP_PASS",
+  "MYSQL_PASS",
+  "DB_CREDS",
+  "API_KEYS",
+  "ACCESSTOKEN",
+  "GITHUBTOKEN",
+  "PRIVATEKEY",
+  "OAUTH",
+  "SLACK_WEBHOOK_URL",
+  "DATABASE_URL_RO",
+  "SESSION",
+  "SESSION_ID",
+  "FTP_PROXY",
+  "npm_config_proxy",
+  "npm_config_https_proxy",
 ];
 const BENIGN = [
   "PATH",
@@ -51,11 +67,13 @@ const BENIGN = [
   "CSM_AGENT_SESSION_EXEC",
   "XDG_CONFIG_HOME",
   "TMPDIR",
+  "CSM_AGENT_SESSION_APPROVED",
 ];
 
 test("B-08: the env scrub removes credential-shaped keys in any letter case", () => {
   const base = Object.fromEntries([...SENSITIVE, ...BENIGN].map((name) => [name, "x"]));
   base.REGISTRY_ENDPOINT = ["https://user", "pw@registry.example.invalid/"].join(":");
+  base.REMOTE_ENDPOINT = ["https://opaque-value", "git.example.invalid/repo"].join("@");
   for (const scrub of [scrubChildEnv, executorScrub])
     assert.deepEqual(Object.keys(scrub(base)).toSorted(), BENIGN.toSorted());
 });

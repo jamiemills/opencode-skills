@@ -21,7 +21,8 @@ const MAX_STDERR_CHARS = 65536;
 // holds them is killed.
 const DRAIN_MS = 500;
 
-// The worker leads its own process group, so its descendants die with it.
+// The worker leads its own process group, so killing the group also stops its
+// descendants.
 function killGroup(child) {
   if (typeof child.pid === "number") {
     try {
