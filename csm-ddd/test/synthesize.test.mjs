@@ -1,14 +1,27 @@
 "use strict";
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { extractRepository } from "../lib/ddd/extract.mjs";
 import { synthesize } from "../lib/ddd/synthesize.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const fixtureRepo = join(here, "fixtures", "repos", "sample-repo");
+// A private copy outside any git work tree: inside this repository every
+// extraction ran `git log` over its whole history, and one run hitting the git
+// time limit made two otherwise identical runs differ.
+const fixtureRepo = mkdtempSync(join(tmpdir(), "csm-ddd-synthesize-repo-"));
+cpSync(join(here, "fixtures", "repos", "sample-repo"), fixtureRepo, { recursive: true });
+after(() => rmSync(fixtureRepo, { recursive: true, force: true }));
+
+test("the synthesis fixture is not inside a git work tree", () => {
+  const probe = spawnSync("git", ["-C", fixtureRepo, "rev-parse", "--is-inside-work-tree"]);
+  assert.notEqual(probe.status, 0, "git history of an enclosing repository would be read");
+});
 
 test("synthesis turns the sample extraction into hypotheses, seams, and ordering", async () => {
   const extraction = await extractRepository({ root: fixtureRepo });
