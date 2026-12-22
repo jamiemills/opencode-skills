@@ -210,14 +210,20 @@ function collectDepNames(manifest, repoPath) {
 // counting rule holds even when a repo places `test_*.py` inside these dirs.
 function isPythonNonTestFile(relPath) {
   const posix = String(relPath).replace(/\\/g, "/");
-  if (posix.startsWith("tests/fixtures/")) return true;
-  if (posix.startsWith("tests/support/")) return true;
+  if (/(?:^|\/)tests?\/(?:fixtures|support)\//.test(posix)) return true;
+  if (/(?:^|\/)(?:site-packages|node_modules|\.venv|venv)\//.test(posix)) return true;
+  // Operational scripts named *_test.py are not suites unless a test dir holds them.
+  if (/(?:^|\/)scripts\//.test(posix) && !/(?:^|\/)tests?\//.test(posix)) return true;
   const base = posix.split("/").pop() || "";
   if (base === "_fuzz_harnesses.py") return true;
   if (base === "strategies.py") return true;
   if (base === "__init__.py") return true;
   return false;
 }
+
+// G2-14b: pytest collects test_*.py and *_test.py wherever they live, while the
+// shared descriptor globs are anchored at a root `tests/` directory.
+const PYTHON_NESTED_GLOBS = ["**/test_*.py", "**/*_test.py"];
 
 function matchTestFiles(ecosystems, files) {
   const matched = new Set();
@@ -227,16 +233,18 @@ function matchTestFiles(ecosystems, files) {
   for (const eco of ecosystems) {
     const d = descriptorFor(eco);
     if (!d || !Array.isArray(d.testFileGlobs)) continue;
-    const compiled = d.testFileGlobs.map((g) => ({ glob: g, ...globToRegex(g) }));
+    const globs = eco === "python" ? [...d.testFileGlobs, ...PYTHON_NESTED_GLOBS] : d.testFileGlobs;
+    const compiled = globs.map((g) => ({ glob: g, ...globToRegex(g) }));
     for (const c of compiled) {
       let hit = false;
       for (const f of files) {
         if (eco === "python" && isPythonNonTestFile(f)) continue;
         if (globMatchesFile(c, f)) {
+          // A supplementary glob is only named when it adds a file.
+          if (!PYTHON_NESTED_GLOBS.includes(c.glob) || !matched.has(f)) hit = true;
           matched.add(f);
           if (!byEco.has(eco)) byEco.set(eco, new Set());
           byEco.get(eco).add(f);
-          hit = true;
         }
       }
       if (hit) naming.push(c.glob);
@@ -719,10 +727,10 @@ function readBounded(repoPath, relPath, cap) {
 }
 
 // The disclosed python test-file counting rule (b14). Mirrors the python
-// `testFileGlobs` descriptor plus the match-time exclusions above, so the
-// rendered count is reproducible by a reader.
+// `testFileGlobs` descriptor, the nested globs and the match-time exclusions
+// above, so the rendered count is reproducible by a reader.
 const PYTHON_COUNTING_RULE =
-  "tests/test_*.py + tests/**/test_*.py + conftest.py, excluding tests/fixtures/**, tests/support/**, _fuzz_harnesses.py, strategies.py, __init__.py";
+  "tests/test_*.py + tests/**/test_*.py + conftest.py, excluding test fixtures/support dirs, scripts/ outside a test dir, virtualenv and vendored packages, _fuzz_harnesses.py, strategies.py, __init__.py; test_*.py and *_test.py also count at any depth";
 
 // Meta-test filename patterns (a10/d4): policy/quality/architecture suites
 // that check the repo itself rather than product behaviour.

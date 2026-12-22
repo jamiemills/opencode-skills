@@ -345,6 +345,40 @@ function detectDocStyle(repoPath, overview, files) {
 // License + TODOs
 // ---------------------------------------------------------------------------
 
+// Identifying titles and grant phrases, matched on word boundaries: bare
+// substrings such as "mit" or "isc" occur in "permitted", "limited" and
+// "disclaimer". Licence texts cite each other (GPL-2 names the LGPL, MPL names
+// the GPL), so the phrase that appears FIRST wins.
+const LICENSE_SIGNATURES = [
+  [
+    "MIT",
+    /\bmit licen[cs]e\b|permission is hereby granted, free of charge, to any person obtaining a copy/,
+  ],
+  ["Apache-2.0", /\bapache license\b|\bapache 2\.0\b/],
+  ["AGPL", /\bgnu affero general public license\b/],
+  ["GPL", /\bgnu general public license\b/],
+  ["LGPL", /\bgnu (?:lesser|library) general public license\b/],
+  ["BSD", /\bbsd\b|redistribution and use in source and binary forms/],
+  ["ISC", /\bisc\b|permission to use, copy, modify, and(?:\/or)? distribute this software/],
+  ["Unlicense", /\bunlicen[cs]e\b|free and unencumbered software released into the public domain/],
+  ["MPL", /\bmozilla public license\b/],
+  ["CC", /\bcreative commons\b/],
+];
+
+function classifyLicense(content) {
+  const head = content.slice(0, 2000).toLowerCase().replace(/\s+/g, " ");
+  let name = "Other (see file)";
+  let first = Infinity;
+  for (const [candidate, re] of LICENSE_SIGNATURES) {
+    const at = head.search(re);
+    if (at !== -1 && at < first) {
+      first = at;
+      name = candidate;
+    }
+  }
+  return name;
+}
+
 function detectLicense(repoPath) {
   const licFiles = [
     "LICENSE",
@@ -362,20 +396,7 @@ function detectLicense(repoPath) {
   let name = "unknown";
   // F-022/F-023: bounded, contained read of the well-known license name.
   const content = readFile(join(repoPath, found), repoPath);
-  if (content != null) {
-    const lower = content.slice(0, 2000).toLowerCase();
-    if (lower.includes("mit license") || (lower.includes("mit") && lower.includes("permission")))
-      name = "MIT";
-    else if (lower.includes("apache license") || lower.includes("apache 2.0")) name = "Apache-2.0";
-    else if (lower.includes("gnu general public license")) name = "GPL";
-    else if (lower.includes("gnu lesser general public license")) name = "LGPL";
-    else if (lower.includes("bsd")) name = "BSD";
-    else if (lower.includes("isc")) name = "ISC";
-    else if (lower.includes("unlicense")) name = "Unlicense";
-    else if (lower.includes("mozilla public license")) name = "MPL";
-    else if (lower.includes("creative commons")) name = "CC";
-    else name = "Other (see file)";
-  }
+  if (content != null) name = classifyLicense(content);
 
   return { present: true, name, path: found };
 }
