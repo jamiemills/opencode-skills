@@ -202,7 +202,16 @@ test("adjudication: one person cannot count as two blinded raters (C-18)", () =>
     scenarioIds: ["eval-adv-001"],
   });
   session.recordAdjudication("eval-adv-001", "alice", "correct", "first pass");
-  for (const alias of ["alice ", " Alice", "ALICE"])
+  for (const alias of [
+    "alice ",
+    " Alice",
+    "ALICE",
+    "a\u200blice",
+    "alice\u200d",
+    "\ufeffalice",
+    "al\u00adice",
+    "alice\u{e0020}",
+  ])
     assert.throws(
       () => session.recordAdjudication("eval-adv-001", alias, "correct", "second pass"),
       (error) => error.code === "already-recorded",
@@ -210,6 +219,10 @@ test("adjudication: one person cannot count as two blinded raters (C-18)", () =>
   assert.throws(
     () => session.revealScenario("eval-adv-001"),
     (error) => error.code === "blinding-incomplete",
+  );
+  assert.throws(
+    () => session.recordAdjudication("eval-adv-001", "\u200b", "correct", "invisible"),
+    (error) => error.code === "invalid-adjudicator",
   );
 });
 
@@ -219,6 +232,7 @@ test("adjudication: inter-rater statistics treat identifier variants as one rate
   const result = computeInterRater([
     { scenarioId: "a", adjudications: [correctBy("alice"), correctBy("bob")] },
     { scenarioId: "b", adjudications: [correctBy("Alice "), correctBy("bob")] },
+    { scenarioId: "c", adjudications: [correctBy("ali\u200bce"), correctBy("bob")] },
   ]);
   assert.deepEqual(result.raters, ["alice", "bob"]);
   assert.equal(result.pairsEvaluated, 1);
