@@ -22,7 +22,7 @@ import {
   normalizeEvidencePath,
   normalizeSearchSpace,
 } from "../../contracts/evidence.mjs";
-import { readArtifacts } from "../../shared/artifacts.mjs";
+import { omittedByName, readArtifacts } from "../../shared/artifacts.mjs";
 import { assertPrivacySafe, PrivacyError } from "../../shared/privacy.mjs";
 import {
   DEPLOYMENT_LIMITS,
@@ -83,8 +83,11 @@ function deploymentSearchSpace(artifacts, read) {
   return normalizeSearchSpace({
     supported: !any("unsupported"),
     readable: !any("unreadable"),
-    complete: statuses.size === 0 || (statuses.size === 1 && statuses.has("parsed")),
-    capped: any("capped"),
+    // A candidate omitted because of its name has no status of its own.
+    complete:
+      read.omittedCount === 0 &&
+      (statuses.size === 0 || (statuses.size === 1 && statuses.has("parsed"))),
+    capped: any("capped") || read.omittedCount > 0,
     error: any("unreadable"),
     malformed: any("malformed"),
     ambiguous: false,
@@ -190,7 +193,9 @@ export async function scanDeploymentTopology({
   // Over the cap the dimension is kept and the omission disclosed: one capped
   // diagnostic, the omitted count, and `artifacts` in the capped kinds.
   if (omitted.length > 0) {
-    artifacts.push(artifactFailure(omitted[0], "capped", "ARTIFACT_LIMIT"));
+    // The diagnostic must not carry a name the privacy gate would refuse.
+    const named = omitted.find((path) => !omittedByName(path)) ?? "repository";
+    artifacts.push(artifactFailure(named, "capped", "ARTIFACT_LIMIT"));
   }
   let topology = mergeTopology(artifacts, options);
   if (omitted.length > 0) {

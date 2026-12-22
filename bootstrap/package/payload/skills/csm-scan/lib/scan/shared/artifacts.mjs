@@ -284,12 +284,12 @@ function unrepresentable(input) {
   }
 }
 
-// The privacy gate reads "Jane Smith.py" as a person's name, and one such path
-// in a model fails the whole scan. Only names with a space or non-ASCII
-// character are checked: they are the ones that can read as prose.
+// The privacy gate reads "Jane Smith.py" as a person's name and "token=a.yaml"
+// as a secret, and one such path in a model fails the whole scan. The gate
+// itself decides, so the two cannot drift.
 function withheld(input) {
   const path = input?.path;
-  if (typeof path !== "string" || !/[^\x21-\x7e]/.test(path)) return false;
+  if (typeof path !== "string") return false;
   // Never a way past the refusal of an absolute or escaping path.
   try {
     normalizeEvidencePath(path);

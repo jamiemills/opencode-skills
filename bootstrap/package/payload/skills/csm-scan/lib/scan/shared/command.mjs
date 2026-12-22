@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { rgIgnoreArgs } from "./ignore.mjs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve as resolvePath, sep } from "node:path";
+import { IGNORE_DIRS, rgIgnoreArgs } from "./ignore.mjs";
 
 export const COMMAND_LIMITS = Object.freeze({
   defaultMaxBytes: 1 * 1024 * 1024,
@@ -13,6 +15,9 @@ export const COMMAND_LIMITS = Object.freeze({
   rgJsonTimeoutMs: 30_000,
   gitTimeoutMs: 10_000,
   maxPatternLength: 256,
+  // Ignore files rg may read, and the search for them.
+  ignoreFileMaxBytes: 1024 * 1024,
+  ignoreSearchMaxEntries: 500_000,
 });
 
 export class CommandError extends Error {
@@ -88,6 +93,119 @@ function literalPattern(pattern) {
   return pattern;
 }
 
+const SKIPPED_DIRS = new Set(IGNORE_DIRS);
+const KERNEL_FILES = /^\/(?:proc|sys|dev)\//;
+
+const absent = (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR";
+
+// "absent", "safe" (a bounded regular file) or "unsafe". Only metadata is
+// read, so a FIFO or a device is never opened. `within` confines a symlink's
+// target: a kernel file such as /proc/self/pagemap is "regular" and empty by
+// size, yet practically endless to read.
+function boundedRegularFile(path, maxBytes, within) {
+  try {
+    const info = statSync(path);
+    if (!info.isFile() || info.size > maxBytes) return "unsafe";
+    const target = realpathSync(path);
+    if (KERNEL_FILES.test(target)) return "unsafe";
+    if (within !== undefined && !target.startsWith(`${within}${sep}`)) return "unsafe";
+    return "safe";
+  } catch (error) {
+    // A dangling or looping symlink, and an unreadable directory, make rg's
+    // own open fail at once.
+    return absent(error) || error?.code === "ELOOP" || error?.code === "EACCES"
+      ? "absent"
+      : "unsafe";
+  }
+}
+
+// `.git/info/exclude`, found as rg finds it: `.git` may be a file naming the
+// real git directory, whose `commondir` file names the shared one.
+function unsafeExclude(directory) {
+  const dotGit = join(directory, ".git");
+  let info;
+  try {
+    info = statSync(dotGit);
+  } catch {
+    return false;
+  }
+  let gitDir = dotGit;
+  if (!info.isDirectory()) {
+    if (boundedRegularFile(dotGit, 4096) !== "safe") return true;
+    const pointer = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\r?$/m);
+    if (pointer === null) return false;
+    gitDir = resolvePath(directory, pointer[1]);
+    const commonFile = join(gitDir, "commondir");
+    const common = boundedRegularFile(commonFile, 4096);
+    if (common === "unsafe") return true;
+    if (common === "safe") gitDir = resolvePath(gitDir, readFileSync(commonFile, "utf8").trim());
+  }
+  const exclude = join(gitDir, "info", "exclude");
+  return boundedRegularFile(exclude, COMMAND_LIMITS.ignoreFileMaxBytes) === "unsafe";
+}
+
+function unsafeIgnoreRules(directory, within) {
+  // Looked up by name, not in a listing: rg opens these even where the
+  // directory cannot be listed, and whatever their case on disk.
+  const ignoreFile = join(directory, ".gitignore");
+  const state = boundedRegularFile(ignoreFile, COMMAND_LIMITS.ignoreFileMaxBytes, within);
+  return state === "unsafe" || unsafeExclude(directory);
+}
+
+// rg opens the ignore files of every directory above its working directory too;
+// `--no-ignore-parent` only drops their rules. Those inside the enclosing
+// repository are confined to it, as when it is the root; higher ones are the
+// host user's, whose links may lead anywhere bounded.
+function unsafeAbove(root) {
+  const directories = [root];
+  while (dirname(directories.at(-1)) !== directories.at(-1)) {
+    directories.push(dirname(directories.at(-1)));
+  }
+  const top = directories.findIndex((directory) => existsSync(join(directory, ".git")));
+  return directories
+    .slice(1)
+    .some((directory, above) =>
+      unsafeIgnoreRules(directory, above < top ? directories[top] : undefined),
+    );
+}
+
+/**
+ * True when rg could read an ignore file without a bound: a `.gitignore` or
+ * `.git/info/exclude` that is not a bounded regular file (rg reads them itself,
+ * so a FIFO stalls it and /dev/zero grows it without limit), at, below or above
+ * `root`. Also true when the bounded search below it could not finish.
+ */
+export function hasUnsafeIgnoreFile(root, maxEntries = COMMAND_LIMITS.ignoreSearchMaxEntries) {
+  let realRoot;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return false; // rg fails on such a root itself
+  }
+  if (unsafeAbove(realRoot)) return true;
+  const pending = [realRoot];
+  let seen = 0;
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    if (unsafeIgnoreRules(directory, realRoot)) return true;
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    seen += entries.length;
+    if (seen > maxEntries) return true;
+    for (const entry of entries) {
+      // Symlinked directories are not followed, as rg does not follow them.
+      if (entry.isDirectory() && !SKIPPED_DIRS.has(entry.name)) {
+        pending.push(join(directory, entry.name));
+      }
+    }
+  }
+  return false;
+}
+
 function gitCommand(argv, maxBytes = COMMAND_LIMITS.gitMaxBytes) {
   return {
     executable: "git",
@@ -101,6 +219,7 @@ function gitCommand(argv, maxBytes = COMMAND_LIMITS.gitMaxBytes) {
 const COMMANDS = Object.freeze({
   "rg:files": {
     executable: "rg",
+    readsIgnoreFiles: true,
     buildArgv: () => ["--files", ...RG_GLOB_ARGS],
     exitPolicy: "rg",
     outputPolicy: { maxBytes: COMMAND_LIMITS.rgFilesMaxBytes, encoding: "utf8" },
@@ -119,6 +238,7 @@ const COMMANDS = Object.freeze({
   },
   "rg:json": {
     executable: "rg",
+    readsIgnoreFiles: true,
     buildArgv: (options) => ["--json", ...RG_GLOB_ARGS, "--", literalPattern(options.pattern)],
     exitPolicy: "rg",
     outputPolicy: { maxBytes: COMMAND_LIMITS.rgJsonMaxBytes, encoding: "utf8" },
@@ -210,6 +330,8 @@ const GIT_HARDENING_ARGS = Object.freeze([
     // Settings that change the text the classifiers read (G1-16).
     "color.ui=false",
     "color.branch=false",
+    // Outranks color.ui for `git log`.
+    "color.diff=false",
     "column.ui=never",
     "i18n.logOutputEncoding=UTF-8",
   ].flatMap((setting) => ["-c", setting]),
@@ -316,8 +438,14 @@ export function createCommandBroker({ runner } = {}) {
       const definition = COMMANDS[id];
       const { cwd, signal } = options;
       let argv;
+      let ignoreRulesUnread = false;
       try {
         argv = definition.buildArgv(options);
+        if (definition.readsIgnoreFiles && typeof cwd === "string") {
+          ignoreRulesUnread = hasUnsafeIgnoreFile(cwd);
+          // Listing files the rules would hide is safe; reading them is not.
+          if (ignoreRulesUnread) argv = [argv[0], "--no-ignore-vcs", ...argv.slice(1)];
+        }
       } catch (error) {
         throw sanitizeError(error, id);
       }
@@ -341,7 +469,8 @@ export function createCommandBroker({ runner } = {}) {
       } catch (error) {
         throw sanitizeError(error, id);
       }
-      return interpret(id, definition, argv, outcome);
+      const result = interpret(id, definition, argv, outcome);
+      return ignoreRulesUnread ? Object.freeze({ ...result, ignoreRulesUnread }) : result;
     },
   });
 }

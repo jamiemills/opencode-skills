@@ -29,7 +29,7 @@ import {
   normalizeEvidencePath,
   normalizeSearchSpace,
 } from "../../contracts/evidence.mjs";
-import { readArtifacts } from "../../shared/artifacts.mjs";
+import { omittedByName, readArtifacts } from "../../shared/artifacts.mjs";
 import { enumerate } from "../../shared/enum.mjs";
 import { assertPrivacySafe, PrivacyError } from "../../shared/privacy.mjs";
 import {
@@ -142,7 +142,8 @@ export async function scanAssurance({
   };
   for (const path of overCap) {
     artifacts.push(artifactFailure(path, "capped", "CAP"));
-    diagnostics.push({ path, status: "capped", reason: "CAP" });
+    // A name the privacy gate would refuse is counted but not repeated.
+    if (!omittedByName(path)) diagnostics.push({ path, status: "capped", reason: "CAP" });
   }
   const disclose = (space) =>
     overCap.length === 0

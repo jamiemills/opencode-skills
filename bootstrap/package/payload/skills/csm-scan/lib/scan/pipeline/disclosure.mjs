@@ -28,6 +28,7 @@ function reasonsFor(entry, overview, hasOmittedName) {
   const reasons = [];
   // The file list feeds every dimension.
   if (overview.enumerationIncomplete) reasons.push("ENUMERATION_INCOMPLETE");
+  if (overview.ignoreRulesUnread) reasons.push("IGNORE_RULES_UNREAD");
   if (overview.gitTrackedUnavailable) reasons.push("GIT_TRACKED_LIST_UNAVAILABLE");
   if (overview.gitError && GIT_DIMENSIONS.has(entry.dimension)) reasons.push("GIT_UNAVAILABLE");
   // Either the survey listed such a name, or the scanner found a hidden one.
