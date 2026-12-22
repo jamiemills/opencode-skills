@@ -2333,8 +2333,8 @@
       },
       {
         "path": "payload/lib/artifact-resolver/index.mjs",
-        "sha256": "e6f15e05eacfa0a88d7520951750619172d6b76940ff03f42bfddcdb703cfb97",
-        "bytes": 26180,
+        "sha256": "2dc1c102504e23a64a6af248f36ebdf39bfbbc23eb289fd2be0bd418ae14822b",
+        "bytes": 26976,
         "mode": "0644"
       },
       {
@@ -2357,8 +2357,8 @@
       },
       {
         "path": "payload/lib/durable-json/index.mjs",
-        "sha256": "3ee9b9aeec420d8afa410c107fc302aa9f69180da66eb306b1d32d0c3bd1c7f7",
-        "bytes": 10760,
+        "sha256": "d383a377c107e38578990b0f891fddcdd366df52b7c5ab818e75134474cbad39",
+        "bytes": 19170,
         "mode": "0644"
       },
       {
