@@ -1063,7 +1063,7 @@ const TS_CONFIG_PATHS = Object.freeze(["tsconfig.json", "jsconfig.json"]);
 const ESLINT_CONFIG_PATHS = TOOL_CONFIG_FILES.eslint;
 
 // Declared `[tool.vulture]` / `[vulture]` section inside an INI-style manifest.
-const VULTURE_SECTION_PATTERN = /^\s*\[(?:tool\.)?vulture\]\s*$/m;
+const VULTURE_SECTION_PATTERN = /^[^\S\r\n\u2028\u2029]*\[(?:tool\.)?vulture\]\s*$/m;
 
 // `no-unused-vars` rule presence/suppression inside an eslint-disable comment
 // (source-file unused-import marker).
@@ -1074,16 +1074,22 @@ const NO_UNUSED_VARS_MARKER_PATTERN =
 // an eslint config file (declaration presence).
 const NO_UNUSED_VARS_RULE_PATTERN = /(?:@typescript-eslint\/)?no-unused-vars/g;
 
+// Line-anchored markers skip only same-line indentation: a leading `\s*` also
+// consumes newlines and turns a run of blank lines quadratic. Attribute bodies
+// are length-bounded for the same reason (unclosed `#[` lines).
+
 // `#[allow(dead_code)]` / `#![allow(dead_code)]` attribute counts (rust).
-const RUST_ALLOW_DEAD_CODE_PATTERN = /^\s*#!?\[[^\]]*\bdead_code\b[^\]]*\]/gm;
+const RUST_ALLOW_DEAD_CODE_PATTERN =
+  /^[^\S\r\n\u2028\u2029]*#!?\[[^\]]{0,512}?\bdead_code\b[^\]]{0,512}\]/gm;
 
 // Unused-import lexical markers per dialect. Shell is intentionally absent:
 // shell has no import construct, so no unused-import marker exists for it.
 const UNUSED_IMPORT_MARKERS = Object.freeze({
-  python: /^\s*(?:import|from)\b[^\n]*#\s*noqa\b.*$/gm,
+  python:
+    /^[^\S\r\n\u2028\u2029]*(?:import|from)\b[^\n#]*(?:#(?![^\S\r\n]*noqa\b)[^\n#]*)*#[^\S\r\n]*noqa\b.*$/gm,
   javascript: NO_UNUSED_VARS_MARKER_PATTERN,
   typescript: NO_UNUSED_VARS_MARKER_PATTERN,
-  rust: /^\s*#!?\[[^\]]*\bunused_imports\b[^\]]*\]/gm,
+  rust: /^[^\S\r\n\u2028\u2029]*#!?\[[^\]]{0,512}?\bunused_imports\b[^\]]{0,512}\]/gm,
 });
 
 /**
