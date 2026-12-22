@@ -172,7 +172,15 @@ Exit: approach document saved and displayed, temp dir deleted, session stopped.
 
 Keep the document at big-part granularity: task decomposition is csm-plan's job, never csm-grill's. Write each phase brief as a complete prompt that pastes straight into a future csm-plan invocation.
 
-The document contains, in order:
+The saved document is the `csm-approach/1` JSON. The schema rejects unknown fields, so add no keys beyond it; the items below are carried as follows, and the template is the on-demand Markdown projection of that JSON:
+
+- Title, idea slug, date and status: `ideaSlug`, `provenance.producedAt`, `status`.
+- Agreed idea statement: `ideaStatement`. Decisions log: `decisions`.
+- Research synthesis, open questions and rejected options: all in the `researchSynthesis` text.
+- Phase briefs: `phases` (`title`, `goal`, `deliverables`, `scope`, `outOfScope`, `constraints`, `acceptanceHints`, `dependencies`, `context`). Phase dependencies must not form a cycle.
+- Diagrams and the how-to-execute note are not stored in the JSON; show them at CONFIRM and in the projection, drawn from `phases[].dependencies`.
+
+The Markdown projection contains, in order:
 
 1. Title, idea slug, date, and `Status: agreed`.
 2. Agreed idea statement.
