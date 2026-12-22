@@ -239,6 +239,10 @@ test("C-12b: a refused exclusive write leaves no copy of the rejected content", 
   assert.deepEqual(await readdir(directory), ["value.txt"]);
 });
 
+// The limit for a wait that must succeed. By then no stuck holder is recorded, so the limit only has
+// to be long enough: a loaded machine can take several times the delay before the holder releases.
+const PATIENT_WAIT_MS = 5000;
+
 test("C-14: appends behind a stuck lock share one wait instead of each waiting", async () => {
   const directory = await realpath(await scratch());
   const path = join(directory, "events.jsonl");
@@ -256,21 +260,25 @@ test("C-14: appends behind a stuck lock share one wait instead of each waiting",
   await durable.appendDurableJsonLine(path, { n: 8 }, { waitMs });
   const next = await durable.acquireLock(`${path}.append-lock`);
   setTimeout(() => next.release(), 100);
-  await durable.appendDurableJsonLine(path, { n: 9 }, { waitMs });
+  await durable.appendDurableJsonLine(path, { n: 9 }, { waitMs: PATIENT_WAIT_MS });
   assert.equal(await readFile(path, "utf8"), '{"n":8}\n{"n":9}\n');
 });
 
 test("C-14: a new live holder is waited for even if the stuck one never freed an append", async () => {
   const directory = await realpath(await scratch());
   const path = join(directory, "events.jsonl");
+  // Both appends use the same limit: the record of a stuck holder is only consulted by an append
+  // that waits no longer than the one that recorded it. The limit is far above the 50 ms the new
+  // holder keeps the lock, because one retry on a loaded machine can take longer than that.
+  const waitMs = 2000;
   const stuck = await durable.acquireLock(`${path}.append-lock`);
-  await assert.rejects(() => durable.appendDurableJsonLine(path, { n: 0 }, { waitMs: 100 }), {
+  await assert.rejects(() => durable.appendDurableJsonLine(path, { n: 0 }, { waitMs }), {
     code: "durable-locked",
   });
   await stuck.release();
   const next = await durable.acquireLock(`${path}.append-lock`);
   setTimeout(() => next.release(), 50);
-  await durable.appendDurableJsonLine(path, { n: 1 }, { waitMs: 100 });
+  await durable.appendDurableJsonLine(path, { n: 1 }, { waitMs });
   assert.equal(await readFile(path, "utf8"), '{"n":1}\n');
 });
 
