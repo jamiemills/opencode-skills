@@ -22,36 +22,68 @@ function isExecutionReceipt(value) {
 const squash = (text) => text.replace(/\s+/g, " ").trim();
 
 const PROGRAMS = new Set(
-  "bash bun cargo deno docker eslint git go gradle grep jest make mvn node npm npx pnpm pytest python python3 rg ruff sh test tox tsc vitest yarn".split(
+  "bash bun cargo cd deno docker eslint git go gradle grep jest make mvn node npm npx pnpm pytest python python3 rg ruff sh test tox tsc vitest yarn".split(
     " ",
   ),
 );
 
-// Backticks also quote file names, identifiers and code. A command is a known
-// program or script path, or a program name followed by arguments.
-function looksLikeCommand(fragment) {
-  const words = fragment.split(" ").filter((word) => !/^[A-Za-z_]\w*=/.test(word));
-  const [program = "", next] = words;
-  if (PROGRAMS.has(program) || program.startsWith("./")) return true;
-  return (
-    next !== undefined &&
-    program !== "exit" &&
-    /^[\w./-]+$/.test(program) &&
-    !/^[=<>!+*|&]/.test(next)
-  );
+// What a signal says right before or after a command, as opposed to a file name
+// or a piece of output.
+const RUN_BEFORE = /(?:^|\b)(?:run|runs|running) $/i;
+const RUN_AFTER = /^ (?:exits?|exited|passes|succeeds|runs|is (?:green|clean))\b/;
+
+const FILE_NAME = /^[\w./-]+\.(?:json|jsonl|md|txt|ya?ml|toml|log|csv|html|xml|lock|png)$/i;
+
+// Backticks also quote file names, identifiers, code and output. A fragment is
+// "command" (a known program or a script), "other" (certainly not a command),
+// or "unknown" (it could be either, such as a bare program name).
+function classify(fragment, before = "", after = "") {
+  const words = fragment.split(" ").filter((word) => !/^(?:!|[A-Za-z_]\w*=.*)$/.test(word));
+  const [program = "", ...rest] = words;
+  if (PROGRAMS.has(program) || /^(?:\.\/|(?:scripts|bin)\/)|\.(?:sh|bash)$/.test(program))
+    return "command";
+  if (FILE_NAME.test(fragment) || /^[\w-]+\.\w+$/.test(fragment)) return "other";
+  if (!/^[\w./-]+$/.test(program) || /^(?:exit|return|returns|true|false|null|\d+)$/.test(program))
+    return "other";
+  if (/^[=<>!+*|&]/.test(rest[0] ?? "")) return "other";
+  if (rest.some((word) => /^--?[A-Za-z]/.test(word))) return "command";
+  return RUN_BEFORE.test(before) || RUN_AFTER.test(after) ? "command" : "unknown";
 }
 
-// When the acceptance signal names commands in backticks, the receipt must be
-// for one of them (or quote the whole signal). If no fragment looks like a
-// command, the receipt must still match one of them. A prose-only signal names
-// nothing to compare against.
+// A command written without backticks counts only when the signal names it
+// whole: not as the prefix of a longer command, and a single word only where it
+// opens the signal or follows "run".
+function namesUnquoted(signal, command) {
+  if (classify(command) !== "command") return false;
+  const prose = squash(signal.replace(/`[^`]*`/g, " ` "));
+  const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const start = command.includes(" ") ? "(?<![^\\s(])" : "(?<=^|\\b[Rr]un(?:ning)? )";
+  const end =
+    "(?=$|[,;:)]|\\.(?:\\s|$)| (?:passes|exits|succeeds|runs|returns|prints|reports|writes|shows|is|must|should|and|then)\\b)";
+  return new RegExp(`${start}${escaped}${end}`).test(prose);
+}
+
+// When the acceptance signal quotes anything in backticks, the receipt must be
+// for a command it names (or quote the whole signal). Quoted commands come
+// first. Without one, an unquoted command or a fragment that could be a command
+// counts. A prose-only signal names nothing to compare against.
 function matchesSignal(command, signal) {
   if (typeof signal !== "string") return true;
-  const named = [...signal.matchAll(/`([^`]+)`/g)].map((match) => squash(match[1]));
-  if (named.length === 0) return true;
-  const commands = named.filter(looksLikeCommand);
-  const accepted = commands.length > 0 ? commands : named;
-  return [...accepted, squash(signal)].includes(squash(command));
+  const quoted = [...signal.matchAll(/`([^`]+)`/g)];
+  if (quoted.length === 0) return true;
+  const ran = squash(command);
+  if (ran === squash(signal)) return true;
+  const named = quoted.map((match) => {
+    const text = squash(match[1]);
+    const before = signal.slice(0, match.index).replace(/\s+/g, " ");
+    const after = signal.slice(match.index + match[0].length).replace(/\s+/g, " ");
+    return { text, kind: classify(text, before, after) };
+  });
+  const commands = named.filter(({ kind }) => kind === "command");
+  if (commands.length > 0) return commands.some(({ text }) => text === ran);
+  return (
+    named.some(({ text, kind }) => kind === "unknown" && text === ran) || namesUnquoted(signal, ran)
+  );
 }
 
 // The cursor is unadvanced when no cycle has run or no checkpoint was recorded.

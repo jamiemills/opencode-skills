@@ -193,3 +193,51 @@ test("E-12: only backticked fragments that look like commands are compared", () 
   assert.deepEqual(check(returns, "true"), mismatch);
   assert.deepEqual(check("`out.json` exists", "true"), mismatch);
 });
+
+const receiptCodes = (acceptanceSignal, command) => {
+  const plan = livePlan();
+  plan.tasks[0].acceptanceSignal = acceptanceSignal;
+  plan.tasks[0].executionReceipt.command = command;
+  return codes(plan);
+};
+
+test("E-12: a command named outside backticks still satisfies its signal", () => {
+  const returns = "node --test a.mjs passes and `foo()` returns 1";
+  assert.deepEqual(receiptCodes(returns, "node --test a.mjs"), []);
+  assert.deepEqual(receiptCodes("Run pytest and `foo()` returns 1", "pytest"), []);
+  // Only the whole command, and only a command: not a prefix, a word or a quote.
+  for (const [signal, command] of [
+    [returns, "foo()"],
+    [returns, "true"],
+    [returns, "node --test"],
+    [returns, "node"],
+    ["make sure `foo()` returns 1", "make"],
+    ["run the test and `foo()` returns 1", "test"],
+  ])
+    assert.deepEqual(
+      receiptCodes(signal, command),
+      ["completed-task-receipt-command-mismatch"],
+      `${command} :: ${signal}`,
+    );
+});
+
+test("E-12: script paths and unlisted programs are commands, quoted prose is not", () => {
+  for (const [signal, command] of [
+    ["`scripts/check.sh` exits 0 and `git diff` is empty", "scripts/check.sh"],
+    ["`mycli` exits 0 and `npm test` passes", "mycli"],
+    ["run `mytool check`, then `npm test`", "mytool check"],
+    ["`! rg -q TODO lib` and `foo()` returns 1", "! rg -q TODO lib"],
+    ["`mycli` prints the version", "mycli"],
+  ])
+    assert.deepEqual(receiptCodes(signal, command), [], `${command} :: ${signal}`);
+  for (const [signal, command] of [
+    ["`npm test` prints `all tests passed`", "all tests passed"],
+    ["`npm test` prints `returns 0`", "returns 0"],
+    ["`npm test` writes `tests/out.json`", "tests/out.json"],
+  ])
+    assert.deepEqual(
+      receiptCodes(signal, command),
+      ["completed-task-receipt-command-mismatch"],
+      `${command} :: ${signal}`,
+    );
+});
