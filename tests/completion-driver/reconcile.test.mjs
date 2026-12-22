@@ -97,3 +97,27 @@ test("E-18b: a plan signal cannot choose an arbitrary binary or inline code", ()
   ])
     assert.doesNotThrow(() => splitCommand(command), command);
 });
+
+test("E-18b: the with-node22 wrapper cannot launch what a signal may not name", () => {
+  const wrap = "node scripts/with-node22.mjs --exec";
+  for (const command of [
+    `${wrap} rm /some/file`,
+    `${wrap} sh script.sh`,
+    `${wrap} node -e process.exit`,
+    `${wrap} env NODE_OPTIONS=--require=./evil.cjs node --test a.test.mjs`,
+    `${wrap} env rm file`,
+    `${wrap} env`,
+    `${wrap}`,
+    `${wrap} node scripts/with-node22.mjs --exec rm file`,
+    "node ./scripts/with-node22.mjs --exec rm file",
+    "node scripts//With-Node22.mjs --exec rm file",
+  ])
+    assert.throws(() => splitCommand(command), /refused/, command);
+  for (const command of [
+    `${wrap} node --test --test-concurrency=1 tests/a.test.mjs`,
+    `${wrap} make test-contracts`,
+    `${wrap} env CSM_BROWSE_E2E_REQUIRE=1 make test-e2e-required`,
+    "node scripts/with-node22.mjs --print",
+  ])
+    assert.doesNotThrow(() => splitCommand(command), command);
+});

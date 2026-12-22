@@ -3,15 +3,17 @@
 // T001: reconcile a csm-plan against reality by running each task's declared
 // acceptance signal, and write a completion ledger. Signals are parsed into an
 // argv (NO shell) and limited to an allowlist of runners: repository Node
-// scripts and tests, `make` targets, `test`, `grep` and `rg`. A plan therefore
-// cannot name another binary or inline code, but running a signal still executes
-// repository code, so reconcile only plans you trust. Completeness is
+// scripts and tests, `make` targets, `test`, `grep` and `rg`. The one repository
+// script that launches its own arguments, `with-node22.mjs --exec`, is held to
+// the same allowlist. A signal therefore cannot itself name another binary or
+// inline code, but running it still executes repository code (which may start
+// any process), so reconcile only plans you trust. Completeness is
 // dependency-aware and distinguishes passes, skips, and dependency blocks.
 // Injectable `runSignal` for unit tests; the CLI runs the real commands.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -21,6 +23,45 @@ const insideRepo = (arg) =>
   !arg.startsWith("-") && !arg.startsWith("/") && !arg.split(/[\\/]/).includes("..");
 const NODE_TEST_FLAG = /^--(test|test-concurrency=\d+|test-name-pattern=.*|test-only)$/;
 
+const onlyCsmEnv = (env) => Object.keys(env).every((key) => key.startsWith("CSM_"));
+
+function takeEnv(tokens) {
+  const env = {};
+  let index = 0;
+  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) {
+    const eq = tokens[index].indexOf("=");
+    env[tokens[index].slice(0, eq)] = tokens[index].slice(eq + 1);
+    index += 1;
+  }
+  return { env, rest: tokens.slice(index) };
+}
+
+// By the file Node would actually open, so another spelling of the path (case on
+// macOS, a symlink) is still recognised.
+function isNodeWrapper(script) {
+  let file = resolve(ROOT, script);
+  try {
+    file = realpathSync.native(file);
+  } catch {
+    // no such file: judge the name as written
+  }
+  return basename(file).toLowerCase() === "with-node22.mjs";
+}
+
+// `--print` launches nothing; `--exec` launches the rest of the line, which must
+// be an allowed command itself, optionally behind `env CSM_*=...`.
+function allowedWrapperArgs(args) {
+  if (args[0] === "--print") return args.length === 1;
+  if (args[0] !== "--exec") return false;
+  let [name, ...rest] = args.slice(1);
+  if (name === "env") {
+    const inner = takeEnv(rest);
+    if (!onlyCsmEnv(inner.env)) return false;
+    [name, ...rest] = inner.rest;
+  }
+  return Boolean(RUNNERS.get(name)?.(rest));
+}
+
 // Which argument lists each runner accepts.
 const RUNNERS = new Map([
   [
@@ -28,7 +69,9 @@ const RUNNERS = new Map([
     (args) =>
       args[0] === "--test"
         ? args.every((arg) => NODE_TEST_FLAG.test(arg) || insideRepo(arg))
-        : args.length > 0 && insideRepo(args[0]),
+        : args.length > 0 &&
+          insideRepo(args[0]) &&
+          (!isNodeWrapper(args[0]) || allowedWrapperArgs(args.slice(1))),
   ],
   ["make", (args) => args.every((arg) => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(arg))],
   ["test", () => true],
@@ -52,17 +95,10 @@ export function splitCommand(command) {
     text
       .match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)
       ?.map((token) => token.replace(/^["']|["']$/g, "")) ?? [];
-  const env = {};
-  let index = 0;
-  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) {
-    const eq = tokens[index].indexOf("=");
-    env[tokens[index].slice(0, eq)] = tokens[index].slice(eq + 1);
-    index += 1;
-  }
-  const name = tokens[index];
+  const { env, rest } = takeEnv(tokens);
+  const [name, ...args] = rest;
   if (!name) throw new TypeError("empty signal command");
-  const args = tokens.slice(index + 1);
-  if (!RUNNERS.get(name)?.(args) || !Object.keys(env).every((key) => key.startsWith("CSM_")))
+  if (!RUNNERS.get(name)?.(args) || !onlyCsmEnv(env))
     throw new TypeError(`refused signal command: ${text}`);
   return { file: name === "node" ? process.execPath : name, args, env };
 }
