@@ -63,7 +63,7 @@ test("Makefile .PHONY lists the documented test targets", () => {
   }
 });
 
-const unwrapped = (rel) => read(rel).replace(/\s+/g, " ");
+const flat = (rel) => read(rel).replace(/\s+/g, " ");
 const has = (rel, ...patterns) => {
   const doc = flat(rel);
   for (const pattern of patterns) assert.match(doc, pattern, `${rel} must match ${pattern}`);
@@ -236,14 +236,13 @@ test("W25: the evaluator spike cites sections, and its quotes are still in the s
   const doc = "docs/enforcement-evaluator-spike.md";
   lacks(doc, /SKILL\.md:\d/, /index\.mjs:\d/, /\(`:\d/);
   has(doc, /Core Rules/);
-  const unwrapped = (rel) => read(rel).replace(/\s+/g, " ");
-  const autoresearch = unwrapped("csm-autoresearch/SKILL.md");
+  const autoresearch = flat("csm-autoresearch/SKILL.md");
   for (const quote of [
     "Deterministic hard gates outrank targets, LLM proposals, and LLM judges",
     "declared threshold and all hard gates pass",
   ]) {
     assert.ok(autoresearch.includes(quote), `autoresearch SKILL.md no longer says: ${quote}`);
-    assert.ok(unwrapped(doc).includes(quote), `spike no longer quotes: ${quote}`);
+    assert.ok(flat(doc).includes(quote), `spike no longer quotes: ${quote}`);
   }
 });
 
