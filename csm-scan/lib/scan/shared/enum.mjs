@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { commandBroker } from "./command.mjs";
 import { isIgnoredPath } from "./ignore.mjs";
+import { withoutOwnOutput } from "./own-output.mjs";
 
 function extOf(relPath) {
   const base = relPath.split("/").pop() || "";
@@ -31,10 +32,13 @@ export function sumSizes(repoPath, files) {
 
 const TRUNCATED_CODE = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 
+// Names are kept byte for byte: a backslash is a separator only on Windows,
+// and a leading or trailing space is part of the name.
 function splitLines(stdout) {
   return stdout
     .split("\n")
-    .map((s) => s.trim().replace(/\\/g, "/"))
+    .map((line) => line.replace(/\r$/, ""))
+    .map((line) => (sep === "\\" ? line.replaceAll(sep, "/") : line))
     .filter(Boolean)
     .toSorted();
 }
@@ -83,7 +87,7 @@ async function gitTrackedScope(repoPath, broker) {
   try {
     const result = await broker.execute("git:ls-files", { cwd: repoPath });
     if (!result.ok) return null;
-    const files = splitGitPaths(result.stdout);
+    const files = await withoutOwnOutput(repoPath, splitGitPaths(result.stdout));
     return Object.freeze({
       available: true,
       truncated: false,
@@ -107,7 +111,10 @@ export async function enumerate(repoPath, broker = commandBroker) {
   const result = await broker.execute("rg:files", { cwd: repoPath });
   const raw = result.ok || result.noMatch ? result.stdout : "";
 
-  const listed = splitLines(raw).filter((f) => !isIgnoredPath(f));
+  const listed = await withoutOwnOutput(
+    repoPath,
+    splitLines(raw).filter((f) => !isIgnoredPath(f)),
+  );
   const gitTracked = await gitTrackedScope(repoPath, broker);
   const rescued = ignoredButTracked(repoPath, gitTracked?.files ?? [], listed);
   const files = rescued.length > 0 ? [...listed, ...rescued].toSorted() : listed;
@@ -136,7 +143,10 @@ export async function enumerateHiddenFiles(repoPath, broker = commandBroker) {
   try {
     const result = await broker.execute("rg:files-hidden", { cwd: repoPath });
     const raw = result.ok || result.noMatch ? result.stdout : "";
-    const files = splitLines(raw).filter((f) => !isIgnoredPath(f));
+    const files = await withoutOwnOutput(
+      repoPath,
+      splitLines(raw).filter((f) => !isIgnoredPath(f)),
+    );
     const failed = !(result.ok || result.noMatch) || result.partial === true;
     return Object.freeze({ files, failed });
   } catch {

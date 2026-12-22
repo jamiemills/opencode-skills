@@ -207,6 +207,11 @@ const GIT_HARDENING_ARGS = Object.freeze([
     "gpg.openpgp.program=false",
     "gpg.ssh.program=false",
     "gpg.x509.program=false",
+    // Settings that change the text the classifiers read (G1-16).
+    "color.ui=false",
+    "color.branch=false",
+    "column.ui=never",
+    "i18n.logOutputEncoding=UTF-8",
   ].flatMap((setting) => ["-c", setting]),
 ]);
 
@@ -233,6 +238,7 @@ function defaultRun(executable, argv, options) {
   const hardening = isGit ? GIT_HARDENING_ARGS : executable === "rg" ? RG_HARDENING_ARGS : [];
   return new Promise((resolve, reject) => {
     const timers = [];
+    let abandoned = false;
     const child = execFile(
       executable,
       [...hardening, ...argv],
@@ -247,6 +253,16 @@ function defaultRun(executable, argv, options) {
       },
       (error, stdout, stderr) => {
         for (const timer of timers) clearTimeout(timer);
+        if (abandoned) {
+          // The pipes were cut: whatever was read is not the whole output.
+          reject(
+            Object.assign(new Error(`${executable} timed out`), {
+              killed: true,
+              signal: error?.signal ?? "SIGKILL",
+            }),
+          );
+          return;
+        }
         if (error === null) {
           resolve({ status: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
           return;
@@ -267,7 +283,16 @@ function defaultRun(executable, argv, options) {
       timers.push(
         setTimeout(() => {
           child.kill("SIGTERM");
-          timers.push(setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS));
+          timers.push(
+            setTimeout(() => {
+              child.kill("SIGKILL");
+              // A grandchild still holding the pipes would delay the result
+              // for as long as it lives (X-F-4).
+              abandoned = true;
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+            }, KILL_GRACE_MS),
+          );
         }, timeout),
       );
     }

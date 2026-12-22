@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { dirname, join } from "node:path";
 import { commandBroker } from "../shared/command.mjs";
 import { enumerateHiddenFiles } from "../shared/enum.mjs";
+import { compareAscii } from "../contracts/evidence.mjs";
 import { DESCRIPTORS, descriptorFor, detectEcosystems } from "../shared/ecosystem.mjs";
 import { readManifest } from "../shared/manifest.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
@@ -536,7 +537,7 @@ function detectAuditEvidence(repoPath, overview, auditMatches) {
     const pkg = readJSON(join(repoPath, "package.json"));
     if (pkg?.scripts && typeof pkg.scripts === "object") {
       for (const [name, command] of Object.entries(pkg.scripts).toSorted(([a], [b]) =>
-        a.localeCompare(b),
+        compareAscii(a, b),
       )) {
         if (typeof command !== "string") continue;
         const match = command.match(PACKAGE_AUDIT_PATTERN);

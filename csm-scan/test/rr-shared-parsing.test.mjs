@@ -53,13 +53,16 @@ test("G2-01 a file name with a space does not destroy a dimension", async () => 
     const read = await readArtifacts(dir, [request("src/app.py"), request("src/my module.py")]);
     assert.deepEqual(
       read.results.map(({ path, status }) => [path, status]),
-      [["src/app.py", "read"]],
+      [
+        ["src/app.py", "read"],
+        ["src/my module.py", "read"],
+      ],
     );
-    assert.equal(read.searchSpace.complete, false);
-    assert.equal(read.searchSpace.omittedCount, 1);
+    assert.equal(read.searchSpace.complete, true);
+    assert.equal(read.searchSpace.omittedCount, 0);
 
     const maintainability = await scanMaintainability(dir, {});
-    assert.equal(maintainability.findings.summary.filesMeasured, 1);
+    assert.equal(maintainability.findings.summary.filesMeasured, 2);
     await scanPractices(dir, {});
     await scanGovernance(dir, {});
   });

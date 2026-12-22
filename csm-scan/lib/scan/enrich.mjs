@@ -38,6 +38,34 @@ function findingCoverage(findings) {
   return Math.round((reported / keys.length) * 100);
 }
 
+// Diagnostics that mean part of what a scanner looked at was rejected or never
+// obtained, although the rest was reported.
+const PARTIAL_REASONS = new Set(["INVALID_RECORD", "GIT_QUERY_FAILED"]);
+
+// A scanner that failed and read nothing: its empty fields are not findings.
+function readNothing(findings) {
+  const space = findings?.searchSpace;
+  return space?.error === true && space.readable === false && !(space.bytesInspected > 0);
+}
+
+export function isPartialScan(findings) {
+  if (findings?.searchSpace?.error === true) return true;
+  const diagnostics = findings?.diagnostics;
+  return (
+    findings?.searchSpace?.complete === false &&
+    Array.isArray(diagnostics) &&
+    diagnostics.some((entry) => PARTIAL_REASONS.has(entry?.reason))
+  );
+}
+
+// Coverage is the fraction of reported fields, zero for a scanner that read
+// nothing, and short of 100 for a partial scan (G1-03).
+function scanCoverage(findings) {
+  if (readNothing(findings)) return 0;
+  const coverage = findingCoverage(findings);
+  return isPartialScan(findings) ? Math.min(coverage, 99) : coverage;
+}
+
 function countImportEdges(archFindings) {
   if (!archFindings) return 0;
   const graph = archFindings.importGraph?.graph;
@@ -216,16 +244,17 @@ export async function enrich(deepResults, overview) {
     }
   }
 
-  // Coverage is strictly the fraction of top-level scanner fields reported.
+  // Coverage is the fraction of top-level scanner fields reported (see
+  // scanCoverage for failed and partial scans).
   // All present dimensions are measured (the ten established dimensions plus any
   // additional registered dimensions), while the canonical ten are always keyed
   // so the T201 fixed-input baseline keeps its exact coverage shape.
   const presentDimensions = enriched.map((entry) => entry.dimension);
   for (const name of ALL_DIMENSIONS) {
-    coverage[name] = findingCoverage(dim[name]?.findings);
+    coverage[name] = scanCoverage(dim[name]?.findings);
   }
   for (const name of presentDimensions) {
-    if (!ALL_DIMENSIONS.includes(name)) coverage[name] = findingCoverage(dim[name]?.findings);
+    if (!ALL_DIMENSIONS.includes(name)) coverage[name] = scanCoverage(dim[name]?.findings);
   }
 
   // Infer missing patterns

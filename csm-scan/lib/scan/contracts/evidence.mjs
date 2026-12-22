@@ -529,6 +529,16 @@ function normalizeDetails(category, details) {
   return null;
 }
 
+// Interior spaces and printable non-ASCII are ordinary file names (G2-01).
+// Controls, format characters (bidi overrides), other separators, and a space
+// at either end of a segment are not.
+function unprintablePath(value) {
+  return (
+    /[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}/u.test(value) ||
+    value.split("/").some((part) => part.startsWith(" ") || part.endsWith(" "))
+  );
+}
+
 export function normalizeEvidencePath(value) {
   if (
     typeof value !== "string" ||
@@ -541,7 +551,7 @@ export function normalizeEvidencePath(value) {
     /^[A-Za-z]:/.test(value) ||
     (value !== "." &&
       value.split("/").some((part) => part === "" || part === "." || part === "..")) ||
-    /[^\x21-\x7e]/.test(value)
+    unprintablePath(value)
   ) {
     fail(
       EvidenceContractError,

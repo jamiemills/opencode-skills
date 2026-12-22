@@ -76,7 +76,7 @@
     },
     "cli": {
       "path": "scripts/scan.mjs",
-      "call": "await runExpandedPipeline({ repos, out, reporter });"
+      "call": "await runExpandedPipeline({ repos, out, reporter, maxRetries: config.maxRetries });"
     }
   }
 }

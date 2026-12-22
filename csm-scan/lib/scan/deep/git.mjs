@@ -202,6 +202,66 @@ function sanitizeRemoteUrl(raw) {
   return value;
 }
 
+// Non-zero exits that are answers, not failures.
+const EXPECTED_EXITS = Object.freeze({
+  "git:symbolic-ref-origin-head": (result) => /not a symbolic ref/i.test(result.stderr),
+  "git:config-remote-origin-url": (result) => result.status === 1,
+});
+
+const UNBORN_HEAD = /does not have any commits yet|ambiguous argument 'HEAD'/i;
+const NOT_A_REPOSITORY = /not a (?:git )?repository/i;
+
+/**
+ * A git reader that remembers failures: `failed` holds the command ids whose
+ * answer is unknown, which is not the same as empty (F-09).
+ */
+function gitReader(repoPath, broker) {
+  const failed = new Set();
+  let unborn = false;
+  const read = async (id) => {
+    try {
+      const result = await broker.execute(id, { cwd: repoPath });
+      if (result.ok) return result.stdout.trim();
+      const stderr = String(result.stderr ?? "");
+      if (UNBORN_HEAD.test(stderr)) unborn = true;
+      else if (!(unborn && id === "git:shortlog-summary") && !EXPECTED_EXITS[id]?.(result)) {
+        failed.add(id);
+      }
+    } catch {
+      failed.add(id);
+    }
+    return "";
+  };
+  return { read, failed };
+}
+
+/**
+ * The repository facts the practices and governance dimensions record.
+ * `failed` means git could not answer, so `isGit` rests on the survey alone.
+ */
+export async function repositoryFacts(repoPath, broker, overview = {}) {
+  let failed = overview.gitError === true;
+  let isGit = overview.isGit === true;
+  let defaultBranch = null;
+  try {
+    const top = await broker.execute("git:rev-parse-toplevel", { cwd: repoPath });
+    if (top.ok) {
+      isGit = true;
+      const head = await broker.execute("git:rev-parse-abbrev-head", { cwd: repoPath });
+      const branch = head.ok ? head.stdout.trim() : "";
+      if (branch && branch !== "HEAD") defaultBranch = branch;
+      if (!head.ok && !UNBORN_HEAD.test(String(head.stderr ?? ""))) failed = true;
+    } else {
+      // git explains every fatal error; a silent refusal is not one.
+      const stderr = String(top.stderr ?? "").trim();
+      if (stderr && !NOT_A_REPOSITORY.test(stderr)) failed = true;
+    }
+  } catch {
+    failed = true;
+  }
+  return { isGit, defaultBranch: failed ? null : defaultBranch, failed };
+}
+
 async function detectDefaultBranch(safeGit) {
   const remote = await safeGit("git:symbolic-ref-origin-head");
   if (remote) {
@@ -213,8 +273,10 @@ async function detectDefaultBranch(safeGit) {
 }
 
 export async function scan(repoPath, overview, broker = commandBroker) {
-  const isGit = existsSync(join(repoPath, ".git"));
-  if (!isGit) {
+  const hasDotGit = existsSync(join(repoPath, ".git"));
+  // A failed git is no evidence that this is not a repository (F-09).
+  const damaged = overview?.gitError === true;
+  if (!hasDotGit && !damaged) {
     return {
       dimension: "git",
       signal: "low",
@@ -233,14 +295,7 @@ export async function scan(repoPath, overview, broker = commandBroker) {
     };
   }
 
-  const safeGit = async (id) => {
-    try {
-      const result = await broker.execute(id, { cwd: repoPath });
-      return result.ok ? result.stdout.trim() : "";
-    } catch {
-      return "";
-    }
-  };
+  const { read: safeGit, failed } = gitReader(repoPath, broker);
 
   const logLines = (await safeGit("git:log-oneline-200")).split("\n").filter(Boolean);
   const branchLines = (await safeGit("git:branch-list")).split("\n").filter(Boolean);
@@ -261,10 +316,27 @@ export async function scan(repoPath, overview, broker = commandBroker) {
   const summary = await safeGit("git:shortlog-summary");
   const contributorCount = summary ? summary.split("\n").filter(Boolean).length : 0;
 
-  const isGitRepo = logLines.length > 0 || branchLines.length > 0;
-  const signal = logLines.length > 0 ? "high" : "medium";
-  const commitStyle = analyzeCommitStyle(logLines);
-  const branchPattern = analyzeBranchPatterns(branchLines);
+  // With git broken, or a query failed, the affected facts are unverified
+  // rather than empty (F-09).
+  const unknown = (id) => damaged || failed.has(id);
+  const incomplete = damaged || failed.size > 0;
+  const logFailed = unknown("git:log-oneline-200");
+  const branchesFailed = unknown("git:branch-list");
+
+  const isGitRepo = incomplete
+    ? hasDotGit || overview?.isGit === true
+    : logLines.length > 0 || branchLines.length > 0;
+  const signal = incomplete ? "low" : logLines.length > 0 ? "high" : "medium";
+  const commitStyle = logFailed ? "unverified" : analyzeCommitStyle(logLines);
+  const branchPattern = branchesFailed ? "unverified" : analyzeBranchPatterns(branchLines);
+  const facts = {
+    defaultBranch:
+      unknown("git:symbolic-ref-origin-head") || unknown("git:rev-parse-abbrev-head")
+        ? "unverified"
+        : defaultBranch,
+    remote: unknown("git:config-remote-origin-url") ? "unverified" : displayRemote,
+    contributorCount: unknown("git:shortlog-summary") ? "unverified" : contributorCount,
+  };
 
   return {
     dimension: "git",
@@ -272,24 +344,47 @@ export async function scan(repoPath, overview, broker = commandBroker) {
     findings: {
       isGit: isGitRepo,
       branchPattern,
-      overview: generateOverview({
-        branchPattern,
-        commitStyle,
-        defaultBranch,
-        prTemplate,
-        hasIssueTemplates,
-        remote: displayRemote,
-        contributorCount,
-      }),
+      overview: incomplete
+        ? "unverified"
+        : generateOverview({
+            branchPattern,
+            commitStyle,
+            prTemplate,
+            hasIssueTemplates,
+            ...facts,
+          }),
       commitStyle,
       branchStyle: branchPattern,
-      defaultBranch,
       prTemplate,
       hasIssueTemplates,
-      remote: displayRemote,
-      contributorCount,
+      ...facts,
       logCount: logLines.length,
+      ...(incomplete ? gitFailureDisclosure(logFailed && branchesFailed) : {}),
     },
+  };
+}
+
+function gitFailureDisclosure(nothingRead) {
+  return {
+    searchSpace: {
+      supported: true,
+      readable: !nothingRead,
+      complete: false,
+      capped: false,
+      error: true,
+      malformed: false,
+      ambiguous: false,
+      filesInspected: 0,
+      fileLimit: 0,
+      bytesInspected: 0,
+      byteLimit: 0,
+      recordsInspected: 0,
+      recordLimit: 0,
+      omittedCount: 0,
+    },
+    diagnostics: [
+      { path: "repository", status: "unverified", reason: "GIT_QUERY_FAILED", line: null },
+    ],
   };
 }
 

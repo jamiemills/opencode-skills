@@ -32,7 +32,9 @@ import { join } from "node:path";
 
 import { readArtifacts } from "../../shared/artifacts.mjs";
 import { commandBroker } from "../../shared/command.mjs";
+import { repositoryFacts } from "../git.mjs";
 import { enumerate } from "../../shared/enum.mjs";
+import { withoutOwnOutput } from "../../shared/own-output.mjs";
 import {
   PRACTICES_HIDDEN_DIRS,
   PRACTICES_HIDDEN_FILES,
@@ -214,30 +216,12 @@ function releaseNotesCoupling(entries) {
   };
 }
 
-async function gitFacts(repoPath, broker) {
-  const safeGit = async (id) => {
-    try {
-      const result = await broker.execute(id, { cwd: repoPath });
-      return result.ok ? result.stdout.trim() : null;
-    } catch {
-      return null;
-    }
-  };
-  const isGit = (await safeGit("git:rev-parse-toplevel")) !== null;
-  let defaultBranch = null;
-  if (isGit) {
-    const branch = await safeGit("git:rev-parse-abbrev-head");
-    if (branch !== null && branch !== "HEAD") defaultBranch = branch;
-  }
-  return { isGit, defaultBranch };
-}
-
 /**
  * Scan a repository's development-practice declarations and signals.
  *
  * @param {string} repoPath - absolute repository root.
  * @param {object} _overview - survey overview (unused; retained for the shared
- *   scanner contract).
+ *   unverified.
  * @param {object} broker - T208 command broker (injectable for tests).
  * @returns {Promise<object>} `{ dimension: 'practices', signal, findings }`
  *   where `findings` is the deep-frozen practices model.
@@ -246,7 +230,8 @@ export async function scan(repoPath, _overview = {}, broker = commandBroker) {
   const diagnostics = [];
   const { files } = await enumerate(repoPath);
   const candidates = new Set(files.filter((path) => isCandidatePath(path)));
-  for (const path of hiddenPracticePaths(repoPath)) candidates.add(path);
+  const hidden = await withoutOwnOutput(repoPath, hiddenPracticePaths(repoPath));
+  for (const path of hidden) candidates.add(path);
   const sortedCandidates = [...candidates].toSorted();
   const requestedCandidates = sortedCandidates.slice(0, PRACTICES_LIMITS.maxFiles);
   if (requestedCandidates.length !== sortedCandidates.length) {
@@ -258,7 +243,15 @@ export async function scan(repoPath, _overview = {}, broker = commandBroker) {
     sensitivity: "internal",
   }));
   const read = await readArtifacts(repoPath, requests, READ_LIMITS);
-  const { isGit, defaultBranch } = await gitFacts(repoPath, broker);
+  const { isGit, defaultBranch, failed } = await repositoryFacts(repoPath, broker, _overview);
+  if (failed) {
+    diagnostics.push({
+      path: "repository",
+      line: null,
+      status: "unverified",
+      reason: "GIT_UNAVAILABLE",
+    });
+  }
 
   const rawEntries = [];
   for (const result of read.results) {
@@ -277,7 +270,7 @@ export async function scan(repoPath, _overview = {}, broker = commandBroker) {
   const model = buildPracticesModel({
     entries: rawEntries,
     diagnostics,
-    searchSpace: read.searchSpace,
+    searchSpace: failed ? { ...read.searchSpace, complete: false } : read.searchSpace,
     isGit,
     defaultBranch,
   });
