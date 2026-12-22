@@ -384,3 +384,29 @@ test("profile URL policy is required and controls links", () => {
     /unsafe URL/,
   );
 });
+
+function renderTable(rows) {
+  const table = { ...model.sections[0].items[6], value: rows };
+  return render({ ...model, sections: [{ ...model.sections[0], items: [table] }] }).html;
+}
+
+test("table columns cover every row, not only the first", () => {
+  const html = renderTable([{ id: 1 }, { id: 2, error: "CRITICAL-FINDING" }]);
+  assert.match(html, /<th scope="col">error<\/th><th scope="col">id<\/th>/);
+  assert.match(
+    html,
+    /<tr><td><\/td><td>1<\/td><\/tr><tr><td>CRITICAL-FINDING<\/td><td>2<\/td><\/tr>/,
+  );
+});
+
+test("table array rows longer than the first keep their cells", () => {
+  const html = renderTable([["a"], ["b", "LATE-CELL"]]);
+  assert.match(html, /<th scope="col">2<\/th>/);
+  assert.match(html, /<td>LATE-CELL<\/td>/);
+});
+
+test("a table key absent from a row is an empty cell, never an inherited member", () => {
+  const html = renderTable([{ constructor: "own" }, { other: "x" }]);
+  assert.match(html, /<tr><td><\/td><td>x<\/td><\/tr>/);
+  assert.doesNotMatch(html, /UNSUPPORTED|native code/);
+});
