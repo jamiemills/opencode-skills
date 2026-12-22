@@ -72,5 +72,5 @@ const active = execFileSync("git", ["config", "core.hooksPath"], {
 console.log(`install-hooks: core.hooksPath = ${active}`);
 run("pnpm", ["exec", "lefthook", "validate"]);
 console.log(
-  "install-hooks: lefthook pre-commit gate active (bypass: git commit --no-verify; uninstall: node scripts/install-hooks.mjs --uninstall)",
+  "install-hooks: lefthook pre-commit gate active (uninstall: node scripts/install-hooks.mjs --uninstall)",
 );

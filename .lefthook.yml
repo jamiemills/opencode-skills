@@ -6,39 +6,69 @@ pre-commit:
   jobs:
     - name: unstaged-guard
       run: |
-        unstaged=$(git diff --name-status --)
-        if [ -n "$unstaged" ]; then
-          echo "pre-commit: tracked working-tree changes must be staged before running commit gates:"
-          echo "$unstaged"
-          echo "pre-commit: stage or discard those changes, or bypass with \`git commit --no-verify\`."
-          exit 1
-        fi
-      fail_text: "tracked working-tree changes must be staged (bypass: git commit --no-verify)"
+        unstaged=$(git diff --name-status --) || exit 1
+        [ -n "$unstaged" ] || exit 0
+        case "${GIT_INDEX_FILE##*/}" in
+          next-index-*)
+            # `git commit --only -- <paths>`: git runs the hook against a
+            # temporary index holding HEAD plus those paths, so other
+            # sessions' edits show as unstaged. Only the committed paths
+            # have to match the working tree.
+            if ! git diff --cached --name-only -z | xargs -0 -r git --literal-pathspecs diff --quiet --; then
+              echo "pre-commit: a path being committed changed while the commit was being prepared; retry."
+              exit 1
+            fi
+            echo "pre-commit: owned-path commit; leaving these uncommitted changes alone (gates read the working tree):"
+            echo "$unstaged"
+            exit 0
+            ;;
+        esac
+        echo "pre-commit: tracked working-tree changes must be staged before running commit gates:"
+        echo "$unstaged"
+        echo "pre-commit: stage or discard your own changes, or commit just your paths with \`git commit --only -- <paths>\`."
+        exit 1
+      fail_text: "tracked working-tree changes must be staged (or use git commit --only -- <paths>)"
     - name: oxfmt
       run: |
-        if [ -x ./node_modules/.bin/oxfmt ]; then
-          # Per-checkout config (S7): each worktree formats against its own
-          # .oxfmtrc.json via --show-toplevel, never the main checkout's.
-          config_root=$(git rev-parse --show-toplevel)
-          oxfmt_config="$config_root/.oxfmtrc.json"
-          if [ ! -f "$oxfmt_config" ]; then
-            echo "pre-commit: missing shared Oxfmt config: $oxfmt_config"
-            exit 1
-          fi
-          # README.md is excluded: its composition-matrix region is
-          # generator-owned (scripts/gen-readme-matrix.mjs) and oxfmt's table
-          # re-padding/wrapping fights the emitted form.
-          files=$(git diff --cached --name-only --diff-filter=ACM -- . ':(exclude).agents' ':(exclude)README.md')
-          if [ -n "$files" ]; then
-            ./node_modules/.bin/oxfmt --config="$oxfmt_config" --write --no-error-on-unmatched-pattern --ignore-path=.oxfmtignore $files
-            git add $files
-            ./node_modules/.bin/oxfmt --config="$oxfmt_config" --check --no-error-on-unmatched-pattern --ignore-path=.oxfmtignore $files
-          fi
-        else
+        set -e
+        if [ ! -x ./node_modules/.bin/oxfmt ]; then
           echo "pre-commit: oxfmt not installed — run 'make install' first"
           exit 1
         fi
-      fail_text: "oxfmt formatting or verify check failed on staged files"
+        # Per-checkout config (S7): each worktree formats against its own
+        # .oxfmtrc.json via --show-toplevel, never the main checkout's.
+        config_root=$(git rev-parse --show-toplevel)
+        oxfmt_config="$config_root/.oxfmtrc.json"
+        if [ ! -f "$oxfmt_config" ]; then
+          echo "pre-commit: missing shared Oxfmt config: $oxfmt_config"
+          exit 1
+        fi
+        # An owned-path commit (`git commit --only`) is checked, never
+        # rewritten: a `git add` here would reach only git's temporary index
+        # and leave the real index holding the unformatted content.
+        mode=write
+        case "${GIT_INDEX_FILE##*/}" in next-index-*) mode=check ;; esac
+        # NUL-delimited so names with spaces survive; R covers renamed files.
+        # README.md is excluded: its composition-matrix region is
+        # generator-owned (scripts/gen-readme-matrix.mjs) and oxfmt's table
+        # re-padding/wrapping fights the emitted form.
+        list=$(mktemp)
+        trap 'rm -f "$list"' EXIT
+        git diff --cached --name-only -z --diff-filter=ACMR -- . ':(exclude).agents' ':(exclude)README.md' > "$list"
+        OXFMT_CONFIG="$oxfmt_config" OXFMT_MODE="$mode" xargs -0 -r sh -c '
+          set -e
+          # "./" keeps a name starting with "-" or "!" from reading as an option.
+          for file do set -- "$@" "./$file"; shift; done
+          oxfmt() {
+            ./node_modules/.bin/oxfmt --config="$OXFMT_CONFIG" --no-error-on-unmatched-pattern --ignore-path=.oxfmtignore "$@"
+          }
+          if [ "$OXFMT_MODE" = write ]; then
+            oxfmt --write "$@"
+            git --literal-pathspecs add -- "$@"
+          fi
+          oxfmt --check "$@"
+        ' sh < "$list"
+      fail_text: "oxfmt formatting or verify check failed on staged files (owned-path commits are check-only: format first)"
     - name: check-suite
       run: node scripts/check-suite.mjs
       fail_text: "conformance gate failed (node scripts/check-suite.mjs)"

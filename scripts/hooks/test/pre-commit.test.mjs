@@ -26,23 +26,8 @@ const SKIP = MISSING
   ? "repo node_modules missing lefthook/oxlint; cannot run lefthook integration tests"
   : false;
 
-const FIXTURE_CONFIG = `assert_lefthook_installed: true
-output: [execution, failure, summary]
-
-pre-commit:
-  piped: true
-  jobs:
-    - name: unstaged-guard
-      run: |
-        unstaged=$(git diff --name-status --)
-        if [ -n "$unstaged" ]; then
-          echo "pre-commit: tracked working-tree changes must be staged before running commit gates:"
-          echo "$unstaged"
-          echo "pre-commit: stage or discard those changes, or bypass with git commit --no-verify."
-          exit 1
-        fi
-      fail_text: "tracked working-tree changes must be staged (bypass: git commit --no-verify)"
-    - name: check-suite
+// The guard is the committed one; the other jobs are trimmed for this fixture.
+const FIXTURE_CONFIG = `${realJobs("unstaged-guard")}    - name: check-suite
       run: node scripts/check-suite.mjs
       fail_text: "conformance gate failed (node scripts/check-suite.mjs)"
     - name: mjs-syntax
@@ -483,3 +468,94 @@ test(
     t.diagnostic("worktree commit ran against its own .lefthook.yml");
   },
 );
+
+// The tests below run the COMMITTED job bodies (not the fixture copies above)
+// through real lefthook in a small repo, so a change to .lefthook.yml is what
+// they exercise.
+function realJobs(...names) {
+  const [header, ...jobs] = fs.readFileSync(REAL_CONFIG, "utf8").split(/^(?= {4}- name: )/m);
+  return (
+    header + names.map((name) => jobs.find((j) => j.startsWith(`    - name: ${name}\n`))).join("")
+  );
+}
+
+function smallRepo(t, ...jobs) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pre-commit-real-"));
+  t.after(() => cleanup(root));
+  git(root, "init", "-q");
+  git(root, "config", "user.name", "Hook Test");
+  git(root, "config", "user.email", "hook-test@example.invalid");
+  fs.symlinkSync(path.join(REPO, "node_modules"), path.join(root, "node_modules"), "dir");
+  write(root, ".git/info/exclude", "node_modules\n");
+  fs.copyFileSync(path.join(REPO, ".oxfmtrc.json"), path.join(root, ".oxfmtrc.json"));
+  write(root, ".oxfmtignore", "");
+  write(root, "owned.mjs", "export const owned = 1;\n");
+  write(root, "foreign.txt", "foreign\n");
+  write(
+    root,
+    "old.mjs",
+    "export const alpha = 1;\nexport const beta = 2;\nexport const gamma = 3;\nexport const delta = 4;\n",
+  );
+  write(root, ".lefthook.yml", realJobs(...jobs));
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "base");
+  fs.mkdirSync(path.join(root, "scripts/hooks"), { recursive: true });
+  fs.copyFileSync(SHIM, path.join(root, "scripts/hooks/pre-commit"));
+  fs.chmodSync(path.join(root, "scripts/hooks/pre-commit"), 0o755);
+  write(root, ".git/info/exclude", "node_modules\nscripts/\n");
+  git(root, "config", "core.hooksPath", "scripts/hooks");
+  return root;
+}
+
+test("(i) an owned-path commit passes beside foreign modifications", { skip: SKIP }, (t) => {
+  const root = smallRepo(t, "unstaged-guard", "oxfmt");
+  write(root, "owned.mjs", "export const owned = 2;\n");
+  write(root, "foreign.txt", "someone else's edit\n");
+
+  const r = commit(root, "i:only", "--only", "--", "owned.mjs");
+  assert.equal(r.status, 0, `owned-path commit failed: ${combined(r)}`);
+  assert.equal(git(root, "show", "--name-only", "--format=", "HEAD").trim(), "owned.mjs");
+  assert.equal(git(root, "status", "--short"), " M foreign.txt\n");
+});
+
+test("(j) the guard still blocks a plain commit and offers no bypass", { skip: SKIP }, (t) => {
+  const root = smallRepo(t, "unstaged-guard");
+  write(root, "owned.mjs", "export const owned = 3;\n");
+  git(root, "add", "owned.mjs");
+  write(root, "foreign.txt", "dirty\n");
+
+  const r = commit(root, "j:plain");
+  assert.notEqual(r.status, 0);
+  const out = combined(r);
+  assert.match(out, /tracked working-tree changes must be staged/);
+  assert.match(out, /git commit --only -- <paths>/);
+  assert.doesNotMatch(out, /--no-verify/);
+});
+
+test(
+  "(k) an owned-path commit of an unformatted file is refused, not rewritten",
+  { skip: SKIP },
+  (t) => {
+    const root = smallRepo(t, "unstaged-guard", "oxfmt");
+    const unformatted = "export const   owned   =    4\n";
+    write(root, "owned.mjs", unformatted);
+
+    const r = commit(root, "k:only", "--only", "--", "owned.mjs");
+    assert.notEqual(r.status, 0, `unformatted partial commit must fail: ${combined(r)}`);
+    assert.equal(fs.readFileSync(path.join(root, "owned.mjs"), "utf8"), unformatted);
+  },
+);
+
+test("(l) the formatter step covers renamed files and names with spaces", { skip: SKIP }, (t) => {
+  const root = smallRepo(t, "unstaged-guard", "oxfmt");
+  git(root, "mv", "old.mjs", "new.mjs");
+  fs.appendFileSync(path.join(root, "new.mjs"), "export const   eps   =    5\n");
+  write(root, "my file.mjs", "export const   x   =    1\n");
+  git(root, "add", "new.mjs", "my file.mjs");
+
+  const r = commit(root, "l:names");
+  assert.equal(r.status, 0, combined(r));
+  assert.match(git(root, "show", "HEAD:new.mjs"), /^export const eps = 5;$/m);
+  assert.equal(git(root, "show", "HEAD:my file.mjs"), "export const x = 1;\n");
+  assert.equal(git(root, "status", "--short"), "");
+});
