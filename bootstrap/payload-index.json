@@ -1748,8 +1748,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/config.mjs",
-        "sha256": "2955ddd744607a74858733d40430dfea117cddcd62f2664cfe23cc336dd116f2",
-        "bytes": 27452,
+        "sha256": "13ba73c3a15b3784a1de8623c71a486b4e32ddcc49dcb54c30b7253fbedfa563",
+        "bytes": 28162,
         "mode": "0644"
       },
       {
@@ -1796,8 +1796,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/documentation.mjs",
-        "sha256": "9983e7a7a2acdfa958d99cd9b5494e44323392057639482b5350bbb5bbcc6457",
-        "bytes": 20733,
+        "sha256": "38c33095ad9999fd9daf6f2359f5f7f3a94016c97c55b59356fb885b10668811",
+        "bytes": 22736,
         "mode": "0644"
       },
       {
@@ -1850,8 +1850,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/operations.mjs",
-        "sha256": "8f427cb077416ae5e1e53cec82955e7ba49826a1d8b4e3eaa2798cf3f3f03f9d",
-        "bytes": 33427,
+        "sha256": "56f276b52c8e5f94b84556e6df1e33ddba330bc4bd40d14231cedc63ca2c11a9",
+        "bytes": 37894,
         "mode": "0644"
       },
       {
@@ -1880,8 +1880,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/security.mjs",
-        "sha256": "41a70627884335d5bd17b4fd3d14c55f99b2fe624a01b6d3cd1410ee4a875e1e",
-        "bytes": 32473,
+        "sha256": "7020d16684038b30e96f65ad6e21031760f87bce84d67dbaae56636ee5e3dd91",
+        "bytes": 34931,
         "mode": "0644"
       },
       {
@@ -1898,8 +1898,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/testing.mjs",
-        "sha256": "eb437c49dcfebf2d4b3bcd931ec97887662aab0efa099afb5e0cbf342f55cf42",
-        "bytes": 38668,
+        "sha256": "776e1082f0091db16c3672873541b73c44c49c339203f6ff5d82f88b3b28631a",
+        "bytes": 40161,
         "mode": "0644"
       },
       {

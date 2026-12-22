@@ -34,7 +34,9 @@ const REFERENCE_DOC_NAMES = [
 const REFERENCE_DOC_MIN_LINES = 100;
 const RFC2119_RE = /\bRFC\s*2119\b/i;
 const NORMATIVE_KEYWORD_RE = /\b(?:MUST|SHOULD)\b/;
-const GATE_ID_RE = /[a-z][a-z0-9-]*(\.[a-z0-9-]+)+/g;
+// The lookbehind lets a match start only at the head of a segment, so a long
+// undotted token is scanned once instead of from every offset (G2-19b).
+const GATE_ID_RE = /(?<![a-z0-9-])[0-9-]*([a-z][a-z0-9-]*(?:\.[a-z0-9-]+)+)/g;
 const GATE_ID_MIN_DISTINCT = 3;
 const REPLICATION_CARDS_RE = /agent\s+replication\s+cards?/i;
 
@@ -104,6 +106,34 @@ function detectBadges(content) {
 // README structure / changelog / ADRs
 // ---------------------------------------------------------------------------
 
+// Level 1-3 ATX headings plus setext headings (`Title` over `===` / `---`),
+// ignoring front matter and fenced code, where `#` starts a shell comment.
+function countSections(content) {
+  const lines = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/, "").split(/\r?\n/);
+  let fence = null;
+  let paragraph = false;
+  let count = 0;
+  for (const line of lines) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && marker[2].trim() === "") fence = null;
+    } else if (marker) {
+      fence = marker[1];
+      paragraph = false;
+    } else if (/^#{1,3}\s/.test(line)) {
+      count++;
+      paragraph = false;
+    } else if (paragraph && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
+      count++;
+      paragraph = false;
+    } else {
+      // Only plain paragraph text can be underlined into a heading.
+      paragraph = line.trim() !== "" && !/^\s*(?:[-*+>|#<]|\d+\.\s)/.test(line);
+    }
+  }
+  return count;
+}
+
 function checkReadmeStructure(content) {
   if (!content)
     return { hasSetup: false, hasArchitecture: false, hasApi: false, hasContributing: false };
@@ -115,7 +145,7 @@ function checkReadmeStructure(content) {
       /\bapi\b/i.test(lower) && (lower.includes("documentation") || lower.includes("reference")),
     hasContributing: /\bcontributing\b/i.test(lower),
     hasLicense: /\blicense\b/i.test(lower),
-    sections: (content.match(/^#{1,3}\s+/gm) || []).length,
+    sections: countSections(content),
   };
 }
 
@@ -345,6 +375,40 @@ function detectDocStyle(repoPath, overview, files) {
 // License + TODOs
 // ---------------------------------------------------------------------------
 
+// Identifying titles and grant phrases, matched on word boundaries: bare
+// substrings such as "mit" or "isc" occur in "permitted", "limited" and
+// "disclaimer". Licence texts cite each other (GPL-2 names the LGPL, MPL names
+// the GPL), so the phrase that appears FIRST wins.
+const LICENSE_SIGNATURES = [
+  [
+    "MIT",
+    /\bmit licen[cs]e\b|permission is hereby granted, free of charge, to any person obtaining a copy/,
+  ],
+  ["Apache-2.0", /\bapache license\b|\bapache 2\.0\b/],
+  ["AGPL", /\bgnu affero general public license\b/],
+  ["GPL", /\bgnu general public license\b/],
+  ["LGPL", /\bgnu (?:lesser|library) general public license\b/],
+  ["BSD", /\bbsd\b|redistribution and use in source and binary forms/],
+  ["ISC", /\bisc\b|permission to use, copy, modify, and(?:\/or)? distribute this software/],
+  ["Unlicense", /\bunlicen[cs]e\b|free and unencumbered software released into the public domain/],
+  ["MPL", /\bmozilla public license\b/],
+  ["CC", /\bcreative commons\b/],
+];
+
+function classifyLicense(content) {
+  const head = content.slice(0, 2000).toLowerCase().replace(/\s+/g, " ");
+  let name = "Other (see file)";
+  let first = Infinity;
+  for (const [candidate, re] of LICENSE_SIGNATURES) {
+    const at = head.search(re);
+    if (at !== -1 && at < first) {
+      first = at;
+      name = candidate;
+    }
+  }
+  return name;
+}
+
 function detectLicense(repoPath) {
   const licFiles = [
     "LICENSE",
@@ -362,20 +426,7 @@ function detectLicense(repoPath) {
   let name = "unknown";
   // F-022/F-023: bounded, contained read of the well-known license name.
   const content = readFile(join(repoPath, found), repoPath);
-  if (content != null) {
-    const lower = content.slice(0, 2000).toLowerCase();
-    if (lower.includes("mit license") || (lower.includes("mit") && lower.includes("permission")))
-      name = "MIT";
-    else if (lower.includes("apache license") || lower.includes("apache 2.0")) name = "Apache-2.0";
-    else if (lower.includes("gnu general public license")) name = "GPL";
-    else if (lower.includes("gnu lesser general public license")) name = "LGPL";
-    else if (lower.includes("bsd")) name = "BSD";
-    else if (lower.includes("isc")) name = "ISC";
-    else if (lower.includes("unlicense")) name = "Unlicense";
-    else if (lower.includes("mozilla public license")) name = "MPL";
-    else if (lower.includes("creative commons")) name = "CC";
-    else name = "Other (see file)";
-  }
+  if (content != null) name = classifyLicense(content);
 
   return { present: true, name, path: found };
 }
@@ -401,7 +452,7 @@ function referenceDocMarkers(content) {
   }
   const ids = new Set();
   for (const match of content.matchAll(GATE_ID_RE)) {
-    ids.add(match[0]);
+    ids.add(match[1]);
     if (ids.size >= GATE_ID_MIN_DISTINCT) break;
   }
   if (ids.size >= GATE_ID_MIN_DISTINCT) markers.push("stable gate IDs");
@@ -414,11 +465,17 @@ function detectReferenceDocs(repoPath, files) {
   const rootMarkdown = normalized
     .filter((file) => !file.includes("/"))
     .filter((file) => /\.md$/i.test(file));
-  const candidates = new Set([...REFERENCE_DOC_NAMES, ...rootMarkdown]);
+  // Match the known names against the directory listing: probing each spelling
+  // would list one file several times on a case-insensitive filesystem.
+  let onDisk = [];
+  try {
+    onDisk = readdirSync(repoPath);
+  } catch {}
+  const named = REFERENCE_DOC_NAMES.filter((name) => onDisk.includes(name));
+  const candidates = new Set([...named, ...rootMarkdown]);
   const docs = [];
   for (const rel of candidates) {
     const isNamed = REFERENCE_DOC_NAMES.includes(rel);
-    if (!isNamed && !rootMarkdown.includes(rel)) continue;
     // F-023: well-known reference docs resolve inside the repo before reading.
     const content = readFile(join(repoPath, rel), repoPath);
     if (!content || countLines(content) < REFERENCE_DOC_MIN_LINES) continue;

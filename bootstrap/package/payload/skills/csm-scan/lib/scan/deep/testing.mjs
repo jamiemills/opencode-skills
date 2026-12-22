@@ -17,7 +17,8 @@
 //     coverage:    string[]|null,     // detected coverage signals (incl.
 //                                      //   fail_under gate facts when declared)
 //     configFiles: string[]|null,     // detected test config (incl. markers)
-//     script:      string|null,       // package.json test script
+//     script:      string|null,       // package.json test script, reduced to
+//                                      //   safe command words (projectCommand)
 //     markers:     string[]|undefined,// declared pytest marker taxonomy (only
 //                                      //   when [tool.pytest.ini_options]
 //                                      //   carries a markers key)
@@ -30,6 +31,7 @@ import { readManifest } from "../shared/manifest.mjs";
 import { parseToml } from "../shared/parse.mjs";
 import { enumerate } from "../shared/enum.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -208,14 +210,20 @@ function collectDepNames(manifest, repoPath) {
 // counting rule holds even when a repo places `test_*.py` inside these dirs.
 function isPythonNonTestFile(relPath) {
   const posix = String(relPath).replace(/\\/g, "/");
-  if (posix.startsWith("tests/fixtures/")) return true;
-  if (posix.startsWith("tests/support/")) return true;
+  if (/(?:^|\/)tests?\/(?:fixtures|support)\//.test(posix)) return true;
+  if (/(?:^|\/)(?:site-packages|node_modules|\.venv|venv)\//.test(posix)) return true;
+  // Operational scripts named *_test.py are not suites unless a test dir holds them.
+  if (/(?:^|\/)scripts\//.test(posix) && !/(?:^|\/)tests?\//.test(posix)) return true;
   const base = posix.split("/").pop() || "";
   if (base === "_fuzz_harnesses.py") return true;
   if (base === "strategies.py") return true;
   if (base === "__init__.py") return true;
   return false;
 }
+
+// G2-14b: pytest collects test_*.py and *_test.py wherever they live, while the
+// shared descriptor globs are anchored at a root `tests/` directory.
+const PYTHON_NESTED_GLOBS = ["**/test_*.py", "**/*_test.py"];
 
 function matchTestFiles(ecosystems, files) {
   const matched = new Set();
@@ -225,16 +233,18 @@ function matchTestFiles(ecosystems, files) {
   for (const eco of ecosystems) {
     const d = descriptorFor(eco);
     if (!d || !Array.isArray(d.testFileGlobs)) continue;
-    const compiled = d.testFileGlobs.map((g) => ({ glob: g, ...globToRegex(g) }));
+    const globs = eco === "python" ? [...d.testFileGlobs, ...PYTHON_NESTED_GLOBS] : d.testFileGlobs;
+    const compiled = globs.map((g) => ({ glob: g, ...globToRegex(g) }));
     for (const c of compiled) {
       let hit = false;
       for (const f of files) {
         if (eco === "python" && isPythonNonTestFile(f)) continue;
         if (globMatchesFile(c, f)) {
+          // A supplementary glob is only named when it adds a file.
+          if (!PYTHON_NESTED_GLOBS.includes(c.glob) || !matched.has(f)) hit = true;
           matched.add(f);
           if (!byEco.has(eco)) byEco.set(eco, new Set());
           byEco.get(eco).add(f);
-          hit = true;
         }
       }
       if (hit) naming.push(c.glob);
@@ -717,10 +727,13 @@ function readBounded(repoPath, relPath, cap) {
 }
 
 // The disclosed python test-file counting rule (b14). Mirrors the python
-// `testFileGlobs` descriptor plus the match-time exclusions above, so the
-// rendered count is reproducible by a reader.
+// `testFileGlobs` descriptor, the nested globs and the match-time exclusions
+// above, so the rendered count is reproducible by a reader.
 const PYTHON_COUNTING_RULE =
   "tests/test_*.py + tests/**/test_*.py + conftest.py, excluding tests/fixtures/**, tests/support/**, _fuzz_harnesses.py, strategies.py, __init__.py";
+// Disclosed instead when a counted file lies outside the root `tests/` layout.
+const PYTHON_NESTED_COUNTING_RULE =
+  "test_*.py + *_test.py + conftest.py at any depth, excluding test fixtures/support dirs, scripts/ outside a test dir, virtualenv and vendored packages, _fuzz_harnesses.py, strategies.py, __init__.py";
 
 // Meta-test filename patterns (a10/d4): policy/quality/architecture suites
 // that check the repo itself rather than product behaviour.
@@ -883,8 +896,10 @@ function detectHypothesisCache(repoPath) {
 // ---------------------------------------------------------------------------
 
 function detectScript(repoPath) {
-  const pkg = readJSON(join(repoPath, "package.json"));
-  if (pkg && pkg.scripts && typeof pkg.scripts.test === "string") return pkg.scripts.test;
+  const pkg = readJSON(join(repoPath, "package.json"), repoPath);
+  if (pkg && pkg.scripts && typeof pkg.scripts.test === "string") {
+    return projectCommand(pkg.scripts.test);
+  }
   return null;
 }
 
@@ -956,7 +971,13 @@ export async function scan(repoPath, overview) {
   // Each is conditional-absent so non-python repos and python repos without
   // the pattern keep byte-identical findings.
   const isPython = ecosystems.includes("python");
-  const countingRule = isPython ? PYTHON_COUNTING_RULE : undefined;
+  // Judged from the files, not the globs, so it holds however the descriptor
+  // spells its patterns.
+  const nested = [...(byEco.get("python") ?? [])].some(
+    (file) => !/^tests\/(?:.*\/)?test_[^/]*\.py$|(?:^|\/)conftest\.py$/.test(file),
+  );
+  const pythonRule = nested ? PYTHON_NESTED_COUNTING_RULE : PYTHON_COUNTING_RULE;
+  const countingRule = isPython ? pythonRule : undefined;
   const metaTests = isPython ? detectMetaTests(matchedSorted) : undefined;
   const networkGuard = isPython ? detectNetworkGuard(repoPath) : undefined;
   const hypothesisProfiles = isPython ? detectHypothesisProfiles(repoPath) : undefined;

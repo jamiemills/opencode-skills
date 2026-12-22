@@ -4,6 +4,7 @@ import { commandBroker } from "../shared/command.mjs";
 import { readManifest } from "../shared/manifest.mjs";
 import { MONITORING_LIBS, matchDep } from "../shared/detection.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
 
 // Bounds for the direct-read replacements of the former rg pipelines.
 const SCAN_FILE_LIMIT = 400;
@@ -72,6 +73,59 @@ function readContent(absPath, containmentRoot = null) {
 // like `contents:`/`group:`) as jobs.
 // ---------------------------------------------------------------------------
 
+// Drop a trailing `# comment` from an inline value; `#` inside quotes stays.
+function stripComment(value) {
+  return value.replace(/("[^"]*"|'[^']*')|(^|\s)#.*$/g, (_match, quoted) => quoted ?? "").trim();
+}
+
+// G2-15: YAML allows any indent width and list items level with their key. The
+// line parsers below expect one shape (two spaces per level, list items one
+// level below their key), so re-indent to it. Full-line comments are blanked;
+// block-scalar bodies keep their relative indentation.
+export function normalizeYamlIndent(content) {
+  const out = [];
+  const stack = [];
+  let block = null;
+  const open = (indent, dash) => {
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top.indent < indent || (top.indent === indent && dash && !top.dash)) break;
+      stack.pop();
+    }
+    const level = stack.length > 0 ? stack[stack.length - 1].level + 1 : 0;
+    stack.push({ indent, dash, level });
+    return level;
+  };
+  for (const line of String(content).split(/\r?\n/)) {
+    const text = line.trimStart();
+    const indent = line.length - text.length;
+    if (block && (text === "" || indent > block.indent)) {
+      if (text !== "") block.body ??= indent;
+      const extra = Math.max(0, indent - (block.body ?? indent));
+      out.push(text === "" ? "" : " ".repeat(2 * (block.level + 1) + extra) + text);
+      continue;
+    }
+    block = null;
+    if (text === "" || text.startsWith("#")) {
+      out.push("");
+      continue;
+    }
+    const item = text.match(/^-(?:[ \t]+|$)/);
+    let level = open(indent, item !== null);
+    out.push("  ".repeat(level) + (item ? `- ${text.slice(item[0].length)}` : text));
+    let keyIndent = indent;
+    const rest = item ? text.slice(item[0].length) : "";
+    if (rest !== "") {
+      keyIndent = indent + item[0].length;
+      level = open(keyIndent, false);
+    }
+    if (/(?:^|:|-)[ \t]+[|>][0-9+-]*[ \t]*(?:#.*)?$/.test(text)) {
+      block = { indent: keyIndent, level, body: null };
+    }
+  }
+  return out.join("\n");
+}
+
 // Return the lines between a top-level `key:` line and the next column-0 key
 // (or EOF). The key may be quoted (`'on':` / `"on":`) as GitHub Actions
 // commonly quotes `on:`/`jobs:` to dodge YAML 1.1 boolean coercion.
@@ -97,7 +151,7 @@ function extractTopSubtree(content, key) {
 // Job ids are the direct children of the `jobs:` mapping (exactly 2-space
 // indent). Job ids allow letters, digits, `-` and `_`, so `[\w-]+` is used
 // (a bare `\w+` would silently drop hyphenated ids like `secret-scan`).
-function extractJobNames(content) {
+export function extractJobNames(content) {
   const subtree = extractTopSubtree(content, "jobs");
   const names = [];
   for (const m of subtree.matchAll(/^  ([\w-]+):/gm)) names.push(m[1]);
@@ -224,9 +278,28 @@ function stripQuotes(value) {
   return trimmed;
 }
 
+function scalarValue(value) {
+  return stripQuotes(stripComment(value));
+}
+
+// An inline `permissions:` value: a scalar (`read-all`) or a flow map. Returns
+// null for anything else.
+function parseInlinePermissions(value) {
+  if (value.startsWith("{")) {
+    const map = {};
+    for (const part of value.slice(1, value.lastIndexOf("}")).split(",")) {
+      const colon = part.indexOf(":");
+      if (colon > 0) map[stripQuotes(part.slice(0, colon))] = stripQuotes(part.slice(colon + 1));
+    }
+    return map;
+  }
+  const token = stripQuotes(value);
+  return ["read", "write", "read-all", "write-all", "none"].includes(token) ? { all: token } : null;
+}
+
 function extractWorkflowName(content) {
   const match = String(content).match(/^name:[ \t]*(.+)$/m);
-  return match ? stripQuotes(match[1].trim()) : null;
+  return match ? scalarValue(match[1]) : null;
 }
 
 // Top-level `permissions:` as a bounded scope -> value map. Scalar forms
@@ -234,19 +307,14 @@ function extractWorkflowName(content) {
 function extractWorkflowPermissions(content) {
   const src = String(content);
   const inlineMatch = src.match(/^permissions:[ \t]*(.+)$/m);
-  if (inlineMatch) {
-    const value = inlineMatch[1].trim();
-    if (!value || value === "{}") return {};
-    const token = stripQuotes(value);
-    if (["read", "write", "read-all", "write-all", "none"].includes(token)) return { all: token };
-    return null;
-  }
+  const inline = inlineMatch ? stripComment(inlineMatch[1]) : "";
+  if (inline) return parseInlinePermissions(inline);
   const subtree = extractTopSubtree(src, "permissions");
   if (!subtree) return null;
   const map = {};
   for (const line of subtree.split(/\r?\n/)) {
     const match = line.match(/^ {2}([\w-]+):[ \t]*(.*)$/);
-    if (match) map[match[1]] = stripQuotes(match[2].trim());
+    if (match) map[match[1]] = scalarValue(match[2]);
   }
   return Object.keys(map).length ? map : null;
 }
@@ -255,8 +323,8 @@ function extractWorkflowPermissions(content) {
 function extractWorkflowConcurrency(content) {
   const src = String(content);
   const inlineMatch = src.match(/^concurrency:[ \t]*(.+)$/m);
-  if (inlineMatch && inlineMatch[1].trim()) {
-    const group = stripQuotes(inlineMatch[1].trim());
+  if (inlineMatch && stripComment(inlineMatch[1])) {
+    const group = scalarValue(inlineMatch[1]);
     return group ? { group, cancelInProgress: null } : null;
   }
   const subtree = extractTopSubtree(src, "concurrency");
@@ -265,9 +333,9 @@ function extractWorkflowConcurrency(content) {
   let cancel = null;
   for (const line of subtree.split(/\r?\n/)) {
     const groupMatch = line.match(/^ {2}group:[ \t]*(.*)$/);
-    if (groupMatch) group = groupMatch[1].trim() ? stripQuotes(groupMatch[1].trim()) : null;
+    if (groupMatch) group = scalarValue(groupMatch[1]) || null;
     const cancelMatch = line.match(/^ {2}cancel-in-progress:[ \t]*(.+)$/);
-    if (cancelMatch) cancel = /^true$/i.test(cancelMatch[1].trim());
+    if (cancelMatch) cancel = /^true$/i.test(stripComment(cancelMatch[1]));
   }
   if (group === null && cancel === null) return null;
   return { group, cancelInProgress: cancel };
@@ -309,7 +377,7 @@ function jobPropertySections(block) {
 }
 
 function inlineScalar(lines) {
-  const value = (lines[0] ?? "").trim();
+  const value = stripComment(lines[0] ?? "");
   return value ? stripQuotes(value) : null;
 }
 
@@ -332,7 +400,7 @@ function parseFlowSeq(value) {
 // `runs-on:` / `needs:` accept an inline scalar, a flow sequence, or a block
 // sequence of 6-space list items.
 function parseLabelList(lines) {
-  const inline = (lines[0] ?? "").trim();
+  const inline = stripComment(lines[0] ?? "");
   if (inline) {
     if (inline.startsWith("[")) return parseFlowSeq(inline);
     return [stripQuotes(inline)];
@@ -340,7 +408,7 @@ function parseLabelList(lines) {
   const out = [];
   for (const line of lines.slice(1)) {
     const match = line.match(/^ {6}-[ \t]+(.+)$/);
-    if (match) out.push(stripQuotes(match[1].trim()));
+    if (match) out.push(scalarValue(match[1]));
   }
   return out;
 }
@@ -349,7 +417,7 @@ function parseStrategy(lines) {
   let failFast = null;
   for (const line of lines) {
     const match = line.match(/^ {6}fail-fast:[ \t]+(.+)$/);
-    if (match) failFast = /^true$/i.test(match[1].trim());
+    if (match) failFast = /^true$/i.test(stripComment(match[1]));
   }
   return { failFast, matrix: parseMatrix(lines) };
 }
@@ -383,11 +451,13 @@ function parseMatrix(lines) {
 }
 
 function parsePermissionsBlock(lines, indent) {
+  const inline = stripComment(lines[0] ?? "");
+  if (inline) return parseInlinePermissions(inline);
   const map = {};
   const re = new RegExp(`^ {${indent}}([\\w-]+):[ \\t]*(.*)$`);
   for (const line of lines) {
     const match = line.match(re);
-    if (match) map[match[1]] = stripQuotes(match[2].trim());
+    if (match) map[match[1]] = scalarValue(match[2]);
   }
   return Object.keys(map).length ? map : null;
 }
@@ -446,7 +516,7 @@ function collectUsesRefs(content) {
 function parsePin(rawUses) {
   const commentMatch = rawUses.match(/#[ \t]*([^\s]+)[ \t]*$/);
   const version = commentMatch ? commentMatch[1] : null;
-  const refPart = commentMatch ? rawUses.slice(0, commentMatch.index).trim() : rawUses.trim();
+  const refPart = stripQuotes(commentMatch ? rawUses.slice(0, commentMatch.index) : rawUses);
   const at = refPart.lastIndexOf("@");
   if (at <= 0) return null;
   const action = refPart.slice(0, at).trim();
@@ -572,35 +642,54 @@ function analyzeDockerfile(repoPath) {
     if (content == null) continue;
 
     const lines = content.split("\n");
+    // Join `\` continuations so a wrapped `HEALTHCHECK ... CMD` stays one instruction.
+    // Comment lines are dropped first, as Docker does, so none can swallow the next line.
+    const instructions = content
+      .replace(/^[ \t]*#.*$/gm, "")
+      .replace(/\\[ \t]*\r?\n/g, " ")
+      .split("\n");
 
     const baseImages = [];
     const exposedPorts = [];
     let isMultiStage = false;
+    // The image runs as the final stage's last USER, inherited through `FROM <stage>`.
+    const stageUsers = new Map();
+    let stage = null;
+    let user = null;
 
-    for (const line of lines) {
+    for (const line of instructions) {
       const trimmed = line.trim();
       if (/^FROM\s/i.test(trimmed)) {
-        const parts = trimmed.split(/\s+/);
-        if (parts.length >= 2) {
-          const img = parts[1];
+        const [img, as, alias] = trimmed
+          .split(/\s+/)
+          .slice(1)
+          .filter((part) => !part.startsWith("--"));
+        if (img) {
+          if (stage) stageUsers.set(stage, user);
+          user = stageUsers.get(img.toLowerCase()) ?? null;
+          stage = /^as$/i.test(as ?? "") && alias ? alias.toLowerCase() : null;
           if (img.toLowerCase() !== "scratch") {
             baseImages.push(img);
           }
         }
         if (baseImages.length > 1) isMultiStage = true;
       }
+      const userMatch = trimmed.match(/^USER\s+(\S+)/i);
+      if (userMatch) user = userMatch[1];
       const portMatch = trimmed.match(/^EXPOSE\s+(\d+)/i);
       if (portMatch) {
         exposedPorts.push(parseInt(portMatch[1], 10));
       }
     }
 
-    const hasHealthcheck = /HEALTHCHECK/i.test(content);
-    const hasUser = /^USER\s/i.test(content);
+    const hasInstruction = (keyword) =>
+      instructions.some((line) => new RegExp(`^\\s*${keyword}\\s`, "i").test(line));
+    const hasHealthcheck = hasInstruction("HEALTHCHECK");
+    const hasUser = user !== null && !/^(?:root|0)(?::|$)/.test(user);
     const isAlpine = baseImages.some((img) => /alpine/i.test(img));
     const isSlim = baseImages.some((img) => /slim/i.test(img));
-    const hasEntrypoint = /ENTRYPOINT/i.test(content);
-    const hasCmd = /CMD/i.test(content);
+    const hasEntrypoint = hasInstruction("ENTRYPOINT");
+    const hasCmd = hasInstruction("CMD");
 
     dockerfiles.push({
       name,
@@ -618,6 +707,37 @@ function analyzeDockerfile(repoPath) {
   }
 
   return dockerfiles;
+}
+
+// Direct children of a normalized compose section, each with its body lines.
+function splitComposeBlocks(subtree) {
+  const blocks = new Map();
+  let current = null;
+  for (const line of subtree.split("\n")) {
+    const match = line.match(/^ {2}(["']?)([\w.-]+)\1:(?:\s|$)/);
+    if (match) {
+      current = [];
+      blocks.set(match[2], current);
+    } else if (current) {
+      current.push(line);
+    }
+  }
+  return blocks;
+}
+
+// `depends_on:` as a flow list, a block list, or a long-form mapping.
+function composeDependencies(lines) {
+  const at = lines.findIndex((line) => /^ {4}depends_on:/.test(line));
+  if (at === -1) return [];
+  const inline = stripComment(lines[at].slice(lines[at].indexOf(":") + 1));
+  if (inline.startsWith("[")) return parseFlowSeq(inline);
+  const out = [];
+  for (const line of lines.slice(at + 1)) {
+    if (/^ {0,4}\S/.test(line)) break;
+    const match = line.match(/^ {6}(?:- (.+)|(["']?)([\w.-]+)\2:)/);
+    if (match) out.push(match[1] ? scalarValue(match[1]) : match[3]);
+  }
+  return out;
 }
 
 function analyzeDockerCompose(repoPath) {
@@ -638,49 +758,22 @@ function analyzeDockerCompose(repoPath) {
     const content = readBoundedFile(path, { containmentRoot: repoPath });
     if (content == null) continue;
 
-    const serviceMatch = content.match(/^  (\w+):/gm);
-    const serviceSet = new Set();
-    if (serviceMatch) {
-      for (const m of serviceMatch) {
-        const svc = m.replace(/^  /, "").replace(/:$/, "");
-        if (!["services", "networks", "volumes"].includes(svc)) {
-          serviceSet.add(svc);
-        }
-      }
-    }
-
+    const yaml = normalizeYamlIndent(content);
+    const blocks = splitComposeBlocks(extractTopSubtree(yaml, "services"));
     const depMap = {};
-    for (const svc of serviceSet) {
-      const depRe = new RegExp(`^  ${svc}:\\n[\\s\\S]*?(?=^\\S|$)`, "m");
-      const depSection = content.match(depRe);
-      if (depSection) {
-        const depends = depSection[0].match(/^\s+-\s+(\w+)/gm);
-        if (depends) {
-          depMap[svc] = depends.map((d) => d.replace(/^\s+-\s+/, ""));
-        } else {
-          depMap[svc] = [];
-        }
-      }
-    }
+    for (const [svc, lines] of blocks) depMap[svc] = composeDependencies(lines);
 
     services.push({
       file: name,
-      names: [...serviceSet],
-      count: serviceSet.size,
+      names: [...blocks.keys()],
+      count: blocks.size,
       dependencies: depMap,
     });
 
-    const netMatch = content.match(/^networks:\n([\s\S]*?)(?=^volumes|^services|$)/m);
-    if (netMatch) {
-      const netNames = netMatch[1].match(/^  (\w+):/gm) || [];
-      networks = netNames.map((n) => n.replace(/^  /, "").replace(/:$/, ""));
-    }
-
-    const volMatch = content.match(/^volumes:\n([\s\S]*?)(?=^networks|^services|$)/m);
-    if (volMatch) {
-      const volNames = volMatch[1].match(/^  (\w+):/gm) || [];
-      volumes = volNames.map((v) => v.replace(/^  /, "").replace(/:$/, ""));
-    }
+    const netNames = [...splitComposeBlocks(extractTopSubtree(yaml, "networks")).keys()];
+    if (netNames.length > 0) networks = netNames;
+    const volNames = [...splitComposeBlocks(extractTopSubtree(yaml, "volumes")).keys()];
+    if (volNames.length > 0) volumes = volNames;
   }
 
   return { present: services.length > 0, services, networks, volumes };
@@ -705,16 +798,17 @@ function analyzeCI(repoPath) {
       const workflows = [];
       let stepScanVerified = true;
       for (const f of workflowFiles) {
-        const content = readBoundedFile(join(ghWorkflows, f), { containmentRoot: repoPath });
-        if (content == null) {
+        const raw = readBoundedFile(join(ghWorkflows, f), { containmentRoot: repoPath });
+        if (raw == null) {
           stepScanVerified = false;
           continue;
         }
+        const content = normalizeYamlIndent(raw);
         for (const j of extractJobNames(content)) jobs.add(j);
         for (const t of extractOnTriggers(content)) triggers.add(t);
         workflows.push(analyzeWorkflow(f, content));
-        const lineCount = content.split(/\r?\n/).length;
-        if (content.length > STEP_SCAN_BYTE_LIMIT || lineCount > STEP_SCAN_LINE_LIMIT) {
+        const lineCount = raw.split(/\r?\n/).length;
+        if (raw.length > STEP_SCAN_BYTE_LIMIT || lineCount > STEP_SCAN_LINE_LIMIT) {
           stepScanVerified = false;
           continue;
         }
@@ -736,11 +830,13 @@ function analyzeCI(repoPath) {
   const gitlabCI = join(repoPath, ".gitlab-ci.yml");
   const gitlabContent = readBoundedFile(gitlabCI, { containmentRoot: repoPath });
   if (gitlabContent != null) {
-    const stages = gitlabContent.match(/^stages:\n([\s\S]*?)(?=\n\S|Z)/m);
-    let stageList = [];
-    if (stages) {
-      stageList = stages[1].match(/^\s+-\s+(.+)/gm)?.map((s) => s.replace(/^\s+-\s+/, "")) || [];
-    }
+    const yaml = normalizeYamlIndent(gitlabContent);
+    const inline = stripComment(yaml.match(/^stages:(.*)$/m)?.[1] ?? "");
+    const stageList = inline.startsWith("[")
+      ? parseFlowSeq(inline)
+      : [...extractTopSubtree(yaml, "stages").matchAll(/^ {2}- (.+)$/gm)].map((m) =>
+          scalarValue(m[1]),
+        );
     ciSystems.push({
       platform: "GitLab CI",
       stages: stageList,
@@ -862,7 +958,7 @@ function detectGracefulShutdown(repoPath, files) {
     { name: "SIGTERM handler", re: /(?:SIGTERM|SIGINT|SIGQUIT)/ },
     { name: "BeforeExit", re: /beforeExit/ },
     { name: "Graceful close", re: /graceful[-_]?(?:shutdown|close|exit)/i },
-    { name: "Process exit handler", re: /process\.on(['"]exit['"])/ },
+    { name: "Process exit handler", re: /process\.on\(\s*['"]exit['"]/ },
     { name: "Server close", re: /server\.close\(\)/ },
   ];
 
@@ -923,6 +1019,18 @@ function detectMonitoring(manifest) {
   }
 
   return { libraries };
+}
+
+// G2-04: keep the declared process types; command bodies are projected so no
+// credential is copied out of the Procfile.
+function projectProcfile(content) {
+  if (content == null) return null;
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/))
+    .filter(Boolean)
+    .map(([, processType, command]) => `${processType}: ${projectCommand(command)}`)
+    .join("\n");
 }
 
 export async function scan(repoPath, overview, broker = commandBroker) {
@@ -986,7 +1094,7 @@ export async function scan(repoPath, overview, broker = commandBroker) {
       healthChecks,
       gracefulShutdown,
       monitoring,
-      procfile: hasProcfile ? { content: procfileContent } : null,
+      procfile: hasProcfile ? { content: projectProcfile(procfileContent) } : null,
     },
   };
 }

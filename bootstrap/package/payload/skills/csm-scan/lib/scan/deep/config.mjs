@@ -20,6 +20,8 @@ import { DESCRIPTORS, descriptorFor, detectEcosystems } from "../shared/ecosyste
 import { parseToml, parseYamlShallow } from "../shared/parse.mjs";
 import { readManifest } from "../shared/manifest.mjs";
 import { readBoundedFile } from "../shared/reads.mjs";
+import { projectCommand } from "./security.mjs";
+import { extractJobNames, normalizeYamlIndent } from "./operations.mjs";
 
 // Hook config files are ecosystem-agnostic; mirror the shared constant so this
 // scanner does not need a descriptor to have been resolved first.
@@ -279,9 +281,27 @@ function classifyLintStyle(linters, primary) {
   return "flat";
 }
 
+// tsconfig.json is JSONC: comments and trailing commas are valid. Both passes
+// skip over strings, and unterminated tokens are consumed once (linear).
+function parseJsonc(text) {
+  if (text == null) return null;
+  const bare = text
+    .replace(/^\uFEFF/, "")
+    .replace(
+      /("(?:[^"\\\n]|\\.)*"?)|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+      (_match, string) => string ?? " ",
+    )
+    .replace(/("(?:[^"\\\n]|\\.)*"?)|,(?=\s*[}\]])/g, (_match, string) => string ?? "");
+  try {
+    return JSON.parse(bare);
+  } catch {
+    return null;
+  }
+}
+
 function detectTsConfig(ctx) {
   if (!fileExists(ctx, "tsconfig.json")) return null;
-  const tsconfig = readJsonCached(ctx, "tsconfig.json");
+  const tsconfig = parseJsonc(readTextCached(ctx, "tsconfig.json"));
   if (!tsconfig || typeof tsconfig !== "object") {
     return { config: "tsconfig.json", strict: false, target: null, paths: false };
   }
@@ -537,11 +557,7 @@ function detectCI(repoPath) {
     // F-022/F-023: bounded, contained read of workflow files.
     const content = readBoundedFile(join(workflowsDir, f), { containmentRoot: repoPath });
     if (content == null) continue;
-    for (const m of content.matchAll(/^  (\w[\w-]*):\s*$/gm)) {
-      if (m[1] !== "on" && m[1] !== "jobs" && m[1] !== "env" && !m[1].startsWith("runs")) {
-        jobs.add(m[1]);
-      }
-    }
+    for (const job of extractJobNames(normalizeYamlIndent(content))) jobs.add(job);
     for (const m of content.matchAll(/^\s*name:\s*(.+)$/gm)) {
       if (
         !m[1].includes("CI") &&
@@ -583,7 +599,7 @@ function detectEnvVars(repoPath) {
     }
     const vars = content
       .split("\n")
-      .filter((line) => /^[A-Z_]+=/.test(line))
+      .filter((line) => /^[A-Z_][A-Z0-9_]*=/.test(line))
       .map((line) => line.split("=")[0]);
     found.push({ file: f, varCount: vars.length, vars: vars.slice(0, 20) });
   }
@@ -739,7 +755,12 @@ export async function scan(repoPath, overview) {
   const typescript = ecosystems.includes("typescript") ? detectTsConfig(ctx) : null;
 
   const pkg = readJSON(join(repoPath, "package.json"), repoPath);
-  const scripts = pkg && pkg.scripts && Object.keys(pkg.scripts).length > 0 ? pkg.scripts : null;
+  const scripts =
+    pkg && pkg.scripts && Object.keys(pkg.scripts).length > 0
+      ? Object.fromEntries(
+          Object.entries(pkg.scripts).map(([name, body]) => [name, projectCommand(body)]),
+        )
+      : null;
   const ci = detectCI(repoPath);
   const docker = detectDocker(repoPath);
   const envVars = detectEnvVars(repoPath);
