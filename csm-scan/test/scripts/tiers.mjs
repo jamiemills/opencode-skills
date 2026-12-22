@@ -75,6 +75,11 @@ export const M = [
   "test/rr-assurance-governance.test.mjs",
   "test/rr-assurance-practices.test.mjs",
   "test/rr-assurance-supply-chain.test.mjs",
+  "test/rr-ops-classify.test.mjs",
+  "test/rr-ops-config-docs.test.mjs",
+  "test/rr-ops-gitleaks.test.mjs",
+  "test/rr-ops-secrets.test.mjs",
+  "test/rr-ops-workflows.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
