@@ -147,12 +147,53 @@ function sanitizeThrownMessage(error) {
 
 const SCHEMA_METADATA = new Set(["$comment", "description", "examples", "title"]);
 
+// Keywords whose value maps names to subschemas. The names are not keywords.
+const SCHEMA_MAPS = new Set([
+  "$defs",
+  "definitions",
+  "dependencies",
+  "dependentSchemas",
+  "patternProperties",
+  "properties",
+]);
+// Keywords whose value is a subschema or an array of subschemas.
+const SUBSCHEMAS = new Set([
+  "additionalItems",
+  "additionalProperties",
+  "allOf",
+  "anyOf",
+  "contains",
+  "contentSchema",
+  "else",
+  "if",
+  "items",
+  "not",
+  "oneOf",
+  "prefixItems",
+  "propertyNames",
+  "then",
+  "unevaluatedItems",
+  "unevaluatedProperties",
+]);
+
+// Metadata is stripped only where a schema keyword can appear. Everything else
+// (property names, enum/const/default values, unknown keywords) is compared as is.
 function withoutMetadata(schema) {
-  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema;
+  if (Array.isArray(schema)) return schema.map(withoutMetadata);
+  if (!schema || typeof schema !== "object") return schema;
   return Object.fromEntries(
     Object.entries(schema)
       .filter(([keyword]) => !SCHEMA_METADATA.has(keyword))
-      .map(([keyword, value]) => [keyword, withoutMetadata(value)]),
+      .map(([keyword, value]) => {
+        if (SUBSCHEMAS.has(keyword)) return [keyword, withoutMetadata(value)];
+        if (!SCHEMA_MAPS.has(keyword) || !value || typeof value !== "object")
+          return [keyword, value];
+        const entries = Object.entries(value).map(([name, child]) => [
+          name,
+          withoutMetadata(child),
+        ]);
+        return [keyword, Object.fromEntries(entries)];
+      }),
   );
 }
 
@@ -179,9 +220,10 @@ export function classifySchemaDiff(source, target) {
   const sourceProperties = sourceSchema.properties ?? {};
   const targetProperties = targetSchema.properties ?? {};
   for (const [name, definition] of Object.entries(sourceProperties))
-    if (!(name in targetProperties) || changed(definition, targetProperties[name]))
+    if (!Object.hasOwn(targetProperties, name) || changed(definition, targetProperties[name]))
       return "breaking";
-  if (Object.keys(targetProperties).some((name) => !(name in sourceProperties))) return "additive";
+  if (Object.keys(targetProperties).some((name) => !Object.hasOwn(sourceProperties, name)))
+    return "additive";
   return "same";
 }
 

@@ -2339,8 +2339,8 @@
       },
       {
         "path": "payload/lib/compatibility-runtime/index.mjs",
-        "sha256": "86e440ac2532971f1c9d9f4f52c64734d38e163f4f63850bf9ba7d68a59013dd",
-        "bytes": 12695,
+        "sha256": "72fa61f24ed5bd93bad0e5c5549a282ce85dfdec98c00c4866577a3293f11e5d",
+        "bytes": 13846,
         "mode": "0644"
       },
       {
@@ -2369,14 +2369,14 @@
       },
       {
         "path": "payload/lib/publication/index.mjs",
-        "sha256": "cb786c609416a3711760d15c372ee9b70bd3332a1d085a9c5318ee2bf00b1684",
-        "bytes": 23985,
+        "sha256": "6d26658138cbd919ece4618d3a2a4cc3b003609a7e6fe038c04bace24c00cafe",
+        "bytes": 25335,
         "mode": "0644"
       },
       {
         "path": "payload/lib/render-html/index.mjs",
-        "sha256": "dd726c8e94abebb69f9f2a658effe9e2c9f314ee64cd7164216318f406914541",
-        "bytes": 15085,
+        "sha256": "d94bc2b0b53eb95421e141dfc97ff7ac0095ed940cda536309b16a42c387de71",
+        "bytes": 15491,
         "mode": "0644"
       },
       {
