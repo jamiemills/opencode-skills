@@ -117,7 +117,8 @@ export async function survey(repoPath, broker = commandBroker, reporter = consol
       gitRoot = result.stdout.trim();
       isGit = true;
     } else {
-      gitFailed = !/not a (?:git )?repository/i.test(result.stderr);
+      // Git also says "not a git repository" about a damaged one.
+      gitFailed = hasGitMetadata(repoPath) || !/not a (?:git )?repository/i.test(result.stderr);
     }
   } catch {
     gitFailed = true;

@@ -3,7 +3,7 @@
 // consumer (tsconfig/jsconfig aliases, opencode plugin configs, ...) shares a
 // single home. Pure, deterministic, and read-only.
 
-import { readFileSync } from "node:fs";
+import { readBoundedFile } from "./reads.mjs";
 
 /**
  * Strip `//` and `/* *\/` comments while preserving string contents and
@@ -84,12 +84,16 @@ export function removeJsonTrailingCommas(content) {
 
 /**
  * Read and parse a JSONC file, returning null on any read or parse failure.
+ * Only a regular file within the size bound is read.
  * @param {string} path - absolute file path.
+ * @param {object} [options] - `readBoundedFile` options (`byteLimit`,
+ *   `containmentRoot`).
  * @returns {object|null} the parsed document, or null when unreadable.
  */
-export function readJsonc(path) {
+export function readJsonc(path, options) {
   try {
-    const content = readFileSync(path, "utf-8");
+    const content = readBoundedFile(path, options);
+    if (content === null) return null;
     return JSON.parse(removeJsonTrailingCommas(stripJsonComments(content)));
   } catch {
     return null;

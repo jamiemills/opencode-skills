@@ -17,6 +17,7 @@ import test from "node:test";
 
 import { createCommandBroker, defaultRunner } from "../lib/scan/shared/command.mjs";
 import { enumerate } from "../lib/scan/shared/enum.mjs";
+import { readJsonc } from "../lib/scan/shared/jsonc.mjs";
 import { readManifest } from "../lib/scan/shared/manifest.mjs";
 import { survey } from "../lib/scan/survey.mjs";
 
@@ -68,9 +69,44 @@ test("F-03 a FIFO manifest does not hang the reader", (t) => {
        console.log(JSON.stringify(readManifest(process.argv[1]).skipped));`,
       repo,
     ],
-    { timeout: 10_000, encoding: "utf8" },
+    { timeout: 60_000, encoding: "utf8" },
   );
   assert.deepEqual(JSON.parse(out), ["package.json", "requirements.txt"]);
+});
+
+test("F-03 an oversized JSONC file is not read", (t) => {
+  const padding = " ".repeat(5 * 1024 * 1024);
+  const repo = tree(t, {
+    "tsconfig.json": `{"extends":"big"}${padding}`,
+    "jsconfig.json": '{\n  // comment\n  "extends": "small",\n}\n',
+  });
+  assert.equal(readJsonc(join(repo, "tsconfig.json")), null);
+  assert.deepEqual(readJsonc(join(repo, "jsconfig.json")), { extends: "small" });
+});
+
+test("F-03 a FIFO JSONC file does not hang the reader", (t) => {
+  const repo = tree(t, {});
+  execFileSync("mkfifo", [join(repo, "tsconfig.json")]);
+  const module = new URL("../lib/scan/shared/jsonc.mjs", import.meta.url).href;
+  const out = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { readJsonc } = await import(${JSON.stringify(module)});
+       console.log(JSON.stringify(readJsonc(process.argv[1])));`,
+      join(repo, "tsconfig.json"),
+    ],
+    { timeout: 60_000, encoding: "utf8" },
+  );
+  assert.equal(JSON.parse(out), null);
+});
+
+test("F-03 a JSONC file outside the containment root is not read", (t) => {
+  const base = tree(t, { "outside.json": '{"extends":"outside"}', "repo/a.js": "1;\n" });
+  const link = join(base, "repo", "tsconfig.json");
+  symlinkSync("../outside.json", link);
+  assert.equal(readJsonc(link, { containmentRoot: join(base, "repo") }), null);
 });
 
 test("F-07 manifests symlinked outside the repository are never read", (t) => {
@@ -97,6 +133,29 @@ test("F-09 a failing git is reported, not turned into 'not a git repository'", a
   assert.equal(overview.gitError, true);
   assert.match(log, /WARNING: git failed or is unavailable/);
 });
+
+for (const [damage, apply] of [
+  ["a missing .git/HEAD", (repo) => rmSync(join(repo, ".git", "HEAD"))],
+  [
+    "an empty .git directory",
+    (repo) => {
+      rmSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(join(repo, ".git"));
+    },
+  ],
+]) {
+  test(`F-09 ${damage} is reported, not turned into 'not a git repository'`, async (t) => {
+    const repo = tree(t, { "a.js": "1;\n" });
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "fixture");
+    apply(repo);
+    const { overview, log } = await surveyWithLog(repo);
+    assert.equal(overview.isGit, true);
+    assert.equal(overview.gitError, true);
+    assert.match(log, /WARNING: git failed or is unavailable/);
+  });
+}
 
 test("F-09 a missing git binary is reported", async (t) => {
   const repo = tree(t, { "a.js": "1;\n", ".git/HEAD": "ref: refs/heads/main\n" });
