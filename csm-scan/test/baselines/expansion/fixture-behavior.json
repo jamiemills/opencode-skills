@@ -10,33 +10,33 @@
   "fixtures": {
     "python": {
       "semanticSha256": "4e5c89828c2f685064d4e361504d68a888b95378333a09340908d42b9b851b74",
-      "markdownSha256": "db885cc66df859ed638017cfef9e9a044a4f4bc6ee7e28771520e924632ab39f",
+      "markdownSha256": "584bd868eb83d51a4af306b641b5270dfa83da78e05db4b9e71f7b21a4766f74",
       "expandedSemanticSha256": "230595dd36fdf73753d6aa36153663bc7bad2ecbb0ae21773b678ea73459a14a",
-      "expandedMarkdownSha256": "838b99b6fe3da0f661e1b24408223116321e73b32677613237b5524aa1ee72dc"
+      "expandedMarkdownSha256": "ab6ca3033de0619b0b182426a322edd7795445b3b497f0ac2fe2515b4058b671"
     },
     "javascript": {
       "semanticSha256": "2a32337d4cfe43172fbe35d2957fd80e8bee3f9351e5b42f5797f6e3942a6304",
-      "markdownSha256": "c8c8c2291988d3f49a12de54c5dba2237a864b1d952048ffb3ee1fc24e8da13e",
+      "markdownSha256": "0738994d25dea825f554d851ce48ff086def626f567e145d46a14ae0008506dd",
       "expandedSemanticSha256": "f58476efba4730bbfcbaf432f2ac002d640d4752e654853b61bb2db39a107165",
-      "expandedMarkdownSha256": "b9d9a29786c4957f621c72e9aa34780601b13e166675a93dc17ca8143eb29cd6"
+      "expandedMarkdownSha256": "0ea544a4cbf13ab063f91db1c6f43a2a23ac853b7f8858fe96ee8a1ffbde1a88"
     },
     "typescript": {
       "semanticSha256": "0ee8a7e482650fe409e5ef427f517b134cf440c4bcc5e9d9a024196f41a4056e",
-      "markdownSha256": "3177301fbf925f7881cfc54bc6d7875c057599ede4fc4fd02feb03eea4a4ab28",
+      "markdownSha256": "62fb31d7b68402f4379887547312d0ac186656dcd96f5271c512d50171969a9b",
       "expandedSemanticSha256": "3cd6a923ceb9c81fd70ddf7843cf13c26437fe2358241293ecfb9ee0a1c9d31b",
-      "expandedMarkdownSha256": "9cfde04c5178e208372a4a4c3a029f7a3bcbc6b9844c497d28a0e40ac625f7ed"
+      "expandedMarkdownSha256": "580f2f16a4c62f0b611ef777ce88719801c070681da1c41b32c96e2614e0fced"
     },
     "rust": {
       "semanticSha256": "7e0c69ec65c4dc80dc08951badb9d3fef9a7527052e903bc52dde3cae99140c6",
-      "markdownSha256": "7d9a1a3778e8530b5fdea42c02d4c345fe7198ba9f1d9e50e61b480142c7fa23",
+      "markdownSha256": "e0ab9f5ae4bb019a02611c09c819e6e12b82ba76e60f8dc0daba6fe36ad1c48e",
       "expandedSemanticSha256": "899fd4564dfcc53f8fb5acd76a3e77cc5094d6dd1ab8f610c312796f7a857b7d",
-      "expandedMarkdownSha256": "a7ca1cb588e750175ef4072e52380ac5f01193bf13cb18d800d74feb9c17d374"
+      "expandedMarkdownSha256": "6423e2aaec7d11980444b9ad0d9d78a47a965383034c0843f916cfb5b5d8d4ec"
     },
     "shell": {
       "semanticSha256": "691e01ae9212739dd65358387883cc2b3382f76124950db1e880fc622151c428",
-      "markdownSha256": "adf3577e089625b63f9ac18386e18f4b8ecb2098e8124b2e14f9289b98d0eb7e",
+      "markdownSha256": "175fcb95b57cd08a27ff5a1c7cdec3b738ff8d946b1025ab0bfb92823c20440a",
       "expandedSemanticSha256": "90d08ec083cd2766f687dd92b4c359306c932ebf3fea7668fe4546f0ac56b539",
-      "expandedMarkdownSha256": "99514fa373f8fbea50ecffb49d0ebdf6a9fe377833b89e3c5c13742bdb87dd4d"
+      "expandedMarkdownSha256": "d05701af9abba34d38f0d817e32aef754d0b084f0a61cb580cbb4dee5e8c3744"
     }
   }
 }
