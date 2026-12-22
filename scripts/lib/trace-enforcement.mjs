@@ -1,7 +1,8 @@
 "use strict";
 
 // T003 (pure policy): decide whether a run's missing trace is a failure. Kept
-// dependency-free and (apart from that warning) side-effect-free so it is trivially unit-tested.
+// dependency-free so it is trivially unit-tested. Its one side effect is the
+// warning printed for an unrecognised CSM_TRACE_ENFORCE value.
 //
 // Policy precedence (a repo-controlled config file must NEVER be able to force
 // enforcement off):
