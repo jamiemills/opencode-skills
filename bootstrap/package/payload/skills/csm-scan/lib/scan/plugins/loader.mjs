@@ -1,6 +1,7 @@
 import { lstat, opendir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { assertNoSymlinkComponents } from "../../../../../lib/durable-json/index.mjs";
 import { PLUGIN_LIMITS, PluginSchemaError, validatePlugins } from "./schema.mjs";
 
 export class PluginLoaderError extends TypeError {
@@ -130,12 +131,20 @@ export async function loadPlugins({ skillRoot } = {}) {
   ) {
     fail("INVALID_ROOT", "skillRoot must be a normalized absolute path");
   }
-  await directory(skillRoot, "skill root");
+  // The durable-file library's path policy: only a root-owned system symlink
+  // directly under "/" (macOS /var, /tmp, /etc) is followed on the way to the
+  // skill root. Below the resolved root, every symlink is refused.
+  try {
+    await assertNoSymlinkComponents(skillRoot);
+  } catch (error) {
+    if (error?.code === "symlink") fail("SYMLINK", "skill root must not traverse symbolic links");
+    fail("FILESYSTEM", "skill root could not be inspected");
+  }
   const realSkillRoot = await canonical(skillRoot, "skill root");
-  if (realSkillRoot !== skillRoot) fail("SYMLINK", "skill root must not traverse symbolic links");
+  await directory(realSkillRoot, "skill root");
 
-  const pluginsRoot = join(skillRoot, "plugins");
-  ensureDirect(skillRoot, pluginsRoot, "plugin root");
+  const pluginsRoot = join(realSkillRoot, "plugins");
+  ensureDirect(realSkillRoot, pluginsRoot, "plugin root");
   let pluginsInfo;
   try {
     pluginsInfo = await lstat(pluginsRoot);

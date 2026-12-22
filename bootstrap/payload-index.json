@@ -1928,8 +1928,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/plugins/loader.mjs",
-        "sha256": "259092ce3d302c684adf4f338d2b4b45fe1929c59eea264afbeddf2bc3fdd435",
-        "bytes": 6373,
+        "sha256": "772507ffaeeea2baaa0fb80992fada066a2fbb2471bb526f8706324a6ea61edd",
+        "bytes": 6838,
         "mode": "0644"
       },
       {
