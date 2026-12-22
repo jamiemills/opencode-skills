@@ -188,6 +188,31 @@ test("G1-06: ALTER TABLE ADD CONSTRAINT / ADD COLUMN (pg_dump and Prisma style)"
   );
 });
 
+test("G1-06: ALTER TABLE ADD of a constraint never records a column", () => {
+  const forms = [
+    "ADD CONSTRAINT q UNIQUE USING INDEX ix",
+    "ADD CONSTRAINT p PRIMARY KEY USING INDEX ix",
+    "ADD CONSTRAINT nn NOT NULL a",
+    "ADD CONSTRAINT [DF_Orders_Status] DEFAULT ((0)) FOR [Status]",
+    "ADD CONSTRAINT df$x DEFAULT 0 FOR a",
+    "ADD CONSTRAINT q SOMETHING_NEW (a)",
+    "ADD DEFAULT ((0)) FOR [Id]",
+    "ADD PRIMARY KEY USING INDEX ix",
+    "ADD UNIQUE USING INDEX ix",
+    "ADD NOT NULL a",
+    "ADD FULLTEXT (a)",
+    "ADD SPATIAL (a)",
+    "ADD (CONSTRAINT df DEFAULT 0 FOR a)",
+  ];
+  for (const form of forms) {
+    const result = extract("a.sql", `ALTER TABLE [dbo].[Orders] ${form};`);
+    assert.deepEqual(signatures(result, "field"), [], form);
+  }
+  // Quoted identifiers that spell a keyword are still columns.
+  const quoted = extract("a.sql", 'ALTER TABLE t ADD "default" int, ADD [unique] int;');
+  assert.deepEqual(signatures(quoted, "field"), ["t:default", "t:unique"]);
+});
+
 test("G1-06: CREATE TABLE modifiers, CREATE INDEX variants and bare REFERENCES", () => {
   const result = extract(
     "a.sql",
@@ -221,6 +246,24 @@ test("G1-06: tables inside dollar-quoted bodies are not reported as tables", () 
     result.diagnostics.map((d) => `${d.reason}@${d.line}`),
     ["UNSUPPORTED@1"],
   );
+});
+
+test("G1-06: many unmatched dollar tags are processed in linear time", () => {
+  const tags = Array.from({ length: 80_000 }, (_, i) => `$a${i}$ `).join("");
+  const started = performance.now();
+  const result = extract("a.sql", `${tags}\n;CREATE TABLE after_tags (id int);`);
+  // Linear work takes well under a second; the quadratic lookup took over 15 s.
+  assert.ok(performance.now() - started < 4_000, "dollar-tag lookup is not linear");
+  assert.deepEqual(signatures(result, "entity"), ["after_tags"]);
+});
+
+test("G1-06: a dollar body closes at the next matching tag, even an overlapping one", () => {
+  const result = extract(
+    "a.sql",
+    "SELECT $x$ $y$ $x$;\nSELECT $a$a$;\nSELECT $$ $z$ $$;\nCREATE TABLE real_one (id int);",
+  );
+  assert.deepEqual(signatures(result, "entity"), ["real_one"]);
+  assert.equal(lineOf(result, "real_one", "entity"), 4);
 });
 
 test("G1-06: Prisma @relation with a name or onDelete makes an edge", () => {

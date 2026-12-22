@@ -235,6 +235,25 @@ function boundedCollections(result, path) {
 
 const DOLLAR_TAG = /\$(?:[A-Za-z_]\w*)?\$/y;
 
+// Returns `closingTag(tag, from)`: the offset of the next `tag` at or after
+// `from`, or -1. Every tag position is indexed once, and `from` only grows, so
+// many unmatched tags stay linear instead of each searching to the end.
+function dollarTagIndex(source) {
+  const positions = new Map();
+  for (let at = source.indexOf("$"); at !== -1; at = source.indexOf("$", at + 1)) {
+    DOLLAR_TAG.lastIndex = at;
+    const tag = DOLLAR_TAG.exec(source)?.[0];
+    if (!tag) continue;
+    if (!positions.has(tag)) positions.set(tag, { offsets: [], next: 0 });
+    positions.get(tag).offsets.push(at);
+  }
+  return (tag, from) => {
+    const entry = positions.get(tag);
+    while (entry.next < entry.offsets.length && entry.offsets[entry.next] < from) entry.next++;
+    return entry.offsets[entry.next] ?? -1;
+  };
+}
+
 // Comments and dollar-quoted bodies are blanked but keep their newlines, so
 // offsets in the result still resolve to the original source lines.
 // `hiddenDdl` lists the offsets of skipped bodies that mention table DDL.
@@ -244,6 +263,7 @@ function stripSqlComments(text) {
   let out = "";
   let inQuote = null;
   let escaped = false;
+  const closingTag = dollarTagIndex(source);
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
     if (inQuote) {
@@ -267,7 +287,7 @@ function stripSqlComments(text) {
     if (c === "$" && !/[\w$]/.test(source[i - 1] ?? "")) {
       DOLLAR_TAG.lastIndex = i;
       const tag = DOLLAR_TAG.exec(source)?.[0];
-      const end = tag ? source.indexOf(tag, i + tag.length) : -1;
+      const end = tag ? closingTag(tag, i + tag.length) : -1;
       if (end !== -1) {
         const body = source.slice(i + tag.length, end);
         if (/\b(?:CREATE|ALTER)\s+(?:[A-Za-z]+\s+){0,4}?TABLE\b/i.test(body)) {
@@ -430,6 +450,8 @@ const SQL = Object.freeze({
   plainIndex: sqlRe(
     String.raw`^(FULLTEXT\s+|SPATIAL\s+)?(KEY|INDEX)(?![\w.])(?:\s+(?!USING\b)(NAME))?(?:\s+USING\s+\w+)?\s*\(`,
   ),
+  otherConstraint:
+    /^(?:(?:CONSTRAINT|UNIQUE|DEFAULT|PRIMARY\s+KEY|NOT\s+NULL)\b|CHECK\s*\(|EXCLUDE\s*(?:USING\b|\())/i,
   like: sqlRe(String.raw`^LIKE\s+NAME(?:\s+(?:INCLUDING|EXCLUDING)\s+\w+)*$`),
   column: sqlRe(String.raw`^(NAME)\s+([\s\S]+)$`),
   references: sqlRe(String.raw`\bREFERENCES\s+(NAME)`),
@@ -540,7 +562,9 @@ function extractSql(text, path) {
       emitRelation(table, target, line);
       return;
     }
-    if (/^(?:CONSTRAINT\b|CHECK\s*\(|EXCLUDE\s*(?:USING\b|\())/i.test(core)) return;
+    // A constraint form not recognised above is dropped, never read as a column:
+    // anything named, or led by an unquoted constraint keyword.
+    if (named || SQL.otherConstraint.test(core)) return;
     if (/^PERIOD\s+FOR\b/i.test(core) || SQL.like.test(core)) return;
     const plain = core.match(SQL.plainIndex);
     if (plain && (plain[1] !== undefined || !SQL_TYPE_NAMES.test(plain[3] ?? ""))) {
@@ -556,6 +580,8 @@ function extractSql(text, path) {
     const columnName = sqlName(columnMatch[1]);
     if (columnName === null) return;
     const rest = columnMatch[2];
+    // No type starts with a parenthesis (`FULLTEXT (a)`, `SPATIAL (a)`).
+    if (rest.startsWith("(")) return;
     const bare = rest.replace(/'(?:[^']|'')*'/g, "''");
     push(
       "field",
