@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { lstatSync, readdirSync, readlinkSync } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { createArtifactResolver } from "../lib/artifact-resolver/index.mjs";
+import * as durable from "../lib/durable-json/index.mjs";
+import { digest, loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
+
+const { O_RDONLY } = (await import("node:fs")).constants;
+const schemaRegistry = await loadSchemaRegistry();
+const artifactRecord = {
+  schema: "csm-artifact/1",
+  artifact: {
+    artifactId: "art-portability",
+    kind: "resolver.portability",
+    owner: "csm-test",
+    runId: "run-portability",
+    digest: digest({ portability: true }),
+    createdAt: "2026-08-25T00:00:00.000Z",
+    revision: 1,
+  },
+  contentType: "application/json",
+  location: "artifact.json",
+  lifecycleStatus: "completed",
+};
+
+// Deliberately NOT realpath'd: on macOS os.tmpdir() sits behind /var -> /private/var.
+const scratch = () => mkdtemp(join(tmpdir(), "csm-durable-portability-"));
+const deadOwner = () =>
+  `${JSON.stringify({ pid: 2147483647, token: "dead", createdAt: "2000-01-01T00:00:00.000Z" })}\n`;
+
+function resolver(root) {
+  return createArtifactResolver({ root, schemaRegistry, owner: "csm-test", migrationMode: true });
+}
+
+test("C-01: durable read, append and lock release work without Linux /proc", async () => {
+  const directory = await realpath(await scratch());
+  const value = join(directory, "value.json");
+  await writeFile(value, '{"ok":true}\n');
+  assert.deepEqual(await durable.readDurableJson(value, { root: directory }), { ok: true });
+  const log = join(directory, "events.jsonl");
+  await durable.appendDurableJsonLine(log, { n: 1 });
+  await durable.appendDurableJsonLine(log, { n: 2 });
+  assert.equal(await readFile(log, "utf8"), '{"n":1}\n{"n":2}\n');
+  const lock = await durable.acquireLock(join(directory, "state.lock"));
+  await lock.release();
+  assert.deepEqual((await readdir(directory)).toSorted(), ["events.jsonl", "value.json"]);
+});
+
+test("C-01: the artifact resolver resolves and discovers regular files", async () => {
+  const root = await realpath(await scratch());
+  await mkdir(join(root, "nested"));
+  await writeFile(join(root, "nested", "artifact.json"), JSON.stringify(artifactRecord));
+  const resolved = await resolver(root).resolve("nested/artifact.json");
+  assert.equal(resolved.status, "resolved", JSON.stringify(resolved));
+  const found = await resolver(root).discover();
+  assert.equal(found.status, "resolved", JSON.stringify(found));
+  assert.deepEqual(
+    found.artifacts.map(({ path }) => path),
+    ["nested/artifact.json"],
+  );
+});
+
+function topLevelSystemSymlink() {
+  return readdirSync("/")
+    .map((name) => `/${name}`)
+    .find((path) => {
+      try {
+        const info = lstatSync(path);
+        return info.isSymbolicLink() && info.uid === 0 && readlinkSync(path).length > 0;
+      } catch {
+        return false;
+      }
+    });
+}
+
+test("L-04: a root-owned top-level system symlink is tolerated", async (t) => {
+  const link = topLevelSystemSymlink();
+  if (!link) return t.skip("no top-level system symlink on this host");
+  await durable.assertNoSymlinkComponents(join(link, "csm-absent-leaf"), {
+    allowMissingLeaf: true,
+  });
+});
+
+test("L-04: durable JSON and resolver work below the platform temp directory", async () => {
+  const directory = await scratch();
+  const path = join(directory, "value.json");
+  await durable.writeDurableJson(path, { ok: 1 }, { root: directory });
+  assert.deepEqual(await durable.readDurableJson(path, { root: directory }), { ok: 1 });
+  await writeFile(join(directory, "artifact.json"), JSON.stringify(artifactRecord));
+  const resolved = await resolver(directory).resolve("artifact.json");
+  assert.equal(resolved.status, "resolved", JSON.stringify(resolved));
+});
+
+test("L-04: user-controllable symlinks are still refused at every depth", async () => {
+  const directory = await scratch();
+  await mkdir(join(directory, "real"));
+  await writeFile(join(directory, "real", "value.json"), "{}\n");
+  await symlink(join(directory, "real"), join(directory, "dirlink"));
+  await symlink(join(directory, "real", "value.json"), join(directory, "leaf.json"));
+  for (const path of [join(directory, "dirlink", "value.json"), join(directory, "leaf.json")]) {
+    await assert.rejects(() => durable.readDurableJson(path), { code: "symlink" });
+    await assert.rejects(() => durable.appendDurableJsonLine(path, {}), { code: "symlink" });
+    await assert.rejects(() => durable.acquireLock(path), { code: "symlink" });
+  }
+  const linkedRoot = await resolver(join(directory, "dirlink")).resolve("value.json");
+  assert.equal(linkedRoot.code, "symlink");
+});
+
+test("L-04: only root-owned entries of an unwritable filesystem root are trusted", () => {
+  const root = { uid: 0, mode: 0o40755 };
+  const link = { uid: 0 };
+  const trusted = durable.isTrustedSystemSymlink;
+  assert.equal(trusted("/tmp", link, root), true);
+  assert.equal(trusted("/tmp", { uid: 501 }, root), false);
+  assert.equal(trusted("/home/user/link", link, root), false);
+  assert.equal(trusted("/tmp", link, { uid: 501, mode: 0o40755 }), false);
+  assert.equal(trusted("/tmp", link, { uid: 0, mode: 0o40777 }), false);
+});
+
+test("symlink swapped in after validation is refused by the open itself", async () => {
+  const directory = await realpath(await scratch());
+  await mkdir(join(directory, "real"));
+  await writeFile(join(directory, "real", "value.json"), "{}\n");
+  await symlink(join(directory, "real"), join(directory, "swapped"));
+  await symlink("value.json", join(directory, "real", "leaf.json"));
+  for (const path of [
+    resolve(directory, "swapped", "value.json"),
+    resolve(directory, "real", "leaf.json"),
+  ])
+    await assert.rejects(() => durable.openContained(path, O_RDONLY), { code: "symlink" });
+  const handle = await durable.openContained(join(directory, "real", "value.json"), O_RDONLY);
+  assert.equal((await handle.stat()).ino, (await lstat(join(directory, "real", "value.json"))).ino);
+  await handle.close();
+});
+
+test("C-03: concurrent contenders reclaiming one dead lock yield exactly one holder", async () => {
+  const directory = await realpath(await scratch());
+  for (let trial = 0; trial < 40; trial += 1) {
+    const path = join(directory, `trial-${trial}.lock`);
+    await writeFile(path, deadOwner());
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, () => durable.acquireLock(path)),
+    );
+    const held = results.filter((result) => result.status === "fulfilled");
+    assert.equal(held.length, 1, `trial ${trial}: ${held.length} holders`);
+    for (const result of results)
+      if (result.status === "rejected") assert.equal(result.reason.code, "durable-locked");
+    await held[0].value.release();
+  }
+});
+
+test("C-03: a reclaimer that died holding its ticket does not wedge the lock", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "state.lock");
+  await writeFile(path, deadOwner());
+  await writeFile(await durable.reclaimTicketPath(path, 0), deadOwner());
+  const lock = await durable.acquireLock(path);
+  await lock.release();
+  assert.deepEqual(
+    (await readdir(directory)).filter((name) => !name.includes(".abandoned-")),
+    [],
+  );
+});
+
+test("C-13: an ownerless lock left by a crash ages out by mtime", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "state.lock");
+  await writeFile(path, "");
+  await assert.rejects(() => durable.acquireLock(path, { staleMs: 60_000 }), {
+    code: "durable-locked",
+  });
+  await utimes(path, new Date(0), new Date(0));
+  const lock = await durable.acquireLock(path, { staleMs: 60_000 });
+  await lock.release();
+});
+
+test("C-14: concurrent appends all land", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "events.jsonl");
+  await Promise.all(
+    Array.from({ length: 20 }, (_, n) => durable.appendDurableJsonLine(path, { n })),
+  );
+  const records = await durable.readJsonLines(path);
+  assert.deepEqual(
+    records.map(({ n }) => n).toSorted((a, b) => a - b),
+    Array.from({ length: 20 }, (_, n) => n),
+  );
+});
+
+test("C-14: an append waits for a live lock holder, then gives up with durable-locked", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "events.jsonl");
+  const holder = await durable.acquireLock(`${path}.append-lock`);
+  await assert.rejects(() => durable.appendDurableJsonLine(path, { n: 0 }, { waitMs: 50 }), {
+    code: "durable-locked",
+  });
+  const pending = durable.appendDurableJsonLine(path, { n: 1 });
+  setTimeout(() => holder.release(), 100);
+  await pending;
+  assert.equal(await readFile(path, "utf8"), '{"n":1}\n');
+});
+
+test("C-14: an append never concatenates onto a torn tail", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "torn.jsonl");
+  const torn = '{"n":1}\n{"n":2';
+  await writeFile(path, torn);
+  await assert.rejects(() => durable.appendDurableJsonLine(path, { n: 3 }), {
+    code: "partial-tail",
+  });
+  assert.equal(await readFile(path, "utf8"), torn);
+  assert.deepEqual(await durable.readJsonLines(path, { recoverPartialTail: true }), [{ n: 1 }]);
+});
+
+test("C-12b: a refused exclusive write leaves no copy of the rejected content", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "value.txt");
+  await durable.atomicWrite(path, "secret-content", { exclusive: true });
+  await assert.rejects(() => durable.atomicWrite(path, "secret-content", { exclusive: true }), {
+    code: "EEXIST",
+  });
+  assert.deepEqual(await readdir(directory), ["value.txt"]);
+});
