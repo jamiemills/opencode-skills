@@ -245,3 +245,60 @@ test("W22: multi-line GitLab stages and compose depends_on flow lists are joined
   assert.deepEqual(f.ci.find((c) => c.platform === "GitLab CI").stages, ["build", "test"]);
   assert.deepEqual(f.dockerCompose.services[0].dependencies.web, ["db", "cache"]);
 });
+
+test("X-G2b-3: uses: text inside a block scalar is not an action pin", async () => {
+  const headers = ["|", ">", "|-", ">+", "|2", "|2-", "|-2 # c", "!!str |"];
+  for (const header of headers) {
+    const f = await scanFiles({
+      ".github/workflows/a.yml": `on: push
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: ${header}
+          cat <<EOF
+          uses: evil/x@v1
+          - uses: evil/y@v1
+
+          uses: pypa/gh-action-pypi-publish@release/v1
+          EOF
+      - uses: a/b@${SHA} # v1.2.3
+      - name: n
+        with:
+          script: ${header}
+            uses: evil/z@v1
+        uses: c/d@v2 # v2
+  call:
+    uses: o/r/.github/workflows/x.yml@v3
+`,
+    });
+    const workflow = github(f).workflows[0];
+    assert.deepEqual(
+      workflow.pins.map((pin) => pin.action),
+      ["a/b", "c/d", "o/r"],
+      header,
+    );
+    assert.equal(workflow.pins[0].version, "v1.2.3", header);
+    assert.equal(workflow.releasePipeline, null, header);
+  }
+});
+
+test("X-G2b-3: heredoc text does not set the publishing OIDC facts", async () => {
+  const f = await scanFiles({
+    ".github/workflows/release.yml": `name: release
+on: push
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: |
+          cat <<EOF
+          uses: pypa/gh-action-pypi-publish@v1
+            id-token: write
+          EOF
+`,
+  });
+  const release = github(f).workflows[0].releasePipeline;
+  assert.equal(release.oidc, false);
+  assert.equal(release.skipExisting, false);
+});

@@ -570,9 +570,39 @@ function extractJobs(content) {
 
 // Collect every `uses:` ref line (with its trailing version comment). Both the
 // `- uses: ...` step-item form and the `uses:` property form are matched.
+// A line that opens a block scalar: `key: |`, `- >2-`, or the indicator alone.
+// The groups are the list dashes and the key, which give the parent's column.
+const BLOCK_HEADER_RE =
+  /^([ \t]*(?:-[ \t]+)*)((?:"(?:[^"\\]|\\.)*"|'[^']*'|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*):[ \t]+)?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$/;
+
+// The YAML without the bodies of block scalars, whose text is data, not keys.
+function withoutBlockScalars(content) {
+  const out = [];
+  let parent = null;
+  let previous = 0;
+  for (const line of String(content).split(/\r?\n/)) {
+    const text = line.trimStart();
+    const indent = line.length - text.length;
+    if (parent !== null && (text === "" || indent > parent)) continue;
+    parent = null;
+    out.push(line);
+    if (text === "") continue;
+    const header = BLOCK_HEADER_RE.exec(line);
+    if (header !== null) {
+      const [, lead, key] = header;
+      if (key !== undefined) parent = lead.length;
+      else if (lead.includes("-")) parent = lead.lastIndexOf("-");
+      else parent = previous;
+    }
+    previous = indent;
+  }
+  return out.join("\n");
+}
+
 function collectUsesRefs(content) {
   const refs = [];
-  for (const match of String(content).matchAll(/^\s+(?:-\s+)?uses:[ \t]*([^\n]+)$/gm)) {
+  const yaml = withoutBlockScalars(content);
+  for (const match of yaml.matchAll(/^[ \t]+(?:-[ \t]+)?uses:[ \t]*([^\n]+)$/gm)) {
     refs.push(match[1].trim());
   }
   return refs;
@@ -660,7 +690,7 @@ function detectReleasePipeline(file, content) {
   const idTokenWrite =
     (permissions &&
       (permissions["id-token"] === "write" || permissions["id-token"] === "write-all")) ||
-    /^ {2,6}id-token:[ \t]*write(?:-all)?[ \t]*$/m.test(src);
+    /^ {2,6}id-token:[ \t]*write(?:-all)?[ \t]*$/m.test(withoutBlockScalars(src));
   const oidc = idTokenWrite || /gh-action-pypi-publish/.test(usesRefs);
   const skipExisting =
     /gh-action-pypi-publish/.test(usesRefs) && /skip-existing:[ \t]*true/.test(src);
