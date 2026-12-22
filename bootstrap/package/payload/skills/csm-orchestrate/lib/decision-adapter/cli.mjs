@@ -6,11 +6,12 @@
 // (CSM_DECISION_PROVIDER, default openrouter), sends exactly one decision, and
 // prints the normalized result or failure. It never prints the API key.
 
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { createProviderRegistry } from "./providers/index.mjs";
 import { createDecisionTransport } from "./transport.mjs";
+import { redactDecisionState } from "./redaction.mjs";
 
 export const DECISION_CLI_GATE_ENV = "CSM_DECISION_CLI";
 export const DECISION_INPUT_ENV = "CSM_DECISION_INPUT";
@@ -42,7 +43,9 @@ export async function runDecisionCli({
     env,
     fetchImpl,
   });
-  const result = await transport.send(parseInput(env, argv));
+  const input = parseInput(env, argv);
+  if (input.state !== undefined) input.state = redactDecisionState(input.state, { env });
+  const result = await transport.send(input);
   const record = result.ok
     ? {
         provider: selection.id,
@@ -60,17 +63,17 @@ export async function runDecisionCli({
   return record;
 }
 
-function isDirectInvocation() {
-  const entry = process.argv[1];
-  if (typeof entry !== "string" || entry.length === 0) return false;
+// Real paths on both sides, so that a symlinked checkout runs too.
+function isMainModule() {
+  if (!process.argv[1]) return false;
   try {
-    return import.meta.url === pathToFileURL(resolve(entry)).href;
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }
 }
 
-if (isDirectInvocation() && process.env[DECISION_CLI_GATE_ENV] === "1") {
+if (isMainModule() && process.env[DECISION_CLI_GATE_ENV] === "1") {
   runDecisionCli().catch(() => {
     process.stdout.write(
       JSON.stringify({ ok: false, failure: { class: "unmapped", retryable: false } }),

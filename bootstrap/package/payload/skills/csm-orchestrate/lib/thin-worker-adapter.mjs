@@ -35,21 +35,58 @@ function killGroup(child) {
   child.kill?.("SIGKILL");
 }
 
+// A detached worker does not get the signals the parent's group gets, and would
+// outlive it, so the parent passes them on. One handler serves all workers.
+const liveWorkers = new Set();
+const PASSED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+function stopLiveWorkers() {
+  for (const stop of liveWorkers) stop();
+}
+
+function onParentSignal(name) {
+  stopLiveWorkers();
+  // With no other listener the signal would have ended the parent: let it.
+  if (process.listenerCount(name) > 1) return;
+  process.removeListener(name, onParentSignal);
+  process.kill(process.pid, name);
+}
+
+function trackWorker(stop) {
+  if (liveWorkers.size === 0) {
+    // First, so that no other listener has removed itself before the count.
+    for (const name of PASSED_SIGNALS) process.prependListener(name, onParentSignal);
+    process.on("exit", stopLiveWorkers);
+  }
+  liveWorkers.add(stop);
+  return () => {
+    liveWorkers.delete(stop);
+    if (liveWorkers.size > 0) return;
+    for (const name of PASSED_SIGNALS) process.removeListener(name, onParentSignal);
+    process.removeListener("exit", stopLiveWorkers);
+  };
+}
+
 function run(spawnFn, file, args, env, { timeoutMs, maxOutputBytes, signal }) {
   return new Promise((resolve) => {
-    const child = spawnFn(file, args, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    // The IPC channel is how the worker learns that the parent has died without
+    // being able to tell it (SIGKILL, crash).
+    const stdio = ["ignore", "pipe", "pipe", "ipc"];
+    const child = spawnFn(file, args, { env, detached: true, stdio });
     const chunks = [];
     let size = 0;
     let stderr = "";
     let stopped = null;
     let drainTimer = null;
     let settled = false;
+    let untrack = null;
     const finish = (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(drainTimer);
       signal?.removeEventListener?.("abort", onAbort);
+      untrack?.();
       child.stdout?.destroy?.();
       child.stderr?.destroy?.();
       resolve({ code, stopped, stdout: Buffer.concat(chunks).toString("utf8"), stderr });
@@ -68,6 +105,7 @@ function run(spawnFn, file, args, env, { timeoutMs, maxOutputBytes, signal }) {
     child.stderr?.on("data", (chunk) => {
       stderr = (stderr + String(chunk)).slice(-MAX_STDERR_CHARS);
     });
+    untrack = trackWorker(() => stop("cancelled"));
     const timer = setTimeout(() => stop("timeout"), timeoutMs);
     const onAbort = () => stop("cancelled");
     signal?.addEventListener?.("abort", onAbort, { once: true });

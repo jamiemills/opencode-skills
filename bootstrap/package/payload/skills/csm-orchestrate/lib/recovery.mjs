@@ -418,7 +418,18 @@ export function autonomyGate({
 }
 
 const SECRET_KEY =
-  /token|secret|passw(?:or)?d|credential|authorization|cookie|api[-_]?key|private[-_]?key|^auth$/i;
+  /token|secret|passw(?:or)?d|passphrase|(?:^|[_-])pass$|credential|authorization|cookie|api[-_]?key|private[-_]?key|^auth$/i;
+// The start of a password assignment inside a string: `password=`, `DB_PASS=`,
+// or a JSON pair such as `"passphrase":`. "bypass", "compass" and "passed" do
+// not match. Every repetition is bounded, so matching stays linear.
+const ASSIGNMENT = String.raw`(?:passw(?:or)?d|passphrase|(?<![A-Za-z])pass|[_-]pwd)(?:(?:\\{0,16}["'])?\s{0,8}=|\\{0,16}["']\s{0,8}:)\s{0,8}`;
+// The value in each way it can be written; the assignment itself is kept.
+const ASSIGNED_VALUES = [
+  String.raw`")(?:\\.|[^"\\\n]){1,4096}`,
+  String.raw`')[^'\n]{1,4096}`,
+  String.raw`\\{1,16}["'])[^"'\\\n]{1,4096}`,
+  String.raw`)[^\s"'\\&;]{1,4096}`,
+].map((value) => new RegExp(`(${ASSIGNMENT}${value}`, "gi"));
 // Credential shapes that can sit inside an otherwise harmless string.
 const SECRET_SHAPES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
@@ -434,11 +445,19 @@ const SECRET_SHAPES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /(?<=:\/\/[^/\s:@]{1,256}:)[^/\s@]{1,512}(?=@)/g,
 ];
+// Shapes whose first group is context to keep.
+const PREFIXED_SHAPES = [
+  // Also inside escaped JSON, where the quotes carry backslashes.
+  /(authorization(?:\\{0,16}["'])?\s{0,8}[:=]\s{0,8}(?:\\{0,16}["'])?Basic\s{1,8})[A-Za-z0-9+/=_-]{8,}/gi,
+  ...ASSIGNED_VALUES,
+];
 
 export function redactTraceValue(value, key = "") {
   if (SECRET_KEY.test(key)) return "[REDACTED]";
-  if (typeof value === "string")
-    return SECRET_SHAPES.reduce((text, shape) => text.replace(shape, "[REDACTED]"), value);
+  if (typeof value === "string") {
+    const bare = SECRET_SHAPES.reduce((text, shape) => text.replace(shape, "[REDACTED]"), value);
+    return PREFIXED_SHAPES.reduce((text, shape) => text.replace(shape, "$1[REDACTED]"), bare);
+  }
   if (Array.isArray(value)) return value.map((item) => redactTraceValue(item));
   if (value && typeof value === "object")
     return Object.fromEntries(
