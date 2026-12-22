@@ -52,7 +52,8 @@ async function noSymlink(path, label, { mustExist = true } = {}) {
   try {
     absolute = await assertNoSymlinkComponents(path, { allowMissingLeaf: !mustExist });
   } catch (error) {
-    if (error.code === "symlink") throw new TypeError(`${label} symlink is not allowed`);
+    if (error.code === "symlink")
+      throw new TypeError(`${label} symlink is not allowed`, { cause: error });
     throw error;
   }
   try {
