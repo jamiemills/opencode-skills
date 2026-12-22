@@ -121,6 +121,35 @@ test("G1-12 HTTP client calls are not server routes", () => {
   assert.deepEqual(of(result, "route"), []);
 });
 
+test("G1-12 type-annotated HTTP client bindings are not server routes", () => {
+  for (const annotation of [
+    "AxiosInstance",
+    "AxiosInstance | null",
+    'import("axios").AxiosInstance',
+    "ReturnType<typeof axios.create>",
+    "Wrapper<Map<string, number>>",
+  ]) {
+    const result = run(
+      "src/client.ts",
+      `import axios from 'axios';\nexport const api: ${annotation} = axios.create({});\nexport const g = () => api.get('/users', { params: {} });\nexport const p = (d) => api.post('/users', d);\n`,
+    );
+    assert.deepEqual(of(result, "route"), [], annotation);
+  }
+  const field = run(
+    "src/service.ts",
+    "class S {\n  private readonly api?: AxiosInstance = axios.create({});\n  f(d) { return this.api.post('/users', d); }\n}\n",
+  );
+  assert.deepEqual(of(field, "route"), []);
+  const parameter = run(
+    "src/factory.ts",
+    "export function f(base: string, api: AxiosInstance = axios.create({})) {\n  return api.post('/users', base);\n}\n",
+  );
+  assert.deepEqual(of(parameter, "route"), []);
+  timed("src/a.ts", `a:${" ".repeat(80_000)},`, 2000);
+  timed("src/b.ts", `${"a: b ".repeat(40_000)}`, 2000);
+  timed("src/c.ts", `a: B${" ".repeat(80_000)},`, 2000);
+});
+
 test("G1-12 Express router idioms", () => {
   const result = run(
     "src/routes.js",
@@ -209,6 +238,17 @@ test("G1-13 GraphQL roots with implements and several fields per line", () => {
   assert.equal(id.line, 5);
   const unknown = run("b.graphql", "type Query implements\n");
   assert.ok(reasons(unknown).length > 0);
+});
+
+test("G1-13 GraphQL implements clause without a body does not backtrack", () => {
+  // A valid body-less extension. Long enough to take seconds if a name can be split.
+  const name = "NodeInterfaceProviderServi";
+  const result = timed(
+    "a.graphql",
+    `type Query { a: Int }\nextend type Query implements ${name}\n`,
+    500,
+  );
+  assert.deepEqual(of(result, "rpc"), ["graphql:query:a"]);
 });
 
 test("G1-13 protobuf ignores commented-out declarations and reports true lines", () => {

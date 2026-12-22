@@ -924,7 +924,7 @@ function extractGraphQl({ text, path }) {
   const pairs = bracketPairs(source, []);
   const roots = braceBlocks(
     source,
-    /^[ \t]*(?:extend\s+)?type\s+(Query|Mutation|Subscription)\b(?:\s+implements(?:\s*[&,]?\s*(?!implements\b)[A-Za-z_]\w*)+?)?(?:\s*@\w+(?:\s*\([^()]*\))?)*\s*\{/gm,
+    /^[ \t]*(?:extend\s+)?type\s+(Query|Mutation|Subscription)\b(?:\s+implements(?:[\s&,]+(?!implements\b)[A-Za-z_]\w*)+)?(?:\s*@\w+(?:\s*\([^()]*\))?)*\s*\{/gm,
     [],
     pairs,
   );
@@ -1032,8 +1032,10 @@ function optionalVariants(pathValue, limit = 4) {
 // Names bound to HTTP clients: their `.get('/x')` is a request, not a route.
 function httpClientNames(source, spans) {
   const names = new Set(["axios"]);
+  // The optional TypeScript annotation excludes `:`, `,`, `=` and `(` outside
+  // `<...>` and `import(...)`, so a scan stops at the next binding.
   const binding =
-    /(?<![\w$])([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:axios|ky|got|wretch|ofetch|superagent)\s*\.\s*(?:create|extend|agent|url)\s*\(/g;
+    /(?<![\w$])([A-Za-z_$][\w$]*)(?:\s*[?!]?:(?:[^=;,:(){}<>\n]|<(?:[^<>=;\n]|<[^<>=;\n]*>)*>|import\([^()\n]*\))+=|\s*=)\s*(?:await\s+)?(?:axios|ky|got|wretch|ofetch|superagent)\s*\.\s*(?:create|extend|agent|url)\s*\(/g;
   for (const match of matchesIn(source, binding, spans)) names.add(match[1]);
   return names;
 }
