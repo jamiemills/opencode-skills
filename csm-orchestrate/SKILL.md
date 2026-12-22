@@ -57,8 +57,13 @@ approach, an explicitly injected executor, capability metadata, and edge-bound a
   approved, unexpired, matching the skill digest, binding and scope, and used
   once.
 - A run `BLOCKED` with `agent-session-required` by the built-in handler started
-  nothing and can be resumed under the same run ID with `--resume`; a session
-  that ran and ended blocked or failed stays `durable-terminal-child`.
+  no session for the blocked step and can be resumed under the same run ID with
+  `--resume`. On `--approach` runs, a session that ran and ended blocked or
+  failed stays `durable-terminal-child`. The driver's `--plan` and `--request`
+  routes do not go through `orchestrate()`: there `--resume` runs a failed
+  session again (new workspace-writing work) and needs an approval with a new
+  `approvalId`; a used one is refused with `approval-consumed` (see
+  `docs/autonomy-guide.md`, "Plan/request bypass approvals").
 - Sibling skills retain their own lifecycle, artifacts, permissions, and side
   effect authority. The coordinator records references and receipts only.
 - Technical, functional, adversarial, and mandatory final review gates run

@@ -566,7 +566,7 @@ Use exact pins for root gate tooling and review compatible ranges for ordinary b
 
 Check the runtime's discovery directory and reload it after installation. Repository dependencies and skill discovery are separate setup steps.
 
-`agent-session-required` means a route needs an agent running the skill's lifecycle. The CLI currently provides that execution path for `csm-build` when its environment gate, agent CLI, worktree, and approvals are configured. Other classified request routes remain blocked at this CLI boundary. A run blocked this way started nothing and can be resumed under the same run ID with `--resume`; a session that ran and ended blocked or failed stays `durable-terminal-child`. See [advanced use](#advanced-use).
+`agent-session-required` means a route needs an agent running the skill's lifecycle. The CLI currently provides that execution path for `csm-build` when its environment gate, agent CLI, worktree, and approvals are configured. Other classified request routes remain blocked at this CLI boundary. A run blocked this way started no session for the blocked step and can be resumed under the same run ID with `--resume`. After a session has run and ended blocked or failed, the routes differ. An `--approach` run stays `durable-terminal-child`. With `--plan` or `--request`, `--resume` runs the failed session again, which is new workspace-writing work, and needs an approval with a new `approvalId`; a used one is refused with `approval-consumed` (see [plan/request bypass approvals](docs/autonomy-guide.md#planrequest-bypass-approvals)). See [advanced use](#advanced-use).
 
 </details>
 

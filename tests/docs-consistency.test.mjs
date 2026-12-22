@@ -21,6 +21,8 @@ import {
   DEFAULT_PUBLISH_TIMEOUT_MS,
 } from "../csm-orchestrate/lib/verified-sandbox-runtime.mjs";
 import { createNormsArtifact, NORMS_PRODUCER_DESCRIPTOR } from "../csm-scan/lib/scan/norms.mjs";
+import { redactArtifactValue } from "../csm-scan/lib/scan/shared/privacy.mjs";
+import { SECRET_TOKEN_FAMILIES } from "../csm-scan/lib/scan/shared/token-families.mjs";
 import { writeNormsArtifact } from "../csm-scan/lib/scan/write.mjs";
 import { createArtifactResolver } from "../lib/artifact-resolver/index.mjs";
 import { loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
@@ -538,4 +540,58 @@ test("G107/browse-adapter-raw-file: the binding contract is documented", () => {
     /`capture` and `readLog` bindings must return a descriptor whose `path` and `digest`[^.]*JSON artifact wrapper[^.]*resolver root/,
     /`sourceDigest`[^.]*raw file/,
   );
+});
+
+test("X3-ORCH-1: durable-terminal-child is an --approach statement", () => {
+  for (const rel of ["README.md", "csm-orchestrate/SKILL.md"]) {
+    has(
+      rel,
+      /`--approach`[^.]*`durable-terminal-child`/,
+      /`--plan`[^.]*`--request`[^.]*`--resume`[^.]*again[^.]*new `approvalId`[^.]*`approval-consumed`/,
+    );
+    lacks(rel, /`--resume`; a session that ran and ended/);
+  }
+  has("README.md", /\]\(docs\/autonomy-guide\.md#planrequest-bypass-approvals\)/);
+});
+
+const familiesMatching = (text) =>
+  SECRET_TOKEN_FAMILIES.filter((f) => f.re.test(text)).map((f) => f.name);
+
+test("X3-ORCH-2: the command-line password limits match the redactor", () => {
+  has(
+    "csm-scan/SKILL.md",
+    /`mysql -p<password>` and `--password=<value>` are redacted whatever follows/,
+    /unquoted word of letters followed by another word.*?such a password can remain in NORMS\.json/,
+    /only if the text also matches a token family/,
+  );
+  lacks("csm-scan/SKILL.md", /but are not reported as security findings/);
+
+  const pw = "hunter";
+  for (const text of [
+    `tool --password ${pw} extra`,
+    `tool --password ${pw} > log`,
+    `tool --password ${pw} # note`,
+    ...[".", ",", ":", "/", "?"].map((c) => `tool --password ${pw}${c}x extra`),
+    `tool --password "$${pw}"`,
+    `mysql -p$${pw}`,
+    `tool --password -${pw}1`,
+    `tool --password {${pw}1}`,
+  ])
+    assert.equal(redactArtifactValue(text), text);
+  // An unquoted value stops at these, and a quoted one at the next quote.
+  for (const stop of Array.from("()<>\"'`"))
+    assert.ok(redactArtifactValue(`tool --password ${pw}1${stop}tail`).includes(`${stop}tail`));
+  assert.ok(redactArtifactValue(`tool --password "${pw}\\"tail"`).includes("tail"));
+  for (const text of [
+    `mysql -p${pw} db`,
+    `tool --password=${pw} extra`,
+    `tool --password "${pw}" extra`,
+    ...Array.from("1!@#%^*+=~_").map((c) => `tool --password ${pw}${c}x extra`),
+    ...["", ";ls", " && ls", " | x", " --host h", " -h"].map((t) => `tool --password ${pw}${t}`),
+  ])
+    assert.ok(!redactArtifactValue(text).includes(pw), `expected redacted: ${text}`);
+
+  const long = "Abcdefghijklmnop";
+  assert.deepEqual(familiesMatching(`tool --password "${long}"`), ["Generic Token"]);
+  assert.deepEqual(familiesMatching(`tool --password ${pw}1`), []);
 });
