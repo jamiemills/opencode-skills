@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 
-import { assertLegacyPrivacySafe } from "./shared/privacy.mjs";
+import {
+  assertArtifactRedacted,
+  assertLegacyPrivacySafe,
+  redactArtifactValue,
+} from "./shared/privacy.mjs";
+import { compareAscii } from "./contracts/evidence.mjs";
 import { DIMENSION_REGISTRY } from "./registry/dimensions.mjs";
 import { loadSchemaRegistry } from "../../../../lib/schema-runtime/index.mjs";
 
@@ -52,7 +57,8 @@ function pluginRecords(repos) {
     }
   }
   records.sort((a, b) =>
-    `${a.plugin}\0${a.dimension}\0${canonicalize(a.observation)}`.localeCompare(
+    compareAscii(
+      `${a.plugin}\0${a.dimension}\0${canonicalize(a.observation)}`,
       `${b.plugin}\0${b.dimension}\0${canonicalize(b.observation)}`,
     ),
   );
@@ -63,7 +69,7 @@ function pluginRecords(repos) {
     grouped.set(record.plugin, list);
   }
   return [...grouped]
-    .toSorted(([a], [b]) => a.localeCompare(b))
+    .toSorted(([a], [b]) => compareAscii(a, b))
     .map(([id, observations]) => ({ id, observations }));
 }
 
@@ -92,13 +98,16 @@ export function createNormsArtifact(
         coverage: entry.coverage,
         findings: entry.findings ?? {},
       }));
-      return { source, dimensions, sourceOrder };
+      // F-02/F-08: redact before anything is ordered or digested.
+      const safe = redactArtifactValue({ source, dimensions }, { dropKeys: ["_repoPath"] });
+      return { ...safe, sourceOrder };
     })
     .toSorted(
       (a, b) =>
-        `${a.source.name}\0${a.source.rootIdentity}`.localeCompare(
+        compareAscii(
+          `${a.source.name}\0${a.source.rootIdentity}`,
           `${b.source.name}\0${b.source.rootIdentity}`,
-        ) || canonicalize(a).localeCompare(canonicalize(b)),
+        ) || compareAscii(canonicalize(a), canonicalize(b)),
     )
     .map((repository, order) => ({ ...repository, source: { ...repository.source, order } }));
   const artifact = {
@@ -108,7 +117,7 @@ export function createNormsArtifact(
     provenance: { producer: "csm-scan", producerRevision, generated: findings.generated },
     source: { repositoryCount: repositories.length },
     repositories: repositories.map(({ sourceOrder: _sourceOrder, ...repository }) => repository),
-    plugins: pluginRecords(findings.repos),
+    plugins: redactArtifactValue(pluginRecords(findings.repos)),
     privacy: {
       status: "passed",
       outcomes: [
@@ -117,12 +126,16 @@ export function createNormsArtifact(
         { scope: "global-snapshot", status: "passed" },
       ],
     },
-    crossObservations: repositories
-      .flatMap(({ sourceOrder }) => findings.repos[sourceOrder].crossObservations ?? [])
-      .toSorted((a, b) => canonicalize(a).localeCompare(canonicalize(b))),
-    global: findings.global ?? null,
+    crossObservations: redactArtifactValue(
+      repositories.flatMap(
+        ({ sourceOrder }) => findings.repos[sourceOrder].crossObservations ?? [],
+      ),
+    ).toSorted((a, b) => compareAscii(canonicalize(a), canonicalize(b))),
+    global: redactArtifactValue(findings.global ?? null),
   };
   assertLegacyPrivacySafe(artifact);
+  // `privacy.status: "passed"` is only ever returned after this check.
+  assertArtifactRedacted(artifact);
   artifact.artifactDigest = digest({ ...artifact, artifactDigest: null });
   return artifact;
 }
@@ -177,9 +190,14 @@ export async function createNormsEnvelope(payload) {
       producer: "csm-scan",
       producerVersion: payload.provenance.producerRevision,
       producedAt: startedAt,
-      sourceDigests: payload.repositories.map(({ source }) =>
-        digest({ name: source.name, rootIdentity: source.rootIdentity, commit: source.commit }),
-      ),
+      // Two directories of one git work tree can share name, root and commit.
+      sourceDigests: [
+        ...new Set(
+          payload.repositories.map(({ source }) =>
+            digest({ name: source.name, rootIdentity: source.rootIdentity, commit: source.commit }),
+          ),
+        ),
+      ],
     },
   };
   const registry = await loadSchemaRegistry();
@@ -204,7 +222,13 @@ export function validateNormsArtifact(artifact) {
       }
     }
   }
-  if (artifact?.privacy?.status !== "passed") errors.push("privacy");
+  let redacted = artifact?.privacy?.status === "passed";
+  try {
+    assertArtifactRedacted(artifact);
+  } catch {
+    redacted = false;
+  }
+  if (!redacted) errors.push("privacy");
   const expected = digest({ ...artifact, artifactDigest: null });
   if (artifact?.artifactDigest !== expected) errors.push("artifactDigest");
   return { valid: errors.length === 0, errors };

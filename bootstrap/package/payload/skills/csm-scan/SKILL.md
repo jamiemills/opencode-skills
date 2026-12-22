@@ -142,7 +142,7 @@ Every execution uses an exact argv array, `shell: false`, a reduced environment,
 
 ## Evidence model
 
-Every claim carries a stable claim ID, a status, a coverage state, limitations, and admissible evidence IDs (`lib/scan/contracts/dimension.mjs`, `evidence.mjs`). Statuses:
+The claim contract (`lib/scan/contracts/dimension.mjs`, `evidence.mjs`) gives a claim a stable ID, a status, a coverage state, limitations, and admissible evidence IDs. **`NORMS.json` does not carry these records**: it holds no claim IDs, evidence IDs, claim statuses, or expected-claim coverage. Its per-dimension `coverage` is the share of top-level finding fields that are not empty, so an empty field alone does not tell incomplete from absent; check the dimension's `searchSpace` and `diagnostics` where present. Expected-claim coverage totals are printed to stdout. Statuses used to compute them:
 
 | Status           | Meaning                                                                                   |
 | ---------------- | ----------------------------------------------------------------------------------------- |
@@ -157,11 +157,11 @@ Coverage counts complete eligible claims divided by all eligible claims. `not_ap
 
 ## Privacy
 
-Privacy filtering occurs **before** findings persistence, enrichment, console diagnostics, and Markdown. Output excludes emails, personal names, raw CODEOWNERS identities, raw commit subjects, absolute paths (POSIX/Windows/UNC), URL credentials/query/fragment, secrets, SARIF messages/snippets/code flows, SBOM contacts/serials/download/VCS URLs/hashes, and arbitrary result excerpts. Git contributors become aggregate counts; ownership identities become report-local opaque tokens. CLI stdout/stderr and errors pass a sanitized reporter boundary. SARIF and SBOM input is projected to bounded, identifier-only metadata. Sensitive values in scanner models, plugin observations, and the global cross-repo snapshot abort the run before the sole write.
+Privacy filtering occurs **before** findings persistence, enrichment, console diagnostics, and Markdown. Output excludes emails, personal names, raw CODEOWNERS identities, raw commit subjects, absolute paths (POSIX/Windows/UNC), URL credentials/query/fragment, secrets, SARIF messages/snippets/code flows, SBOM contacts/serials/download/VCS URLs/hashes, and arbitrary result excerpts. Git contributors become aggregate counts; ownership identities become report-local opaque tokens. CLI stdout/stderr and errors pass a sanitized reporter boundary. SARIF and SBOM input is projected to bounded, identifier-only metadata. Sensitive values in scanner models, plugin observations, and the global cross-repo snapshot abort the run before the sole write. In the ten legacy dimensions (Structure through Operations) an absolute host path quoted by repository content is redacted rather than aborting the run. Before `NORMS.json` is written, every string and key is span-redacted (secret shapes, emails, URL userinfo, query and fragment, absolute paths) and then verified; `privacy.status: "passed"` records that verification, and a residual match aborts the write. Pattern redaction cannot recognise a secret that has no known shape or label.
 
 ## Plugins
 
-Plugins are **strict declarative JSON data** loaded only from a trusted skill-local root: `<skill root>/plugins/<plugin-id>/plugin.json`. The loader enforces lexical/realpath containment, direct-child layout, symlink rejection, API-version and strict-schema validation, deterministic ordering, duplicate detection, and atomic publication. Plugin JSON may contain bounded declarative artifact rules and renderer-safe labels for the **15 provider dimensions** (all dimensions except Structure and Git). It cannot contain executable hooks, imports, commands, Markdown templates, or arbitrary paths; no plugin code is evaluated. Plugin and generic observations are merged into provider-dimension findings after the deep scans, appended after (never replacing) built-in findings, and rendered with provider provenance. Removing a plugin routes the same unknown-language repository through the **generic artifact-only fallback**, which never claims source syntax, import edges, effective runtime behavior, or first-class depth.
+Plugins are **strict declarative JSON data** loaded only from a trusted skill-local root: `<skill root>/plugins/<plugin-id>/plugin.json`. The pipeline and CLI load them on every run; an invalid plugin aborts the run before any write. The loader enforces lexical/realpath containment, direct-child layout, symlink rejection, API-version and strict-schema validation, deterministic ordering, duplicate detection, and atomic publication. Plugin JSON may contain bounded declarative artifact rules and renderer-safe labels for the **15 provider dimensions** (all dimensions except Structure and Git). It cannot contain executable hooks, imports, commands, Markdown templates, or arbitrary paths; no plugin code is evaluated. Plugin and generic observations are merged into provider-dimension findings after the deep scans, appended after (never replacing) built-in findings, and rendered with provider provenance. Removing a plugin routes the same unknown-language repository through the **generic artifact-only fallback**, which never claims source syntax, import edges, effective runtime behavior, or first-class depth.
 
 ## Standards
 
@@ -210,8 +210,8 @@ node scripts/scan.mjs [--repos <path>...] [--out <path>] [--verbose]
 - `--help` — print the full usage text and exit 0.
 - `--version` — print the version (package.json `version`, else the git commit hash, else `csm-scan`) and exit 0.
 - **Errors (exit 2)** — an unknown flag, a missing `--out` value, or a `--repos` path that is not a directory or does not exist is reported on stderr with a usage hint and the process exits with status **2**.
-- `--repos` with no value is not an error — it defaults to the current working directory (exit 0).
-- An unwritable `--out` path is a pipeline error: the scan fails at the write step and the process exits with status **1**.
+- `--repos` with no value is an error (exit 2), so an unset shell variable cannot silently scan the current directory. A repository named twice is scanned once.
+- An unwritable `--out` path is a pipeline error with exit status **1**. A `--out` path through a symbolic link is refused before the scan starts (root-owned system links such as macOS `/tmp` are resolved).
 - **Privacy** — report contents are privacy-safe: absolute paths, identities, and secrets are redacted before they reach the report and pipeline stdout/stderr. Exception: user-typed CLI arguments (for example a `--repos` path named in an error message) are echoed verbatim on stderr.
 
 ## Testing
