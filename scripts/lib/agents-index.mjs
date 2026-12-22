@@ -5,7 +5,7 @@
 // of truth for the directory-class -> README-section mapping and for parsing
 // bullet subjects, so a new artifact class needs exactly one edit. This module
 // must stay side-effect free and dependency-free: check-suite imports it for
-// the gate and the *-host.mjs writers import it for insertion.
+// the gate.
 //
 // .agents/README.md keeps one section per artifact class. Each tracked
 // artifact gets exactly one bullet line ("- `name` — ...") under the section
