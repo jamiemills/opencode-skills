@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import test from "node:test";
@@ -119,6 +128,31 @@ test("generated entrypoints import in isolation without mutating canonical files
         bytes,
         `canonical source mutated: ${source}`,
       );
+  } finally {
+    await rm(outputRoot, { recursive: true, force: true });
+  }
+});
+
+test("F-13: the installed csm-scan can load and resolve its configuration", async () => {
+  const outputRoot = await realpath(await mkdtemp(join(tmpdir(), "csm-bootstrap-scan-config-")));
+  try {
+    await rm((await packBootstrap({ outputRoot })).dir, { recursive: true, force: true });
+    const payload = join(outputRoot, "package", "payload");
+    await symlink(join(root, "node_modules"), join(outputRoot, "node_modules"), "junction");
+    const { resolveConfig } = await import(join(payload, "lib/config/index.mjs"));
+    const { resolveSkillConfig } = await import(join(payload, "skills/csm-scan/lib/config.mjs"));
+    const project = join(outputRoot, "project");
+    await mkdir(project);
+    await writeFile(
+      join(project, ".csm-skills.json"),
+      JSON.stringify({
+        schema: "csm-skills-config/1",
+        version: 1,
+        skills: { "csm-scan": { maxRetries: 5 } },
+      }),
+    );
+    const { effective } = await resolveConfig({ projectRoot: project, env: {} });
+    assert.equal(resolveSkillConfig(effective).config.maxRetries, 5);
   } finally {
     await rm(outputRoot, { recursive: true, force: true });
   }

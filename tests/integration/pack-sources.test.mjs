@@ -1,10 +1,25 @@
 // Regression suite: what the packer is allowed to ship and what it leaves behind.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { appendFile, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { delimiter, join } from "node:path";
 import test, { after, before } from "node:test";
-import { commitAll, git, makeRepo, pack, run } from "./pack-fixture.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { list as listRegistry, unregister } from "../../scripts/lib/temp-registry.mjs";
+import { cleanup } from "../../scripts/wt-session.mjs";
+import { cleanEnv, commitAll, git, makeRepo, pack, run } from "./pack-fixture.mjs";
 
 let fixture;
 const source = (rel) => join(fixture.repo, rel);
@@ -46,8 +61,123 @@ test("D-20b: --keep-staging retains the tarball for publication", async () => {
   try {
     assert.equal(existsSync(tarball), true, result.stdout);
   } finally {
-    if (workdir) await rm(workdir, { recursive: true, force: true });
+    if (workdir) {
+      await rm(workdir, { recursive: true, force: true });
+      unregister(workdir, fixture.repo);
+    }
   }
+});
+
+// The fixture checkout has its own registry, so nothing here touches a real one.
+const registered = () => listRegistry(fixture.repo).filter((entry) => entry.kind === "tempdir");
+const workdirOf = (stdout) => /^workdir: (\S+)/m.exec(stdout)?.[1];
+
+test("D-20a: a normal pack leaves nothing registered", async () => {
+  const result = await pack(fixture.repo);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(registered(), []);
+});
+
+test("D-20a: a kept staging directory stays registered", async () => {
+  const result = await pack(fixture.repo, "--keep-staging");
+  assert.equal(result.status, 0, result.stderr);
+  const workdir = workdirOf(result.stdout);
+  try {
+    assert.match(workdir, /\/tmp\/csm-pack-/);
+    assert.deepEqual(
+      registered().map((entry) => entry.path),
+      [workdir],
+    );
+  } finally {
+    await rm(workdir, { recursive: true, force: true });
+    unregister(workdir, fixture.repo);
+  }
+});
+
+test("D-20a: a library caller takes over an unregistered staging directory", async () => {
+  const url = pathToFileURL(source("scripts/pack-bootstrap.mjs"));
+  const { packBootstrap } = await import(url.href);
+  const { dir } = await packBootstrap();
+  try {
+    assert.deepEqual(registered(), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("D-20a: a killed pack leaves registered directories that cleanup reaps", async () => {
+  // A stub npm holds the pack at the point where both directories exist.
+  const bin = join(fixture.sandbox, "stub-bin");
+  const started = join(fixture.sandbox, "npm-started");
+  await mkdir(bin);
+  await writeFile(join(bin, "npm"), `#!/bin/sh\n: > "${started}"\nexec sleep 60\n`);
+  await chmod(join(bin, "npm"), 0o755);
+  const env = { ...cleanEnv(), PATH: `${bin}${delimiter}${process.env.PATH}` };
+  const child = spawn(process.execPath, [source("scripts/pack-bootstrap.mjs")], {
+    cwd: fixture.repo,
+    env,
+    stdio: "ignore",
+    detached: true,
+  });
+  const exited = new Promise((done) => child.on("exit", done));
+  try {
+    for (let i = 0; i < 6000 && !existsSync(started); i += 1) await delay(10);
+    assert.ok(existsSync(started), "stub npm never ran");
+  } finally {
+    // The process group this test started: the packer and its stub npm.
+    process.kill(-child.pid, "SIGKILL");
+    await exited;
+  }
+  const paths = registered().map((entry) => entry.path);
+  try {
+    assert.equal(paths.length, 2, JSON.stringify(paths));
+    for (const path of paths) assert.equal(existsSync(path), true, path);
+    // Keep the removal traces in the fixture whatever the user's config says.
+    process.env.CSM_TRACE_LOG = join(fixture.sandbox, "trace.jsonl");
+    const report = cleanup(fixture.repo, {
+      apply: true,
+      managedRoot: join(fixture.sandbox, "managed"),
+    });
+    assert.deepEqual(report.removed.map((entry) => entry.path).toSorted(), paths.toSorted());
+    for (const path of paths) assert.equal(existsSync(path), false, path);
+    assert.deepEqual(registered(), []);
+  } finally {
+    for (const path of paths) await rm(path, { recursive: true, force: true });
+    await rm(source(join("bootstrap", ".pack-lock")), { force: true });
+    await restore();
+  }
+});
+
+test("X-L-4: an output root spelled through a system symlink is accepted", async () => {
+  // /tmp is a root-owned system link on macOS and a real directory on Linux.
+  const outputRoot = await mkdtemp("/tmp/csm-pack-output-");
+  try {
+    const result = await pack(fixture.repo, `--output-root=${outputRoot}`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(join(outputRoot, "payload-index.json")), true);
+  } finally {
+    await rm(outputRoot, { recursive: true, force: true });
+  }
+});
+
+test("X-L-4: a user-made symlink in the output root is still refused", async () => {
+  const real = join(fixture.sandbox, "output-real");
+  const linked = join(fixture.sandbox, "output-linked");
+  await mkdir(real);
+  await symlink(real, linked);
+  const result = await pack(fixture.repo, `--output-root=${join(linked, "out")}`);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /symlinked output root path component/);
+  assert.equal(existsSync(join(real, "out")), false, "created a directory through the link");
+});
+
+test("X-L-4: a system-link spelling cannot smuggle the output root into the sources", async () => {
+  // The fixture lives under TMPDIR, a system-link spelling on macOS.
+  const spelled = fixture.repo.replace(/^\/private(?=\/(var|tmp)\/)/, "");
+  const result = await pack(fixture.repo, `--output-root=${join(spelled, "csm-scan", "out")}`);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /external to the canonical source root/);
+  assert.equal(existsSync(source("csm-scan/out")), false);
 });
 
 test("D-07: a gitignored file in a mapped source directory is never shipped", async () => {

@@ -240,7 +240,12 @@ export function makeSessionTempDir(label, { root = process.cwd(), runId } = {}) 
   if (!/^[a-z0-9][a-z0-9-]*$/.test(label))
     throw new Error("temp dir label must be lowercase letters, digits and hyphens");
   const dir = fs.realpathSync(fs.mkdtempSync(`/tmp/csm-${label}-`));
-  register({ kind: "tempdir", path: dir, runId }, root);
+  try {
+    register({ kind: "tempdir", path: dir, runId }, root);
+  } catch (err) {
+    fs.rmdirSync(dir);
+    throw err;
+  }
   return dir;
 }
 

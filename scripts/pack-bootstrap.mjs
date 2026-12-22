@@ -26,6 +26,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import skillManifest from "../bootstrap/skill-manifest.json" with { type: "json" };
+import { makeSessionTempDir, unregister } from "./lib/temp-registry.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -60,6 +61,10 @@ const mapping = {
     {
       src: join("csm-scan", "scripts", "scan.mjs"),
       dest: join("payload", "skills", "csm-scan", "scripts", "scan.mjs"),
+    },
+    {
+      src: join("csm-scan", "lib", "config.mjs"),
+      dest: join("payload", "skills", "csm-scan", "lib", "config.mjs"),
     },
     {
       srcDir: join("csm-scan", "lib", "scan"),
@@ -239,6 +244,7 @@ const mapping = {
     { src: "LICENSE", dest: "LICENSE" },
     { src: "lib/progress-tracker.mjs", dest: join("payload", "lib", "progress-tracker.mjs") },
     { srcDir: "schemas", destDir: join("payload", "schemas") },
+    { srcDir: join("lib", "config"), destDir: join("payload", "lib", "config") },
     { srcDir: join("lib", "schema-runtime"), destDir: join("payload", "lib", "schema-runtime") },
     {
       srcDir: join("lib", "compatibility-runtime"),
@@ -327,6 +333,34 @@ async function assertNoSymlinkPath(path, label = "destination") {
     }
   }
   return true;
+}
+
+// A caller may spell the output root through a root-owned system link (macOS
+// /tmp and /var). This is the trusted-system-symlink rule of lib/durable-json,
+// restated because the packer runs without installed dependencies. Every other
+// link is refused; the returned path holds none, so all later checks are strict.
+async function canonicalOutputRoot(path) {
+  const pending = resolve(path).split(sep).filter(Boolean);
+  let current = sep;
+  while (pending.length > 0) {
+    const next = join(current, pending.shift());
+    let info;
+    try {
+      info = await lstat(next);
+    } catch (error) {
+      if (error.code === "ENOENT") return join(next, ...pending);
+      throw error;
+    }
+    if (!info.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    const parent = current === sep ? await lstat(sep) : null;
+    if (parent === null || info.uid !== 0 || parent.uid !== 0 || parent.mode & 0o022)
+      throw new Error(`pack refused: symlinked output root path component: ${next}`);
+    current = await realpath(next);
+  }
+  return current;
 }
 
 async function walk(dir, prefix = "") {
@@ -566,9 +600,8 @@ async function verifyPayloadParity({ outputRoot = bootstrapDir } = {}) {
 }
 
 async function syncPayload({ outputRoot = bootstrapDir } = {}) {
-  const targetBootstrapDir = resolve(outputRoot);
+  const targetBootstrapDir = await canonicalOutputRoot(outputRoot);
   const packageDir = join(targetBootstrapDir, "package");
-  await assertNoSymlinkPath(targetBootstrapDir, "output root");
   await assertNoSymlinkPath(packageDir, "destination");
   const entries = await expandMapping();
   await mkdir(packageDir, { recursive: true });
@@ -638,15 +671,15 @@ function parseTar(gzip) {
   return entries;
 }
 
-async function packBootstrapOnce({ outputRoot = bootstrapDir } = {}) {
-  const targetBootstrapDir = resolve(outputRoot);
-  if (targetBootstrapDir === root)
-    throw new Error("pack refused: output root cannot be the canonical source root");
-  if (targetBootstrapDir !== bootstrapDir && targetBootstrapDir.startsWith(`${root}${sep}`))
-    throw new Error(
-      "pack refused: output root must be the canonical bootstrap directory or external to the canonical source root",
-    );
-  await assertNoSymlinkPath(targetBootstrapDir, "output root");
+// Removing a registered pack directory also removes its registry entry, after
+// the directory so that a failed removal stays visible to `cleanup`.
+async function removeStaging(dir) {
+  await rm(dir, { recursive: true, force: true });
+  unregister(dir, root);
+}
+
+async function packBootstrapOnce({ outputRoot = bootstrapDir, holdStaging = false } = {}) {
+  const targetBootstrapDir = await canonicalOutputRoot(outputRoot);
   const packageDir = join(targetBootstrapDir, "package");
   await mkdir(targetBootstrapDir, { recursive: true });
   if (targetBootstrapDir !== bootstrapDir) {
@@ -657,12 +690,13 @@ async function packBootstrapOnce({ outputRoot = bootstrapDir } = {}) {
     await copyTree(join(bootstrapDir, "package", "bin"), join(packageDir, "bin"));
   }
   await syncPayload({ outputRoot: targetBootstrapDir });
-  // /tmp is itself a symlink on macOS; stage under its real path so the
-  // destination symlink check below still applies to everything we create.
-  const stagingBase = await realpath("/tmp");
-  const dir = await mkdtemp(join(stagingBase, "csm-pack-"));
-  const cache = await mkdtemp(join(stagingBase, "csm-pack-cache-"));
+  // Both directories are registered under the canonical /tmp (itself a symlink
+  // on macOS), so a killed pack leaves something `wt-session cleanup` can reap.
+  let dir;
+  let cache;
   try {
+    dir = makeSessionTempDir("pack", { root });
+    cache = makeSessionTempDir("pack-cache", { root });
     await copyVerified(join(targetBootstrapDir, "package.json"), join(dir, "package.json"));
     await copyVerified(
       join(targetBootstrapDir, "payload-index.json"),
@@ -679,16 +713,19 @@ async function packBootstrapOnce({ outputRoot = bootstrapDir } = {}) {
       .filename;
     const tarball = resolvePackTarball(dir, filename);
     const data = await readFile(tarball);
+    // The staging directory now belongs to the caller. Only a caller that will
+    // remove or keep it itself (the CLI) holds the registration.
+    if (!holdStaging) unregister(dir, root);
     return { dir, tarball, sha256: sha256(data), bytes: data.length, entries: parseTar(data) };
   } catch (err) {
     // F-065-e: never leak an unowned copy of the payload in /tmp on a failed
     // pack. The staging dir is the documented success-path return value, but
     // on failure it holds nothing worth keeping — remove it before rethrowing
     // (guarded so a cleanup error cannot mask the original failure).
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    if (dir !== undefined) await removeStaging(dir).catch(() => {});
     throw err;
   } finally {
-    await rm(cache, { recursive: true, force: true }).catch(() => {});
+    if (cache !== undefined) await removeStaging(cache).catch(() => {});
   }
 }
 
@@ -700,6 +737,16 @@ function resolvePackTarball(stagingDir, filename) {
   if (!tarball.startsWith(`${staging}${sep}`))
     throw new Error("pack refused: tarball filename escapes staging directory");
   return tarball;
+}
+
+// The packer may write its own bootstrap/ mirror, but nowhere else in the sources.
+function assertOutputRootOutsideSources(targetBootstrapDir) {
+  if (targetBootstrapDir === root)
+    throw new Error("pack refused: output root cannot be the canonical source root");
+  if (targetBootstrapDir !== bootstrapDir && targetBootstrapDir.startsWith(`${root}${sep}`))
+    throw new Error(
+      "pack refused: output root must be the canonical bootstrap directory or external to the canonical source root",
+    );
 }
 
 // Packing regenerates the shared committed payload/index before staging. Keep
@@ -777,7 +824,12 @@ async function runWithPackLock(options) {
 // A library caller that names no output root gets a private, disposable one:
 // only an explicit outputRoot (the CLI passes bootstrap/) may rewrite a mirror.
 async function runPack(options) {
-  if (options.outputRoot !== undefined) return runWithPackLock(options);
+  if (options.outputRoot !== undefined) {
+    // Checked before the lock: taking it creates the output root.
+    const target = await canonicalOutputRoot(options.outputRoot);
+    assertOutputRootOutsideSources(target);
+    return runWithPackLock({ ...options, outputRoot: target });
+  }
   const outputRoot = await mkdtemp(join(await realpath(tmpdir()), "csm-pack-root-"));
   try {
     return await runWithPackLock({ ...options, outputRoot });
@@ -806,9 +858,15 @@ async function main() {
   const keepStaging = release || process.argv.includes("--keep-staging");
   const outputArg = process.argv.find((arg) => arg.startsWith("--output-root="));
   const outputRoot = outputArg ? outputArg.slice("--output-root=".length) : bootstrapDir;
-  const { dir, tarball, sha256: pkgSha256, bytes, entries } = await packBootstrap({ outputRoot });
+  const {
+    dir,
+    tarball,
+    sha256: pkgSha256,
+    bytes,
+    entries,
+  } = await packBootstrap({ outputRoot, holdStaging: true });
   const files = entries.filter((entry) => entry.type === "0" || entry.type === "\0");
-  if (!keepStaging) await rm(dir, { recursive: true, force: true });
+  if (!keepStaging) await removeStaging(dir);
   console.log(`tarball: ${keepStaging ? tarball : "(removed; --keep-staging retains it)"}`);
   console.log(`sha256: ${pkgSha256}`);
   console.log(`bytes: ${bytes}`);
