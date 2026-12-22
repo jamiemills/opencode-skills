@@ -42,9 +42,30 @@ enforcement weight.
 The verdict is not prose. It becomes a typed, content-bound receipt and is
 **journaled before the lifecycle cursor advances**; a cycle without a journaled
 receipt does not count as evaluated. Receipt digests use the schema-runtime
-digest and are revalidated by each skill's validator, so a `/2` record cannot
-reach a terminal state without a passing receipt. A non-passing verdict cannot
-advance to terminal.
+digest. A non-passing verdict cannot advance to terminal. The receipt must be
+digest-intact and evaluated for this record in its current cycle.
+
+Where the completion requirement is enforced:
+
+- **csm-plan**: in `closePlan`, `appendPlanJournal` and `writePlanArtifact`.
+  `validatePlanArtifact` does not enforce it, so a passing validation is not
+  proof of completion. `appendPlanJournal` refuses `COMPLETE` while tasks are
+  open or active (both revisions), and on `csm-plan/2` without a passing receipt
+  for this plan, journaled with it. `writePlanArtifact` refuses a new complete
+  `csm-plan/2` record with open tasks, no tasks, or no passing receipt; `/1`
+  records and drafts are unaffected. A plan with no tasks is never complete
+  (`closePlan` refuses it with `empty-plan`).
+- **csm-build**: `transitionBuildState` cannot take a `/2` build to `COMPLETE`
+  (`completion-gate-required`); only `completeBuild` can, and it ignores
+  `requireEvaluator: false` on `/2`. A `/1` transition to `COMPLETE` runs the
+  loop guard. Receipts must be digest-intact, carry the same run id and be
+  current. `validateBuildState` requires a `complete` verdict only for `/2`
+  records whose first journal event is on or after `2026-10-01T00:00:00Z`.
+- **csm-review**: the loop guard fails on a missing or unknown schema revision,
+  a `VERIFIED` claim without a findings array, an unrecognised
+  `verificationStatus`, a closure lacking any of `format`, `disposition`,
+  `status`, `action` or `evidence`, and a `VERIFIED` record whose
+  `verificationStatus.unresolved` is not an empty array.
 
 ### Deterministic loop guard (the fallback)
 
@@ -111,9 +132,9 @@ record/defer/waive/skip` escape-hatch pattern. It does **not** reject every
     `remainderPolicy`. The default is `maxRemainders: 0`, and
     `scripts/run-orchestrator.mjs` passes no policy, so none is directed unless a
     library caller asks for it. Without a remainder, the failed phase ends the
-    run as `FAILED`, `BLOCKED`, or `INCOMPLETE`. With one, the run continues and
-    its final status comes from the later gates and the independent final
-    review.
+    run as `FAILED`, `BLOCKED`, or `INCOMPLETE`. With one, the pending work
+    still runs, but the run ends with the original failure's status (or earlier
+    on a later gate) and the final review is skipped. Nothing reads the pointer.
 
 csm-orchestrate remains the single coordination entry point. This enforcement
 adds **no new acceptance authority**: the evaluator and guard constrain each

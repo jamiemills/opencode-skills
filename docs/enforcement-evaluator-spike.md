@@ -64,8 +64,10 @@ precedent for enforceable independent review.
 ### 2.3 csm-autoresearch — the separate evaluator (deterministic owner)
 
 - "A separate evaluator owns candidate execution, metrics, hard gates, resource
-  limits, and status. Candidates never own their score or evaluator"
-  (`csm-autoresearch/SKILL.md:28-29`).
+  limits, and status. Candidates never own their evaluator", and a candidate owns
+  no score only when the host supplies `scoreOutput`; otherwise its metrics are
+  candidate-reported
+  (`csm-autoresearch/SKILL.md:28-33`).
 - "Deterministic hard gates outrank targets, LLM proposals, and LLM judges"
   (`csm-autoresearch/SKILL.md:70`).
 - Status stops the run only when "the declared threshold and all hard gates pass"

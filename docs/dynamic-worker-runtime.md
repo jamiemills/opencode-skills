@@ -21,8 +21,19 @@ terminal receipt, evidence and review gates) stays with csm-orchestrate.
   node dispatches through the live provider/broker/listener without the API
   caller hand-supplying per-request plumbing. A `.json` path is a plain config;
   a `.mjs` path default-exports the config so function fields (`provider`,
-  `forward`, `sandboxExecutor`) can be supplied. An enabled config that cannot
-  be constructed resolves fail-closed (never a silent unmediated sandbox).
+  `forward`, `sandboxExecutor`, `publishOutput`) can be supplied. An enabled
+  config that cannot be constructed resolves fail-closed (never a silent
+  unmediated sandbox).
+- **Publishing a sandbox result.** `publishOutput({ request, output })` returns
+  `{ outputArtifactRefs, evidence }` (both arrays). There is no default
+  publisher, and a `.json` config cannot supply one, so without it a sandbox run
+  ends `no-artifacts`. It runs only for a `completed` sandbox result, after the
+  drift, drop-capture and trust gates. `orchestrate()` validates the returned
+  refs; refs claimed by the worker are not forwarded. It also receives the run's
+  abort signal and is raced against that signal and a time bound. A publisher
+  that throws, returns a malformed value, is aborted or exceeds the bound gives
+  status `failed` with `sandbox-publication-failed`, and the worker container is
+  stopped. A non-function value is refused with `verified-sandbox-config`.
 
 ### Thin child entry packaging requirement (T005)
 
@@ -62,8 +73,13 @@ versioned (`csm-orchestrate-docker-worker-policy/1` frozen; `/2` adds
 `createReattestationMonitor` for every started worker and re-observes the frozen
 controls on the cadence resolved from `policy.attestation.cadenceMs` (falling
 back to `reattestationCadenceMs`, then a 60 s default). The monitor stops on
-teardown, and on drift or an inspect error it kills the worker and the runtime
-surfaces a typed `verified-sandbox-attestation-drift` failure. The monitor is no
+teardown, and on drift or an inspect error it kills the worker, aborts the
+sandbox executor and the runtime surfaces a typed
+`verified-sandbox-attestation-drift` failure. Extra network interfaces,
+`Privileged`, `CapAdd` and `no-new-privileges:false` all count as drift. A failed
+`docker rm` is reported as `worker-removal-failed`, with
+`teardown: { removed: false, reason }` on the result or error; egress resources
+are still released. The monitor is no
 longer library-only: the live dispatch path is now its production caller (the
 decision-gate probe is not the only caller).
 
@@ -81,6 +97,29 @@ publishAnchor, readAnchor })` fsync-appends the chain, reloads and re-verifies
 it (binding `runId`, tolerating a torn tail, rejecting a malformed interior
 line), and fails closed if the persisted head does not match `readAnchor` or if
 `publishAnchor` fails.
+
+Configuration rules for a runtime built from a config:
+
+- `ledgerFilePath` requires `ledgerKey` (otherwise `verified-sandbox-config`),
+  because a persisted chain can only be re-verified with the key that wrote it.
+  The file is bound to one run id (a later run with another id is refused as
+  belonging to a different run) unless `ledgerRunId` is set. Without
+  `ledgerKey`, a key is generated once per runtime.
+- `policy.limits.sessionTimeoutMs` is both the default and the ceiling for the
+  worker session; a caller may only shorten it.
+- A relay bound beyond loopback requires a per-relay token, sent as an
+  authentication line (`CSM_EGRESS_RELAY_AUTH <token>`). The generated relay
+  script adds it, and a custom relay script reads it from `relay.authToken`.
+  A loopback relay needs none.
+- The listener accepts only canonical targets: an integer or decimal-string
+  port, an origin-form path and any method except `CONNECT`. Anything else is
+  refused and recorded as `invalid-target`, with `invalid.invalid` and port
+  65535 where a value is unusable.
+- `maxBytes` counts the measured request body plus response body bytes, not
+  headers or paths. These worker-supplied headers are dropped: `connection`,
+  `content-length`, `expect`, `forwarded`, `host`, `keep-alive`,
+  `proxy-authorization`, `proxy-connection`, `te`, `trailer`,
+  `transfer-encoding`, `upgrade` and `x-forwarded-host`.
 
 ### Trust boundary and final-sink re-authorization (T003 / g3-ruling)
 
@@ -171,7 +210,8 @@ attestation remain forgeable by a same-user host process. This is accepted for
 single-operator, local, personal-suite use and is the deployment gate recorded
 in the g3-ruling; supplying an `external` anchor provider (and setting
 `anchorTrustDomain: "external"`) is the intended remediation when the trust
-model widens.
+model widens. The config needs all three parts, listed under "Consequence"
+below; declaring the domain alone is refused.
 
 ### Host-external anchor scope decision (T001, 2026-09-17)
 
@@ -213,9 +253,18 @@ candidate local transport was probed and is not a separate trust root:
 
 **Consequence.** A genuinely host-external anchor needs external infrastructure
 (a cloud KMS/HSM with a project, a remote append-only sink on a separate host, or
-hardware) plus explicit approval to widen the trust model. When that lands,
-supply a `trustAnchor` with `hostExternal: true` and set
-`anchorTrustDomain: "external"`; the live gate will then require and verify it.
+hardware) plus explicit approval to widen the trust model. When that lands, the
+config must supply all of:
+
+- `trustAnchor`: `createExternalAnchor({ publish, read })`, which is marked
+  `hostExternal: true`;
+- `anchorTrustDomain: "external"`;
+- `workerAnchorKey`: a caller-held worker attestation key. The provider refuses
+  the external domain without it ("external anchor trust domain requires a
+  caller-supplied anchorKey"). The built-in provider takes it from this
+  setting; an injected `provider` carries its own key.
+
+The live gate will then require and verify the anchor.
 Until then the boundary stays OS-user-bound and is observable as such
 (`trustBoundary().hostExternal === false`; the frozen record field
 `anchor.external` marks only external-to-the-_worker_, never external-to-the-OS-user).

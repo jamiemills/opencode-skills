@@ -98,6 +98,12 @@ bound. There is no automatic rotation; operators should archive/rotate it past a
 chosen size threshold (accepted risk). Durability is best-effort (fsync-less):
 tail records may be lost on power failure.
 
+Redaction is pattern-based (authorisation headers, secret name/value pairs,
+secret CLI flags, URL userinfo and secret-named fields). It reduces exposure but
+is not a guarantee, so do not put credentials in trace text. If a previous write
+left a torn tail, the next record closes that line and carries
+`tornTailBefore`.
+
 ## UTC timestamps
 
 Every durable timestamp is ISO-8601 **UTC** ending in `Z`
@@ -108,9 +114,10 @@ Every durable timestamp is ISO-8601 **UTC** ending in `Z`
 
 `scripts/lib/temp-registry.mjs` keeps a durable, **lock-free** registry as
 per-entry files under `<git-common-dir>/csm/state/registry.d/<sha256(path)>.json`
-(shared across worktrees). Each managed worktree/temp dir created by
-`scripts/wt-session.mjs` is one file holding its path, branch, run id, and UTC
-timestamp. Because entries are separate files written with atomic `rename`,
+(shared across worktrees). Each entry is one file holding its path, branch, run
+id, and UTC timestamp. `scripts/wt-session.mjs` registers the managed worktrees
+it creates; the packer (`scripts/pack-bootstrap.mjs`) registers its own
+temporary directories. Because entries are separate files written with atomic `rename`,
 concurrent sessions **cannot drop each other's entries** (no read-modify-write,
 no lock). A one-time, sentinel-guarded migration imports any legacy
 `.agents/state/temp-registry.json`. Because the registry is durable, an
@@ -128,8 +135,10 @@ node scripts/wt-session.mjs cleanup --apply     # removes eligible resources
 Cleanup removes **only**:
 
 - registered worktrees whose path resolves under the managed worktree root,
-  whose branch matches `^wt/`, that are clean, and whose branch is merged into
-  `main`; and
+  whose branch matches `^wt/`, that git still lists as that non-detached
+  worktree, that are not the current process directory, whose status is
+  available and clean, that have landed work of their own, and whose branch is
+  merged into `main`; and
 - registered temp dirs under the allowlist `/tmp/csm-*` or `/tmp/opencode/csm-*`
   (never the current session's own directory).
 
@@ -138,6 +147,10 @@ detached worktrees, non-`wt/` branches, non-allowlisted paths — and never uses
 `git worktree remove --force` for an unverified path. Every removal **and every
 refusal** is written to the trace log. Cleanup is idempotent and tolerates
 registry entries whose path no longer exists.
+
+A lane that has not started is refused with "has no landed work of its own
+(not started)". The stale-resource sweep run by `create` leaves temporary
+directories alone, and `prune` skips and `nuke` refusals are traced too.
 
 ## Enforcement
 
@@ -156,13 +169,21 @@ never mutates the run receipt or adds acceptance authority):
   whether a missing record is a failure. Values: `off` (never), `auto` (fail only
   when the run scheduled tracing but produced none; default), `required` (fail on
   any untraced run). Precedence: `--require-trace` / `--no-require-trace` >
-  `CSM_TRACE_ENFORCE` > default `auto`. A repo-controlled config file can never
-  force enforcement off — only the host flag/env can.
+  `CSM_TRACE_ENFORCE` > default `auto`. The environment value is
+  case-insensitive, and an unknown value warns and enforces `required`. A Jev
+  opt-in (a constructed decision adapter) forces `required`, even over
+  `CSM_TRACE_ENFORCE=off`; only `--no-require-trace` opts out. A repo-controlled
+  config file can never force enforcement off, only the host flag or environment
+  can. `scripts/run-orchestrator.mjs` exits 0 for `--approach` only when the run
+  ends `VERIFIED` or `REQUIRES_REVIEW`.
 - **Verifier** — `node scripts/verify-traces.mjs --run-id <id> [--file <path>]`
   resolves the same log path the writer used, scans it, and exits `0` (ok), `2`
   (not-ok), or `1` (usage/read error). The gate's own `trace-verification-failed`
   audit is excluded from matching, so recording a failure cannot satisfy the
-  invariant.
+  invariant. Unknown or repeated flags and positional arguments are rejected
+  (exit `1`). Only records with all schema fields count; others are reported as
+  `incomplete`, and a record found as a torn tail is reported as `torn`. There is
+  no default size cap (the log is streamed); a line over 16 MiB is malformed.
 - **Jev (optional)** — when the decision adapter is opted in, the advisory
   `trace-emission-verdict` point may annotate the deterministic result (persisted
   as a `trace-emission-advisory` decision trace). It never changes the exit code.

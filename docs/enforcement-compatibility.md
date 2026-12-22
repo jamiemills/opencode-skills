@@ -43,6 +43,12 @@ and `readPlanArtifact`/`writePlanArtifact`/`appendPlanJournal`/
 still defaults to `csm-build-state/1`; `transitionBuildState`,
 `validateBuildState`, and `completeBuild` leave a `/1` state on revision 1.
 
+A `csm-build-state/2` state is stricter: `transitionBuildState` refuses to take
+it to `COMPLETE` (`completion-gate-required`; use `completeBuild`).
+`validateBuildState` requires a `complete` evaluator verdict on a `/2` record
+only when its first journal event is on or after `2026-10-01T00:00:00Z`, so
+earlier records stay readable.
+
 A previously-valid `/1` artifact is therefore never silently upgraded: it
 validates under `csm-plan/1` and **fails** validation under `csm-plan/2` (and
 vice versa). The compatibility test asserts both directions using a

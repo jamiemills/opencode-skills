@@ -11,24 +11,34 @@ explicitly **unverified** re-entry mechanism.
 
 ## Overview
 
-When the opencode host emits a `session.idle` event, the plugin locates the
-active run's durable record, runs the skill's own deterministic loop guard, and
-injects **at most one bounded continuation prompt per idle**. Every path is
-fail-closed and silent: an absent run, an unavailable client, or any thrown
-error leaves the host untouched (`csm-continue.js:82-111`).
+When the opencode host emits a `session.idle` event, the plugin
+(`CsmContinuePlugin`) locates the active run's durable record and injects **at
+most one bounded continuation prompt per idle**. It does not run the skill's
+loop guard. It computes a status-only readiness mirror of it
+(`evaluateReadiness`) over the record and its paired plan: it answers "is work
+left?", never "is the evidence good?".
 
-The plugin decides, in precedence order (`csm-continue-core.mjs:70-87`):
+Every path is fail-closed and never throws into the host. It is not silent once
+a run has been located: decisions and failures are appended to the trace log at
+`.agents/logs/trace.jsonl` of the main repository root (when `.agents` exists),
+or to an absolute `CSM_TRACE_LOG`. With no run, nothing happens.
 
-1. kill switch — `stop` (`kill-switch`);
-2. guard `exitCode === 0` — `stop` (`no-work-remaining`);
-3. `blocked`/`paused` record — `pause` (`blocked-or-paused`);
-4. any other guard code — `stop` (`guard-unrecognized`, fail closed);
-5. otherwise budget/progress checks, else `continue` (`work-remaining`).
+The plugin decides, in precedence order (`decideContinuation`):
+
+1. kill switch: `stop` (`kill-switch`);
+2. readiness `exitCode === 0`: `stop` (`no-work-remaining`);
+3. `blocked`/`paused` record: `pause` (`blocked-or-paused`);
+4. any other readiness code: `stop` (`guard-unrecognized`, fail closed);
+5. otherwise budget and progress checks, else `continue` (`work-remaining`).
+
+A live build state whose plan cannot be read, or is not this run's plan, counts
+as work remaining. It is continued, within the same budget, with a prompt that
+says "Its source plan could not be read".
 
 The supervisor is **OFF by default**. Nothing installs it automatically: the
-installer never runs on import and, without `--apply`, is a read-only dry run
-(`scripts/install-opencode-plugin.mjs:8-11,94-121`). Until it is explicitly
-opted in it is not present in the plugin directory and has no effect.
+installer never runs on import and, without `--apply`, is a read-only dry run.
+Until it is explicitly opted in it is not present in the plugin directory and
+has no effect.
 
 ## Opt-in
 
@@ -41,11 +51,10 @@ node scripts/install-opencode-plugin.mjs --apply
 ```
 
 The default target is `~/.config/opencode/plugins`
-(`DEFAULT_TARGET` in `scripts/install-opencode-plugin.mjs:24`). The installer
+(`DEFAULT_TARGET` in `scripts/install-opencode-plugin.mjs`). The installer
 writes the **full dependency set** — `csm-continue.js` and
 `csm-continue-core.mjs` — together, because the wrapper imports the core by
-relative path; both must land or the import breaks (`PLUGIN_FILES`,
-`scripts/install-opencode-plugin.mjs:23`). A second `--apply` is a
+relative path; both must land or the import breaks (`PLUGIN_FILES`). A second `--apply` is a
 byte-identical no-op (unchanged files are skipped, not rewritten). Override with
 `--target` / `--source` if needed. The installer prints a machine-readable JSON
 summary on stdout.
@@ -53,7 +62,7 @@ summary on stdout.
 ## Kill switches
 
 Two switches force the supervisor off; both are evaluated first and never
-escalate (`csm-continue-core.mjs:22,27-31,71-72`):
+escalate (`decideContinuation`):
 
 - `CSM_CONTINUE_KILL` — set to any truthy value (`1`, `true`, …). Values in
   `{"", "0", "false", "no", "off", "null", "undefined"}` are treated as off, so
@@ -63,28 +72,36 @@ escalate (`csm-continue-core.mjs:22,27-31,71-72`):
 
 Either switch produces `stop` with reason `kill-switch`, so no continuation
 prompt is injected. These switches are read fresh from the environment on every
-idle (`csm-continue.js:91`), so they take effect without reinstalling.
+idle, so they take effect without reinstalling.
 
 ## Budget and no-progress stop
 
-Two further bounds stop a run that is not making forward progress
-(`csm-continue-core.mjs:76-85`):
+Two further bounds stop a run that is not making forward progress:
 
 - **Budget.** The default budget is **5** continuations
-  (`DEFAULT_MAX_CONTINUES = 5`, `csm-continue.js:14`). Override it with
-  `CSM_CONTINUE_MAX` (a non-negative integer; a missing, negative, or
-  non-numeric value falls back to the default, `csm-continue.js:17-20`). When
-  `continues >= maxContinues` the core returns `stop` (`budget-exhausted`).
-- **Unchanged-digest stop.** Before each continuation the wrapper computes a
-  canonical, stable digest of the record (`recordDigest`, sha256 of canonical
-  JSON, `csm-continue-core.mjs:48-51`). If the current digest equals the digest
-  recorded after the previous continuation, the record has not changed, and the
-  core returns `stop` (`no-progress`, `csm-continue-core.mjs:81-85`). This
-  breaks a loop that re-enters without altering the durable record.
+  (`DEFAULT_MAX_CONTINUES`). Override it with `CSM_CONTINUE_MAX` (a non-negative
+  integer; a missing, negative, or non-numeric value falls back to the default).
+  When `continues >= maxContinues` the core returns `stop`
+  (`budget-exhausted`).
+- **Unchanged-digest stop.** Before each continuation the wrapper computes
+  `progressDigest` over the record (without its path annotations) and the plan's
+  tasks. If it equals the digest recorded at the previous continuation, nothing
+  has changed and the core returns `stop` (`no-progress`).
 
-The active record defaults to `.agents/csm-build-state/active.json`
-(`ACTIVE_RECORD_SEGMENTS`, `csm-continue.js:15,27-39`); override the path with
-`CSM_CONTINUE_RECORD`, resolved against the working directory.
+The budget and last digest are held per run (its `runId`, else the tail of the
+record path) in `<dir>/.agents/state/csm-continue.json`, so they survive a
+restart; delete the file to reset them. A state file that exists but cannot be
+read stops the run (`budget-state-unreadable`). The budget is reserved before
+the prompt is dispatched, and concurrent idles of one session are coalesced. A
+failed dispatch still spends budget, but may be retried. A missing
+`client.session.prompt` is traced and nothing is sent.
+
+The active record is found as described under "Activation and discovery". A
+`CSM_CONTINUE_RECORD` or `active.json` that cannot be read does not fall back to
+discovery: it is traced as `record-unreadable` and nothing is sent.
+
+`node scripts/csm-continue.mjs` prints the decision the plugin would take next,
+including the persisted budget; `--record` and `--plan` are optional.
 
 ## Mandatory pilot
 
@@ -95,7 +112,8 @@ supervisor with the plugin installed and tracing enabled, and count
 - **Measurement.** For the single piloted run, `stops-per-run` is the number of
   supervisor decisions with `action: "stop"` whose reason is **not**
   `no-work-remaining` — i.e. premature stops: `budget-exhausted`,
-  `no-progress`, `guard-unrecognized`, or `kill-switch`. A legitimate
+  `no-progress`, `guard-unrecognized`, `record-unreadable`,
+  `budget-state-unreadable`, or `kill-switch`. A legitimate
   `no-work-remaining` stop is the expected terminal condition and is **not**
   counted. Record the run's decisions (from the plugin/trace output or by
   replaying `node scripts/csm-continue.mjs --record <record> --plan <plan>`),
@@ -142,11 +160,11 @@ two load-bearing assumptions below have not been proven end-to-end by this
 repository; they are a spike the pilot must settle:
 
 1. **Does `session.idle` fire at turn completion?** The plugin subscribes to
-   `session.idle` (`csm-continue.js:105`); it is unverified that the host emits
+   `session.idle`; it is unverified that the host emits
    it at the moment a turn completes, rather than at some other point.
 2. **Does `client.session.prompt` re-enter without deadlock?** The plugin
    injects the continuation with `client.session.prompt`
-   (`csm-continue.js:59-72`); it is unverified that calling it from inside the
+   (`injectContinuation`); it is unverified that calling it from inside the
    `session.idle` handler re-enters the session cleanly rather than deadlocking.
 
 Treat every behavior above as unproven until the pilot demonstrates both firing
@@ -159,9 +177,9 @@ The supervisor is inert until it finds a live run. Resolution order:
 
 1. `CSM_CONTINUE_RECORD` (explicit path, relative to the session directory) — bypasses freshness.
 2. `.agents/csm-build-state/active.json` (explicit convention) — bypasses freshness.
-3. Auto-discovery of the **newest non-terminal** `.agents/csm-build-state/*.json` that was **updated within `CSM_CONTINUE_FRESH_MS`** (default 6h). A stale abandoned `in_progress` record (this repository has several) is ignored, so the supervisor never fires on a finished or abandoned run.
+3. Auto-discovery of the **newest non-terminal** `.agents/csm-build-state/*.json` that was **updated within `CSM_CONTINUE_FRESH_MS`** (default 6h). The update time is the newest journal event timestamp or `completion.verifiedAt` in the record, not the file time; records older than the window, or more than 5 minutes in the future, are ignored.
 
-The paired plan is resolved from `record.planPath`, else by matching `runId` against `.agents/plans/*-csm.json`. Set the freshness window with `CSM_CONTINUE_FRESH_MS` (milliseconds).
+The paired plan is resolved (`resolvePlanPath`) from `record.planPath`, then the `inputs[]` entry named `plan`, then `provenance.sourcePlan` as a relative `.json` path; failing those, the `.agents/plans/*-csm.json` whose `artifactId` equals `provenance.sourcePlan`, else one with the record's `runId`. Set the freshness window with `CSM_CONTINUE_FRESH_MS` (milliseconds).
 
 ## Pilot result (2026-09-28, GO/NO-GO)
 

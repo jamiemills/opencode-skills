@@ -54,9 +54,13 @@ and can never be changed while a canary runs. Defaults:
 | `provenanceMismatches`          | > 0       | observed config/artifact provenance does not match the pinned version |
 | `telemetryBlindSpots`           | > 0       | any period where the canary cannot be observed                        |
 
-Missing or non-finite measurements (either side's p99 latency, error rate,
-sample counts, or any absolute counter) are treated as telemetry blindness
-and stop the canary — the controller fails closed rather than guessing.
+Missing, non-finite or negative measurements (either side's p99 latency, error
+rate, sample counts, or any absolute counter) are treated as telemetry
+blindness and stop the canary — the controller fails closed rather than
+guessing. With a zero control p99, any canary latency above zero trips the
+latency rule.
+
+Starting a canary on a fenced config is refused (`version-fenced`).
 
 ### Relative (vs the contemporaneous control)
 
@@ -99,10 +103,11 @@ canary id and a non-empty reason:
 4. **Preserve all receipts and history** — nothing is deleted: version
    records, activation history, fence evidence, canary evaluations, and
    rollback records are append-only.
-5. **Move the active-version pointer to the last known good** — the most
-   recently marked known-good version that is not fenced and not the bad
-   version; if none exists the pointer stays null (dispatch remains
-   blocked, which is the safe state).
+5. **Restore the active-version pointer** — the pointer moves only if the
+   fenced version was active. It returns to the known-good version that the bad
+   one replaced, else the most recently registered known-good one that is not
+   fenced; if none exists it stays null (dispatch remains blocked, which is the
+   safe state). Otherwise the pointer is left as it is.
 
 `rollback.execute` is idempotent (a repeat returns the same record with
 `repeated: true`) and records the measured `rollbackTimeMs`

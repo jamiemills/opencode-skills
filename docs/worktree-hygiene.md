@@ -76,10 +76,21 @@ node scripts/wt-session.mjs merge <goal-slug> [--push] [--reconcile]
 - `--reconcile`: opt in to the non-destructive stash pattern. Tracked foreign
   edits to the colliding paths are stashed to a named
   `wt-session reconcile <slug> <timestamp>` stash, the merge runs, and the
-  stash is re-applied afterwards; if the re-apply conflicts, the named stash is
-  **preserved** (never dropped) and only its paths are reset to the merged
-  state, so no foreign work is lost. Untracked collisions always refuse —
-  untracked files are never auto-stashed.
+  stash is re-applied afterwards. The stash is identified and applied by its
+  commit sha and dropped only after a clean apply. If the stashed files have
+  changed again (staged or not), nothing is applied: the files are left as they
+  are and the stash is kept. A conflicting apply resets only its own paths to
+  the merged state and preserves the stash. Recover with
+  `git stash apply <sha>`. A staged rename in main that would be overwritten is
+  refused, and untracked collisions always refuse (untracked files are never
+  auto-stashed).
+- The branch is rebased onto local `main` when it is ahead of or equal to
+  `origin/main`, and onto `origin/main` when local `main` is behind it. A
+  diverged `main` is refused.
+- `merge` exits non-zero when the stash cannot be restored, when the post-merge
+  verification fails, or when a requested push fails or is not performed. A
+  dirty main skips the verification: the merge is traced `merged-unverified` and
+  exits 0 without `--push`, while `--push` is blocked.
 - Unrelated dirty paths (untracked drafts, other in-progress artifacts that the
   merge would not touch) do not block the merge; the check-only post-merge
   verification still skips loudly on a dirty tree.

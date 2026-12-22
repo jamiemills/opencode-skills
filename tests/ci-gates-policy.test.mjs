@@ -319,6 +319,18 @@ test("A-17: docs do not claim an orchestrator evaluator, receipt or loop guard",
   // Ground truth for the corrected text: the only call site is the failure path.
   const orchestrator = await read("csm-orchestrate/lib/index.mjs");
   assert.equal(orchestrator.match(/evaluateRunRemainder\(/g).length, 1);
+  const skill = (await read("csm-orchestrate/SKILL.md")).replace(/\s+/g, " ");
+  assert.doesNotMatch(skill, /At every node\/run boundary/i);
+  assert.doesNotMatch(skill, /resumes from an explicit pointer/);
+  assert.match(skill, /nothing reads the pointer/i);
+  const flatModel = model.replace(/\s+/g, " ");
+  assert.doesNotMatch(flatModel, /final status comes from the later gates/);
+  assert.match(flatModel, /final review is skipped/);
+  // Ground truth: a superseded failure returns before the final review.
+  assert.match(
+    orchestrator,
+    /if \(supersededFailure\) \{[\s\S]{0,200}?return emitTerminalReceipt\(/,
+  );
 });
 
 test("D-13b: docs describe owned-path commits and do not offer a hook bypass", async () => {

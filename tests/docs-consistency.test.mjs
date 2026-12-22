@@ -62,3 +62,186 @@ test("Makefile .PHONY lists the documented test targets", () => {
     assert.ok(phony.includes(target), `.PHONY must list ${target}`);
   }
 });
+
+const flat = (rel) => read(rel).replace(/\s+/g, " ");
+const has = (rel, ...patterns) => {
+  const doc = flat(rel);
+  for (const pattern of patterns) assert.match(doc, pattern, `${rel} must match ${pattern}`);
+};
+const lacks = (rel, ...patterns) => {
+  const doc = flat(rel);
+  for (const pattern of patterns)
+    assert.doesNotMatch(doc, pattern, `${rel} must not match ${pattern}`);
+};
+
+test("A-18: trace policy docs state the Jev, unknown-value and exit-code rules", () => {
+  for (const rel of ["AGENTS.md", "docs/action-traces-and-cleanup.md"])
+    has(
+      rel,
+      /Jev[^.]*forces `?required`?[^.]*`CSM_TRACE_ENFORCE=off`/,
+      /only `--no-require-trace`/,
+      /case-insensitive/,
+      /unknown value[^.]*`required`/,
+      /`--approach`[^.]*`VERIFIED`[^.]*`REQUIRES_REVIEW`/,
+    );
+});
+
+test("B-17: the publishOutput adapter contract is documented", () => {
+  has(
+    "docs/dynamic-worker-runtime.md",
+    /publishOutput\(\{ request, output(, signal)? \}\)/,
+    /outputArtifactRefs/,
+    /no-artifacts/,
+    /sandbox-publication-failed/,
+  );
+});
+
+test("X-Ba-1: the external anchor recipe includes the anchor domain and key", () => {
+  has(
+    "docs/dynamic-worker-runtime.md",
+    /anchorTrustDomain: "external"/,
+    /workerAnchorKey/,
+    /createExternalAnchor/,
+  );
+});
+
+test("X-Bb-1: ledger, session, relay and redaction rules are documented", () => {
+  has(
+    "docs/dynamic-worker-runtime.md",
+    /ledgerKey/,
+    /ledgerRunId/,
+    /sessionTimeoutMs/,
+    /per-relay token/,
+    /worker-removal-failed/,
+    /invalid-target/,
+  );
+  has("docs/typed-decisions.md", /decision-adapter\/redaction\.mjs/, /plus `"?none"?`/);
+});
+
+test("X-E-2: the completion supervisor doc matches the supervisor's behaviour", () => {
+  lacks(
+    "docs/completion-supervisor.md",
+    /fail-closed and silent/,
+    /own deterministic loop guard/,
+    /else by matching/,
+    /csm-continue(-core)?\.(js|mjs):\d/,
+    /install-opencode-plugin\.mjs:\d/,
+  );
+  has(
+    "docs/completion-supervisor.md",
+    /\.agents\/state\/csm-continue\.json/,
+    /status-only/,
+    /budget-state-unreadable/,
+    /record-unreadable/,
+    /provenance\.sourcePlan/,
+  );
+});
+
+test("W12/doc-enforcement-model: the completion gate is described where it runs", () => {
+  has(
+    "docs/enforcement-model.md",
+    /closePlan/,
+    /appendPlanJournal/,
+    /writePlanArtifact/,
+    /validatePlanArtifact` does not/,
+    /empty-plan/,
+    /completion-gate-required/,
+    /2026-10-01T00:00:00Z/,
+  );
+  has("docs/enforcement-compatibility.md", /completion-gate-required/);
+});
+
+test("X-D-1: cleanup, merge and reconcile docs match wt-session", () => {
+  has(
+    "docs/worktree-hygiene.md",
+    /diverged/,
+    /git stash apply <sha>/,
+    /origin\/main/,
+    /exits? non-zero/,
+  );
+  has(
+    "docs/action-traces-and-cleanup.md",
+    /no landed work of its own/,
+    /current process directory/,
+    /pack-bootstrap\.mjs/,
+  );
+});
+
+test("W29/doc-action-traces: redaction, torn tails and verifier arguments", () => {
+  has(
+    "docs/action-traces-and-cleanup.md",
+    /pattern-based/,
+    /tornTailBefore/,
+    /incomplete/,
+    /16 MiB/,
+  );
+});
+
+test("W29/readme-guard: the owned-path commit note says to format first", () => {
+  has("README.md", /In that mode the formatter only checks, so format first\./);
+});
+
+test("F-12: the README does not claim incomplete searches are reported", () => {
+  lacks("README.md", /incomplete searches/);
+});
+
+test("C-15: rollout docs state the measurement and pointer rules", () => {
+  has(
+    "docs/rollout-policy.md",
+    /non-finite or negative measurements/,
+    /zero control p99/,
+    /only if the fenced version was (the )?active/,
+    /version-fenced/,
+  );
+  has("docs/config-inventory.md", /negative measurements/, /only if the fenced version was/);
+});
+
+test("C-16, W01, A-03: orchestration store docs", () => {
+  has(
+    "docs/config-inventory.md",
+    /recon:<childRunId>:<n>/,
+    /`"dispatched"` is (not|non-)/,
+    /StaleFenceError[^.]*without a valid token|without a valid[^.]*token[^.]*StaleFenceError/,
+    /receipt-<run>-<phase>-r<N>/,
+  );
+  lacks("docs/config-inventory.md", /Known pre-existing orchestrator quirk/);
+});
+
+test("X-C-4, W24, W25: config-inventory cites functions and current behaviour", () => {
+  lacks(
+    "docs/config-inventory.md",
+    /lib\/durable-json\/index\.mjs:\d/,
+    /csm-upload\/scripts\/upload\.mjs:\d/,
+    /csm-autoresearch\/lib\/optimizer\/index\.mjs:\d/,
+    /default stop reason `"trial_budget"`/,
+    /nothing invokes them yet/,
+    /Exactly two run-owned artifacts/,
+  );
+  has(
+    "docs/config-inventory.md",
+    /candidates_exhausted/,
+    /csm-autoresearch-report\/2/,
+    /date the run started/,
+    /created exclusively/,
+    /-test-package\.json/,
+  );
+});
+
+test("I-19: the evaluator spike quotes the current autoresearch wording", () => {
+  lacks("docs/enforcement-evaluator-spike.md", /own their score/);
+  has("docs/enforcement-evaluator-spike.md", /Candidates never own their evaluator/, /scoreOutput/);
+});
+
+test("X-A-4: the typed decisions runbook cites functions, not lines", () => {
+  lacks("docs/typed-decisions-runbook.md", /run-orchestrator\.mjs:\d/);
+});
+
+test("P0C/doc-keep-staging: release docs keep the tarball where it is needed", () => {
+  has("bootstrap/publication-runbook.md", /--keep-staging/, /kept by the `--release`/);
+  has("bootstrap/release-checklist.md", /--keep-staging/);
+});
+
+test("X-J-2: the publishing defect list points at the regeneration targets", () => {
+  lacks("PUBLISHING-DEFECTS.md", /no Make target for regeneration/);
+  has("PUBLISHING-DEFECTS.md", /make regen\b/, /make regen-check/);
+});

@@ -120,6 +120,14 @@ The existing `redactTraceValue` helper (`csm-orchestrate/lib/recovery.mjs`) also
 redacts `token`/`secret`/`password`/`credential`/`authorization`/`api[-_]?key`
 keys.
 
+State sent to the provider (`decide`, shadow, `decideBatch`, consult and the
+one-off CLI) is redacted first by
+`csm-orchestrate/lib/decision-adapter/redaction.mjs` (`redactDecisionState`: the
+trace key rules, the artifact value rules and literal environment secrets). A
+state that cannot be serialised throws, so it is never sent unredacted. The
+route-classification choice options are the candidate skills plus `none`, which
+lets the model decline.
+
 ## 6. The never-Jev boundary
 
 Jev output is advisory/apply input only. The following surfaces are

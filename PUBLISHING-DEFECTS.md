@@ -114,8 +114,8 @@ install.
 Any edit to a `SKILL.md` or to the pack mapping requires regenerating the
 distribution artifacts or the repo gate fails:
 
-- Payload + index: `node scripts/pack-bootstrap.mjs`
-- Capabilities digest: `node scripts/gen-capabilities.mjs`
+- Regenerate the mirrors, payload index and capabilities digest: `make regen`
+- Verify they are fresh without writing: `make regen-check`
 - Then: `make check`
 
 Gate checks that fail on drift:
@@ -124,8 +124,7 @@ Gate checks that fail on drift:
 - `checkCommittedPayloadIndex` (`bootstrap/payload-index.json` digests)
 - `checkCapabilityManifestFreshness` (`csm-orchestrate/capabilities.json`, `csm-plan` entry)
 
-There is no Make target for regeneration; run the two scripts directly, and
-`make install` first so `oxfmt` / `npm pack` are available.
+`make regen` needs the tools that `make install` provides (`oxfmt` / `npm pack`).
 
 ---
 
@@ -151,5 +150,5 @@ pipeline's job.
 - [x] D1 `csm-plan` description quoted (source); payload regenerated.
 - [x] D2 `$HOME/.config/opencode/skills` references replaced with the portable `${CSM_SKILLS_DIR}` convention (csm-browse, csm-upload, csm-deep-research), guarded by `tests/no-hardcoded-skill-paths.test.mjs`.
 - [ ] D3 runtime deps declared in source (bundle handled by the publish build).
-- [ ] D4 `node scripts/pack-bootstrap.mjs` + `node scripts/gen-capabilities.mjs` + `make check` green.
+- [ ] D4 `make regen` + `make regen-check` + `make check` green.
 - [ ] `npx skills add ./. --list` shows 14 skills (local-path check; it does not seed skills.sh listing).

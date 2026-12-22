@@ -64,18 +64,22 @@ approach, an explicitly injected executor, capability metadata, and edge-bound a
 
 ## Node/Run Completion Evaluation
 
-- At every node/run boundary the orchestrator evaluates the run against its
-  declared control, goal, and acceptance state. A hard node failure always
-  fails closed: the run never silently continues and never becomes `VERIFIED`.
-- On a hard node failure the abandoned work is recorded as a typed
-  `csm-orchestrate-supersession/1` pointer with `resumable` and `failClosed`
-  set true and the pending nodes and phases listed, in the durable cursor
-  store, in telemetry, and on the run result, so a fresh session resumes from
-  an explicit pointer rather than chat history.
-- The evaluator may direct at most one bounded remainder phase within the
-  per-run `remainderPolicy` budget (`maxRemainders`, default 0). The remainder
-  is bounded and run-local (no global lock), and carries no further remainder
-  budget; once spent, any later failure is terminal.
+- Every phase passes its technical and functional gates and review acceptance. A
+  hard node failure always fails closed: the run never becomes `VERIFIED`.
+  Only when a phase fails does a deterministic function
+  (`evaluateRunRemainder`) decide whether to stop or to run a remainder.
+- On a phase failure the abandoned work is recorded as a typed
+  `csm-orchestrate-supersession/1` pointer listing the pending nodes and phases.
+  It is written to the cursor store (best effort: a failed write emits
+  `telemetry_loss`), to telemetry, and to the terminal run result. It is a record
+  for people and tools: nothing reads the pointer, so a resume does not continue
+  from it.
+- The evaluator may direct a remainder phase only within the caller's
+  `remainderPolicy` (`maxRemainders`, default 0; the CLI driver passes none).
+  Each phase failure directs at most one, up to `maxRemainders` per run, and only
+  while pending work remains. A run that took a remainder still ends `FAILED`,
+  `BLOCKED`, or `INCOMPLETE` for the original failure, and the final review is
+  skipped.
 
 ## Standalone Runtime Boundary
 

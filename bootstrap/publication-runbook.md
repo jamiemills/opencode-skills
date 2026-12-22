@@ -19,9 +19,11 @@ Base checklist: `bootstrap/release-checklist.md` (authoritative).
    `make audit`. Record transcripts.
 2. **Deterministic double-pack**: run `node scripts/pack-bootstrap.mjs` twice;
    the printed sha256 must be identical. Record sha256, bytes, file count,
-   payload-index binding.
+   payload-index binding. A plain pack removes its tarball; add
+   `--keep-staging` when the file itself is needed.
    2b. **Toolchain and cache manifest**: record node/npm/platform versions,
-   tarball integrity, and a warm-cache plus `npm cache verify` transcript per
+   tarball integrity, and a warm-cache plus `npm cache verify` transcript (pack
+   with `--keep-staging` so there is a tarball to install) per
    `bootstrap/cache-manifest.schema.json` (checklist item, kept explicit here
    so the walkthrough is auditable step-by-step).
 3. **Key ceremony (user only)**: generate/allocate the production Ed25519 keys;
@@ -46,8 +48,8 @@ Base checklist: `bootstrap/release-checklist.md` (authoritative).
    checks the digest and package structure. It therefore proves the release SHA
    reproduces the approved bytes. It requires the `release` environment's
    required reviewers and a clean checkout.
-7. **Publish (user only)**: `npm publish` the exact audited tarball bytes from
-   the release environment with the user's npm credentials (2FA). Record the
+7. **Publish (user only)**: `npm publish` the exact audited tarball bytes (the
+   file kept by the `--release` run in step 4) from the release environment with the user's npm credentials (2FA). Record the
    registry URL + resolved digest.
 8. **Host the signed envelope** at the immutable HTTPS origin; pin that origin
    in `policy.limits.allowed_origin`; re-sign the envelope (key from step 3).

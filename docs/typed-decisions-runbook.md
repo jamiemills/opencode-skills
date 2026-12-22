@@ -12,7 +12,7 @@ The layer is **dormant by default**. With no `--use-jev` flag and no
 `csm-orchestrate-request/2` `decision` block, `scripts/run-orchestrator.mjs`
 consults no provider registry, constructs no adapter, and makes no network call,
 so the run is byte-identical to the decision-free path
-(`scripts/run-orchestrator.mjs:136-207`, `resolveDecisionAdapter`).
+(`resolveDecisionAdapter` in `scripts/run-orchestrator.mjs`).
 
 Enable, in precedence order (`parseDecisionOptIn`):
 
@@ -81,7 +81,7 @@ csm-orchestrate/lib/decision-adapter/cli.mjs '<json>'` (input also readable
 
 Keys are read **from the environment only** and handed to the transport as a
 single-key env; they never appear on `argv`, are never logged, and are never
-written to artifacts (`scripts/run-orchestrator.mjs:178-192`). To rotate, set the
+written to artifacts (`resolveDecisionAdapter`). To rotate, set the
 new value in the environment (e.g. `OPENROUTER_ROUTER_KEY` /
 `AI_GATEWAY_API_KEY`) and re-run — no repository or artifact change is required.
 Artifacts redact `Authorization`, `Bearer`, and `*_KEY` material and the writer
@@ -115,7 +115,7 @@ deterministic baseline is discarded.
 The phrase "use Jev" (or similar) is **host-translated** into either `--use-jev`
 or the request/2 `decision` field. No code parses natural language: the driver
 only reads the explicit flag and the structured `decision` block
-(`scripts/run-orchestrator.mjs:146-160`). The host/operator owns the translation.
+(`resolveDecisionAdapter`). The host/operator owns the translation.
 
 ## 7. Fail-open
 

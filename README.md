@@ -108,7 +108,7 @@ Inspect one or more repositories using committed declarations and bounded, read-
 - Adds API surface, data architecture, deployment topology, maintainability, governance and ownership, assurance and supply chain, and development practices.
 - Maps cross-repository architecture and related observations across dimensions. Reports declared layers, import relationships, coupling, cycles, and architecture indicators with their evidence basis.
 - Provides first-class analysis for Python, JavaScript, TypeScript, Shell, and Rust. Other ecosystems receive generic artifact evidence; declarative plugins can extend detection.
-- Separates observed facts, inferences, unsupported cases, and incomplete searches. Applies privacy filtering, parser limits, and deterministic output ordering.
+- Marks findings as observed, inferred, unverified, unsupported, or not applicable. Applies privacy filtering, parser limits, and deterministic output ordering.
 
 **Output:** an authoritative JSON norms artifact at `NORMS.json` (or the `--out` path). `NORMS.md` is a human-readable projection or legacy history. The scanner does not execute the target's code, tests, builds, or deployment commands.
 
@@ -545,7 +545,7 @@ The [Node helper](scripts/with-node22.mjs) can locate an already-installed compa
 - **Parallel work:** keep one goal per worktree. From the main checkout, run `node scripts/wt-session.mjs create <goal-slug>`; work there, then `merge <goal-slug>` and `nuke <goal-slug>`. Creation sets up tooling/hooks unless `--no-setup` is chosen. Merge serially and rerun `make check`.
 - **Merge conflicts:** keep both artifact-index entries in their correct sections. Skill-source work can conflict on generated payloads or capabilities; rebase in the worktree, regenerate, then retry the merge.
 - **Foreign worktrees:** inspect `git worktree list`; the helper's `prune` command handles detached or unmanaged registrations while preserving the main checkout and managed `wt/<slug>` worktrees. Follow [AGENTS.md](AGENTS.md).
-- **Hooks:** `node scripts/install-hooks.mjs` installs the pre-commit gate and changes Git hook configuration. The hook rejects unstaged tracked changes in an ordinary commit; when unrelated edits are present, commit only your own files with `git commit --only -- <paths>` or work in an isolated worktree. Use concise, imperative commit messages.
+- **Hooks:** `node scripts/install-hooks.mjs` installs the pre-commit gate and changes Git hook configuration. The hook rejects unstaged tracked changes in an ordinary commit; when unrelated edits are present, commit only your own files with `git commit --only -- <paths>`. In that mode the formatter only checks, so format first. Alternatively, work in an isolated worktree. Use concise, imperative commit messages.
 - **Artifact indexes:** add new entries at the end of the matching section in `.agents/README.md`, never simply at the physical end of the file.
 
 </details>
@@ -599,7 +599,7 @@ For publication, check `gh auth status`, the configured Pages destination, and t
 
 Use `tmux ls` and `tmux attach-session -t <name>`; the skill prints its session name. Add "no tmux" to future invocations to stay in your current session.
 
-For local gates, check Node `>=22 <25`, pnpm `10.34.5`, and a frozen `make install`. The pre-commit unstaged guard rejects unstaged tracked changes in an ordinary commit; when unrelated edits are present, commit only your own files with `git commit --only -- <paths>` or work in an isolated worktree.
+For local gates, check Node `>=22 <25`, pnpm `10.34.5`, and a frozen `make install`. The pre-commit unstaged guard rejects unstaged tracked changes in an ordinary commit; when unrelated edits are present, commit only your own files with `git commit --only -- <paths>`. In that mode the formatter only checks, so format first. Alternatively, work in an isolated worktree.
 
 </details>
 

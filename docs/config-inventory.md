@@ -38,9 +38,9 @@ These are cross-cutting surfaces every adapter migration must preserve.
   narrow: `lib/artifact-resolver/index.mjs:32-36` rejects any value above the bounded default.
   Classification: **host ceiling**.
 - **Durable JSON I/O** — symlink-free path assertions, `O_NOFOLLOW`, stable reads, and
-  recovery codes at `lib/durable-json/index.mjs:12-19`; writes default to mode `0o600` with
-  `0o700` parent dirs (`lib/durable-json/index.mjs:96-106`) and JSONL appends `0o600`
-  (`lib/durable-json/index.mjs:128-131`). Classification: **immutable invariant**.
+  recovery codes (`DURABLE_RECOVERY_CODES` in `lib/durable-json/index.mjs`); writes
+  default to mode `0o600` with `0o700` parent dirs (`atomicWrite`) and JSONL appends
+  `0o600` (`appendDurableJsonLine`). Classification: **immutable invariant**.
 - **Schema registry** — `schemas/registry.json` (116 entries, `revisionPolicy: immutable`,
   `unknownRevisionPolicy: reject`, per-entry `unknownFieldPolicy: reject`). This is the closest
   existing thing to a suite-wide config mechanism and is the registration point T002-T005 must
@@ -67,8 +67,8 @@ file, and csm-browse env overrides.
 - Default evaluator output cap `DEFAULT_OUTPUT_BYTES = 1024 * 1024` — `csm-autoresearch/lib/runtime/index.mjs:10`, applied at `csm-autoresearch/lib/runtime/index.mjs:108` (**host ceiling**).
 - Required evaluator limits `["timeoutMs", "maxOutputBytes", "maxWorkspaceBytes"]` — `csm-autoresearch/lib/providers/generated.mjs:6` (**immutable invariant**).
 - Sandbox host capability symbol `HOST_CAPABILITY` — `csm-autoresearch/lib/providers/generated.mjs:7` (**immutable invariant**: generated code cannot run without host-provided sandbox).
-- Trial/proposal budgets are mandatory contract fields, validated at `csm-autoresearch/lib/optimizer/index.mjs:62-71`; default stop reason `"trial_budget"` (`:346`), proposal exclusion (`:359`), trial exclusion (`:373`) (**skill-owned behavior** per run contract; ceiling semantics).
-- Terminal-blocked statuses `{"sandbox_unavailable", "blocked", "policy_violation"}` — `csm-autoresearch/lib/optimizer/index.mjs:23`; isolation modes limited to `trusted-in-process | snapshot-process | verified-sandbox` (`:45`, `csm-autoresearch/schemas/policy.schema.json:64`) (**immutable invariant**).
+- Trial/proposal budgets are mandatory contract fields, validated when `optimize` reads the contract (`csm-autoresearch/lib/optimizer/index.mjs`). The recorded stop reason is `target_reached`, the name of the budget that was hit (`proposal_budget`, `trial_budget` or `time_budget`), or `candidates_exhausted` (**skill-owned behavior** per run contract; ceiling semantics).
+- Terminal-blocked statuses `{"sandbox_unavailable", "blocked", "policy_violation"}` — `TERMINAL_BLOCKED` in `csm-autoresearch/lib/optimizer/index.mjs`; isolation modes limited to `trusted-in-process | snapshot-process | verified-sandbox` (checked by `optimize`, `csm-autoresearch/schemas/policy.schema.json:64`) (**immutable invariant**).
 
 ### CLI flags and options
 
@@ -81,7 +81,7 @@ file, and csm-browse env overrides.
 
 ### Output paths and artifacts
 
-- Append-only ledger `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-ledger.jsonl` and atomic report `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json` — `csm-autoresearch/SKILL.md:31-33` (**skill-owned behavior**; runId-suffixed immutability is an **immutable invariant**).
+- Append-only ledger `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-ledger.jsonl` and atomic report `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json`, where `<yyyy-mm-dd>` is the date the run started and is kept on resume (`csm-autoresearch/SKILL.md`, "Interface"). Reports are written as `csm-autoresearch-report/2`; `/1` reports remain readable (**skill-owned behavior**; runId-suffixed immutability is an **immutable invariant**).
 
 ### Side effects
 
@@ -349,7 +349,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- Exactly two run-owned artifacts: `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl` (append-only) and `.agents/tests/<date>-<repo-slug>-<run-id>-verification.json` — `csm-make-tests/SKILL.md:109-111`; generated tests/fixtures/benchmarks plus test-required config snippets inside the target repo `:108` (**skill-owned behavior**; the two-file allowlist is **immutable invariant**).
+- Exactly three run-owned artifacts: `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl` (append-only), `.agents/tests/<date>-<repo-slug>-<run-id>-verification.json` and `.agents/tests/<date>-<repo-slug>-<run-id>-test-package.json` (`csm-make-tests/SKILL.md`, run-owned paths); generated tests/fixtures/benchmarks plus test-required config snippets inside the target repo (**skill-owned behavior**; the three-file allowlist is **immutable invariant**).
 
 ### Side effects
 
@@ -549,22 +549,22 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Defaults and magic values
 
-- Legacy config path `CONFIG_PATH = ~/.agents/csm-upload.json` — `csm-upload/scripts/upload.mjs:10` (**user setting candidate**; legacy file the plan forbids silently migrating).
-- Isolated git env: `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_GLOBAL = CSM_UPLOAD_GIT_CONFIG || "/dev/null"`, `GIT_TERMINAL_PROMPT=0` — `csm-upload/scripts/upload.mjs:182-190` (**immutable invariant**: ambient user git config never consulted).
-- Identity regexes `GITHUB_RE = /^[A-Za-z0-9-]{1,39}$/`, `PAGES_REPO_RE = /^[A-Za-z0-9._-]+$/`, host-pinned `https://github.com/...` clone URL — `csm-upload/scripts/upload.mjs:196-217` (**immutable invariant**).
-- Safe-filename regex plus sensitive-name/extension refusal (env/credentials/secrets/tokens/cookies/private-key; .pem/.key/.p12/.pfx/.kdbx) — `csm-upload/scripts/upload.mjs:160-174` (**immutable invariant**).
-- Demo directory `demo-<yyyy-mm-dd>-<label>` (label sanitized) and `BASE_URL = https://<user>.github.io/<repo>` — `csm-upload/scripts/upload.mjs:535-547` (**skill-owned behavior**).
-- First-run config bootstrap: prompts for `github`/`pagesRepo`, saves with dir `0o700` / file `0o600` — `csm-upload/scripts/upload.mjs:335,345-346`; malformed config is never overwritten (F8-07) `:263-269` (**immutable invariant** for failure mode).
-- Preview temp dir prefix `csm-upload-preview-` with SIGINT/SIGTERM cleanup — `csm-upload/scripts/upload.mjs:383-386,474-477` (**skill-owned behavior**).
-- Diagnostic redaction of tokens/temp paths — `csm-upload/scripts/upload.mjs:176-180` (**immutable invariant**).
+- Legacy config path `CONFIG_PATH = ~/.agents/csm-upload.json` — `csm-upload/scripts/upload.mjs` (**user setting candidate**; legacy file the plan forbids silently migrating).
+- Isolated git env (`isolatedGitEnv`): `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_GLOBAL = CSM_UPLOAD_GIT_CONFIG || "/dev/null"`, `GIT_TERMINAL_PROMPT=0` (**immutable invariant**: ambient user git config never consulted).
+- Identity regexes `GITHUB_RE = /^[A-Za-z0-9-]{1,39}$/`, `PAGES_REPO_RE = /^[A-Za-z0-9._-]+$/`, host-pinned `https://github.com/...` clone URL (`buildCloneUrl`) (**immutable invariant**).
+- Safe-filename regex plus sensitive-name/extension refusal (env/credentials/secrets/tokens/cookies/private-key; .pem/.key/.p12/.pfx/.kdbx) (`assertSafeFilename`) (**immutable invariant**).
+- Demo directory `demo-<yyyy-mm-dd>-<label>` (label sanitized) and `BASE_URL = https://<user>.github.io/<repo>` (`main`) (**skill-owned behavior**).
+- First-run config bootstrap (`loadConfig`): takes the account from `gh`, with `pagesRepo` defaulted. The config is saved only when an account was detected, with dir `0o700` / file `0o600`, and is created exclusively when it was absent; a malformed config is never overwritten (F8-07) (**immutable invariant** for failure mode).
+- Preview temp dir prefix `csm-upload-preview-` (`writePrivatePreview`) with SIGINT/SIGTERM cleanup (`cleanupOnSignal`) (**skill-owned behavior**).
+- Diagnostic redaction of tokens/temp paths (`redactDiagnostic`) (**immutable invariant**).
 
 ### CLI flags and options
 
-- `--label <name>` (required), `--desc <text>`, `--github <user>`, `--repo <name>`, `--dry-run`, `--confirm-permanent`, `--ack-unscanned-binary` (alias `--ack-unscanned-binary-content`), positional files — `csm-upload/scripts/upload.mjs:229-253`.
+- `--label <name>` (required), `--desc <text>`, `--github <user>`, `--repo <name>`, `--dry-run`, `--confirm-permanent`, `--ack-unscanned-binary` (alias `--ack-unscanned-binary-content`), positional files.
 
 ### Environment variables
 
-- `CSM_UPLOAD_GIT_CONFIG` — disposable git config for tests — `csm-upload/scripts/upload.mjs:188` (**fixture**-oriented override; ambient config is deliberately unreachable).
+- `CSM_UPLOAD_GIT_CONFIG` — disposable git config for tests (`isolatedGitEnv`) (**fixture**-oriented override; ambient config is deliberately unreachable).
 
 ### Output paths and artifacts
 
@@ -572,11 +572,11 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Side effects
 
-- Network: clones and pushes to github.com over https, uses `gh`; publication to GitHub Pages is permanent and gated behind `--confirm-permanent` — `csm-upload/scripts/upload.mjs:248-252` (**immutable invariant**: publication authority is a CLI-only explicit act, never config). Binary uploads require scan acknowledgment `:152-156`. Writes config on first run.
+- Network: clones and pushes to github.com over https, uses `gh`; publication to GitHub Pages is permanent and gated behind `--confirm-permanent` (**immutable invariant**: publication authority is a CLI-only explicit act, never config). Binary uploads require scan acknowledgment (`scanSupportedContent`). Writes config on first run.
 
 ### Classification
 
-- Publication gate, git-env isolation, identity/filename safety, no-silent-overwrite: **immutable invariant**. `github`/`pagesRepo`/label/desc: **user setting candidates** (prompted + flags + legacy file). Demo dir naming and BASE_URL derivation: **skill-owned behavior**. `CSM_UPLOAD_GIT_CONFIG`: **fixture**.
+- Publication gate, git-env isolation, identity/filename safety, no-silent-overwrite: **immutable invariant**. `github`/`pagesRepo`/label/desc: **user setting candidates** (detected + flags + legacy file). Demo dir naming and BASE_URL derivation: **skill-owned behavior**. `CSM_UPLOAD_GIT_CONFIG`: **fixture**.
 
 ### Existing config mechanisms
 
@@ -584,7 +584,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Adapter seam
 
-- CLI flag parser + `loadConfig()` (`csm-upload/scripts/upload.mjs:256-296`) and `csm-upload/schemas/publication.schema.json` via `csm-upload/lib/publication.mjs`.
+- CLI flag parser + `loadConfig()` (`csm-upload/scripts/upload.mjs`) and `csm-upload/schemas/publication.schema.json` via `csm-upload/lib/publication.mjs`.
 
 ## Ownership collisions and no-config baseline summary
 
@@ -678,8 +678,10 @@ effectiveDigest, sources, envRefs }` where `sources` lists each layer's
 Seven read-only analysis/review skills now own independently registered config
 schemas and thin adapters that consume the T002 resolver's `effective` envelope.
 No existing runtime code, skill entrypoint, CLI signature, artifact owner, or
-lifecycle changed: adapters are new library modules that callers may adopt;
-nothing invokes them yet.
+lifecycle changed: adapters are library modules that callers may adopt. Today
+`lib/evals/orchestration` imports the orchestrate, plan and make-tests adapters,
+and `csm-scan/scripts/scan.mjs` resolves the csm-scan namespace so that
+`maxRetries` takes effect.
 
 - **Adapter contract** — each `csm-<skill>/lib/config.mjs` exports `SKILL_NAME`,
   `CONFIG_SCHEMA_ID`, `DEFAULT_CONFIG` (frozen native settings), and
@@ -923,8 +925,18 @@ tests/config-high-risk-adapters/*.test.mjs tests/orchestrate-*.test.mjs` —
   (`loadTerminalRecords` maps `VERIFIED`->completed, `REJECTED`->failed,
   `REQUIRES_REVIEW`/`BLOCKED`->blocked, unknown->blocked, fail-closed) so
   the optional `cursorStore.loadTerminalRecords` seam keeps working;
-  `recordReconciliation(childRunId, "UNKNOWN"|"RESOLVED-*")` is one-way
-  (UNKNOWN -> resolved, resolved outcomes immutable);
+  `recordReconciliation(childRunId, "UNKNOWN"|"RESOLVED-*")` moves a record
+  from UNKNOWN to resolved and resolved outcomes are immutable; a later
+  `UNKNOWN` opens a new record, `recon:<childRunId>:<n>`, which gates dispatch
+  again while earlier resolved records stay unchanged. A dispatch intent in
+  `"dispatched"` is non-terminal (no `resolved_at`) and may still move to
+  `completed`, `failed` or `cancelled`. `releaseWorker` refuses a lease that is
+  already released or stale; `reconcileStaleWorkers` requires an ISO-8601 time;
+  `backup()` refuses the live database and its sidecar files and replaces an
+  existing snapshot atomically. Once a cursor is fenced, a save without a valid
+  token (an integer no greater than the last issued one, and not stale) is
+  refused with `StaleFenceError`. A resume that ends differently at the same
+  phase is stored under the receipt id `receipt-<run>-<phase>-r<N>`;
   `recordLateResult` always records an event, resolves an open UNKNOWN, and
   never touches terminal receipts; `close()` is idempotent and later calls
   throw `StoreClosedError`.
@@ -949,13 +961,6 @@ tests/config-high-risk-adapters/*.test.mjs tests/orchestrate-*.test.mjs` —
   `classifyResume` (side-effecting checkpoint classifies
   `ambiguous-side-effecting-checkpoint`, never an unsafe restart), plus the
   timeout->UNKNOWN->reconcile->redispatch flow.
-- **Known pre-existing orchestrator quirk (not introduced here; T006 scope
-  excludes csm-orchestrate source)**: fully re-running `orchestrate()` over
-  cursors left by a completed side-effecting phase hits a resume-blocked
-  path whose gate failure omits the schema-required `message`
-  (`invalid csm-orchestrate-gate/1: /failures/0`); reproduced with a plain
-  Map cursorStore, so the integration test asserts the resume seam via
-  `classifyResume` instead of a full re-orchestration.
 - **Limitations (per plan D5/DR5)**: single local host, non-network
   filesystem only; SQLite coordinates local metadata and does not prove
   external-effect completion — effects remain at-least-once with
@@ -1186,8 +1191,10 @@ controlConfig, scenario)` executes both configs against private input
   unauthorized effects, duplicate non-idempotent effects, provenance
   mismatches, telemetry blind spots) and relative stops (p99 latency >
   control x 1.5, error rate > control x 2; boundary values do not trip;
-  a zero-error control makes any canary error trip). Missing or
-  non-finite measurements are telemetry blindness (fail closed).
+  a zero-error control makes any canary error trip, and a zero control p99
+  makes any canary latency above zero trip). Missing, non-finite or negative
+  measurements are telemetry blindness (fail closed). Starting a canary on a
+  fenced config is refused (`version-fenced`).
   `shouldPromote` requires zero lifetime violations, a healthy last
   evaluation, `minSamples`, and `minDurationMs`; one stop decision
   permanently disqualifies the canary. `markPromoted` records state and
@@ -1207,8 +1214,10 @@ reason)` performs the ordered procedure — stop new dispatch (fence the
   bad version), record reconciliation state for in-flight effects
   (idempotent -> `sink-idempotency-verification`, otherwise
   `manual-verification-required`), preserve all receipts/history,
-  and move the active pointer to the last known good (null if none —
-  dispatch stays blocked). Execution is idempotent (`repeated: true` on
+  and restore the active pointer: it moves only if the fenced version was
+  active, to the known-good version that one replaced, else the most recently
+  registered known-good one (null if none, so dispatch stays blocked);
+  otherwise it is left as it is. Execution is idempotent (`repeated: true` on
   re-run) and records measured `rollbackTimeMs`. `markReconciled`
   resolves in-flight effects with typed resolutions;
   `verify(canaryId)` reports per-check evidence for `dispatch-blocked`,
