@@ -4,13 +4,17 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
+  rename,
   symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -233,4 +237,93 @@ test("C-12b: a refused exclusive write leaves no copy of the rejected content", 
     code: "EEXIST",
   });
   assert.deepEqual(await readdir(directory), ["value.txt"]);
+});
+
+test("C-14: appends behind a stuck lock share one wait instead of each waiting", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "events.jsonl");
+  const waitMs = 400;
+  const stuck = await durable.acquireLock(`${path}.append-lock`);
+  const started = Date.now();
+  for (let n = 0; n < 8; n += 1)
+    await assert.rejects(() => durable.appendDurableJsonLine(path, { n }, { waitMs }), {
+      code: "durable-locked",
+    });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < waitMs * 3, `8 appends took ${elapsed} ms with waitMs ${waitMs}`);
+  // Once the stuck holder is gone, appends land again and a new holder is waited for.
+  await stuck.release();
+  await durable.appendDurableJsonLine(path, { n: 8 }, { waitMs });
+  const next = await durable.acquireLock(`${path}.append-lock`);
+  setTimeout(() => next.release(), 100);
+  await durable.appendDurableJsonLine(path, { n: 9 }, { waitMs });
+  assert.equal(await readFile(path, "utf8"), '{"n":8}\n{"n":9}\n');
+});
+
+test("C-14: a new live holder is waited for even if the stuck one never freed an append", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "events.jsonl");
+  const stuck = await durable.acquireLock(`${path}.append-lock`);
+  await assert.rejects(() => durable.appendDurableJsonLine(path, { n: 0 }, { waitMs: 100 }), {
+    code: "durable-locked",
+  });
+  await stuck.release();
+  const next = await durable.acquireLock(`${path}.append-lock`);
+  setTimeout(() => next.release(), 50);
+  await durable.appendDurableJsonLine(path, { n: 1 }, { waitMs: 100 });
+  assert.equal(await readFile(path, "utf8"), '{"n":1}\n');
+});
+
+test("C-14: an unserialisable value rejects the append instead of throwing", async () => {
+  const directory = await realpath(await scratch());
+  const circular = {};
+  circular.self = circular;
+  const pending = durable.appendDurableJsonLine(join(directory, "events.jsonl"), circular);
+  await assert.rejects(pending, TypeError);
+});
+
+test("C-14: a short write is rolled back so later appends still land", async () => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "events.jsonl");
+  await durable.appendDurableJsonLine(path, { n: 1 });
+  const probe = await open(path, "r");
+  const prototype = Object.getPrototypeOf(probe);
+  await probe.close();
+  const { writeFile: realWrite } = prototype;
+  prototype.writeFile = async function (data) {
+    if (data !== '{"n":2}\n') return realWrite.call(this, data);
+    await realWrite.call(this, data.slice(0, 4));
+    throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  };
+  try {
+    await assert.rejects(() => durable.appendDurableJsonLine(path, { n: 2 }), { code: "ENOSPC" });
+  } finally {
+    prototype.writeFile = realWrite;
+  }
+  await durable.appendDurableJsonLine(path, { n: 3 });
+  assert.equal(await readFile(path, "utf8"), '{"n":1}\n{"n":3}\n');
+});
+
+test("discovery reports a symlink swapped in while walking as 'symlink'", async () => {
+  const root = await realpath(await scratch());
+  await mkdir(join(root, "nested", "inner"), { recursive: true });
+  const realOpen = fsp.open;
+  let swapped = false;
+  fsp.open = async (path, ...rest) => {
+    if (!swapped && path === join(root, "nested", "inner")) {
+      swapped = true;
+      await rename(join(root, "nested"), join(root, "moved"));
+      await symlink(join(root, "moved"), join(root, "nested"));
+    }
+    return realOpen(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    const found = await resolver(root).discover();
+    assert.equal(swapped, true);
+    assert.equal(found.code, "symlink", JSON.stringify(found));
+  } finally {
+    fsp.open = realOpen;
+    syncBuiltinESMExports();
+  }
 });
