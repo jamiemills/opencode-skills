@@ -541,3 +541,97 @@ test("W19/docker-render-text: the rendered text names every compose file", () =>
     assert.ok(text.includes(name), name);
   }
 });
+
+// X-G2a-3: results past the projection bound are capped, not malformed.
+const sarif = (perRun, ruleOf = (i) => `r${i % 50}`, extra = {}) => {
+  let next = 0;
+  return json({
+    version: "2.1.0",
+    runs: perRun.map((count) => ({
+      tool: { driver: { name: "ESLint", ...extra } },
+      results: Array.from({ length: count }, () => ({
+        ruleId: ruleOf(next++),
+        level: "warning",
+        message: { text: "m ".repeat(100) },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri: "src/a.js", uriBaseId: "ROOT", index: 0 },
+              region: { startLine: 1, startColumn: 2, endLine: 3, endColumn: 4 },
+            },
+          },
+        ],
+        partialFingerprints: { primaryLocationLineHash: "abc:1" },
+      })),
+    })),
+  });
+};
+const scanSarif = (content, check) =>
+  withFixture("rr-sarif-cap", { "scan.sarif": content }, async (root) =>
+    check(await scanAssurance({ root, files: ["scan.sarif"] })),
+  );
+
+for (const [label, perRun, omitted] of [
+  ["4096 results", [4096], 0],
+  ["4097 results", [4097], 1],
+  ["5000 results over three runs", [2000, 2000, 1000], 904],
+]) {
+  test(`X-G2a-3: SARIF with ${label} is projected with a true count`, async () => {
+    await scanSarif(sarif(perRun), ({ model }) => {
+      const { projection } = model.sarif[0].details;
+      assert.equal(
+        projection.resultCount,
+        perRun.reduce((a, b) => a + b, 0),
+      );
+      assert.equal(projection.runCount, perRun.length);
+      assert.deepEqual(projection.tools, ["ESLint"]);
+      assert.equal(projection.rules.length, 50);
+      assert.equal(model.searchSpace.omittedCount, omitted);
+      assert.equal(model.searchSpace.complete, omitted === 0);
+      assert.equal(model.searchSpace.capped, omitted > 0);
+      assert.equal(
+        model.diagnostics.some(({ reason }) => reason === "CAP"),
+        omitted > 0,
+      );
+      gate(model);
+    });
+  });
+}
+
+test("X-G2a-3: more than 4096 distinct SARIF rule ids are capped", async () => {
+  const rules = Array.from({ length: 5000 }, (_, i) => ({ id: `d${i}` }));
+  await scanSarif(
+    sarif([10], (i) => `d${i}`, { rules }),
+    ({ model }) => {
+      assert.equal(model.sarif[0].details.projection.rules.length, 4096);
+      assert.equal(model.searchSpace.omittedCount, 904);
+      gate(model);
+    },
+  );
+});
+
+test("X-G2a-3: results and rules without ids and a nameless driver still project", async () => {
+  const content = json({
+    version: "2.1.0",
+    runs: [{ tool: { driver: { rules: [{}] } }, results: [{ message: { text: "m" } }] }, {}],
+  });
+  await scanSarif(content, ({ model }) => {
+    const { projection } = model.sarif[0].details;
+    assert.equal(projection.resultCount, 1);
+    assert.equal(projection.runCount, 2);
+    assert.deepEqual([...projection.rules], []);
+  });
+});
+
+test("X-G2a-3: a malformed SARIF file is still malformed", async () => {
+  for (const content of [
+    json({ version: "2.1.0", runs: {} }),
+    json({ version: "2.1.0", runs: [null] }),
+    sarif([1], () => "no spaces allowed"),
+  ]) {
+    await scanSarif(content, ({ model }) => {
+      assert.equal(model.sarif.length, 0);
+      assert.ok(model.diagnostics.some(({ reason }) => reason === "PROJECTION_FAILED"));
+    });
+  }
+});

@@ -1037,24 +1037,94 @@ function parseVex(value, path) {
   return { records, diagnostics };
 }
 
+const SARIF_BATCH = 500;
+
+const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// The projection input must be plain data, which has no `undefined`.
+const only = (key, value) => (value === undefined ? {} : { [key]: value });
+
+// As for SBOMs: hand projectSarif only the fields it reads, in batches, and no
+// more results than it accepts. The counts stay true and every projected value
+// still passes its checks.
+function projectRuns(value, diagnostics, path) {
+  const runs = value?.runs;
+  if (!Array.isArray(runs) || runs.length > PRIVACY_LIMITS.maxItems) {
+    return { projection: projectSarif(value), omitted: 0 };
+  }
+  const header = value.version === undefined ? {} : { version: value.version };
+  const tools = new Set();
+  const rules = new Set();
+  const project = (batch) => {
+    const projection = projectSarif({ ...header, runs: batch });
+    for (const tool of projection.tools) tools.add(tool);
+    for (const rule of projection.rules) rules.add(rule);
+    return projection;
+  };
+  let projection = project([]);
+  let resultCount = 0;
+  let projected = 0;
+  for (const run of runs) {
+    if (!isRecord(run)) project([run]);
+    const driver = run.tool?.driver;
+    const declared = Array.isArray(driver?.rules) ? driver.rules : [];
+    const results = Array.isArray(run.results) ? run.results : [];
+    resultCount += results.length;
+    const taken = Math.min(results.length, PRIVACY_LIMITS.maxItems - projected);
+    projected += taken;
+    for (
+      let start = 0;
+      start === 0 || start < declared.length || start < taken;
+      start += SARIF_BATCH
+    ) {
+      project([
+        {
+          tool: {
+            driver: {
+              ...only("name", driver?.name),
+              rules: declared.slice(start, start + SARIF_BATCH).map((rule) => only("id", rule?.id)),
+            },
+          },
+          results: results
+            .slice(start, Math.min(start + SARIF_BATCH, taken))
+            .map((result) => only("ruleId", result?.ruleId)),
+        },
+      ]);
+    }
+  }
+  const listed = [...rules].toSorted();
+  const omitted = resultCount - projected + Math.max(0, listed.length - PRIVACY_LIMITS.maxItems);
+  if (omitted > 0) diagnostics.push(diagnostic(path, "capped", "CAP"));
+  return {
+    projection: {
+      ...projection,
+      runCount: runs.length,
+      resultCount,
+      tools: [...tools].toSorted(),
+      rules: listed.slice(0, PRIVACY_LIMITS.maxItems),
+    },
+    omitted,
+  };
+}
+
 function parseSarif(value, path) {
   const records = [];
   const diagnostics = [];
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return { records, diagnostics: [diagnostic(path, "malformed", "MALFORMED")] };
   }
-  let projection;
+  let projected;
   try {
-    projection = projectSarif(value);
+    projected = projectRuns(value, diagnostics, path);
   } catch {
     return { records, diagnostics: [diagnostic(path, "malformed", "PROJECTION_FAILED")] };
   }
+  const { projection, omitted } = projected;
   const version = typeof value.version === "string" ? value.version : null;
   records.push(candidate("sarif", path, "observed", { projection, version }));
   if (version === "2.1.0") {
     pushRecord(records, standardRecord(path, "sarif:2.1.0"));
   }
-  return { records, diagnostics };
+  return omitted > 0 ? { records, diagnostics, omitted } : { records, diagnostics };
 }
 
 // ---------------------------------------------------------------------------
