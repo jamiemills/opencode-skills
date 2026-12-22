@@ -267,9 +267,10 @@ function computeCommentRatio(repoPath, overview, files) {
     if (!SUPPORTED_COMMENT_ECOS.includes(eco)) continue;
     const desc = descriptorFor(eco);
     if (!desc) continue;
-    const subset = filterByExt(files, desc.extensions).slice(0, COMMENT_FILES_PER_ECO);
+    // Every file, as in conventions' commentDensity (G1-17).
+    const subset = filterByExt(files, desc.extensions);
     for (const f of subset) {
-      const content = readFile(join(repoPath, f));
+      const content = readFile(join(repoPath, f), repoPath);
       if (!content) continue;
       const r = countComments(content, eco);
       commentLines += r.commentLines;
@@ -312,7 +313,7 @@ function detectPythonDocstringDialect(repoPath, overview, files) {
   const pyFiles = filterByExt(files, [".py", ".pyi"]).slice(0, COMMENT_FILES_PER_ECO);
   const totals = { google: 0, numpy: 0, sphinx: 0, rest: 0 };
   for (const f of pyFiles) {
-    const content = readFile(join(repoPath, f));
+    const content = readFile(join(repoPath, f), repoPath);
     if (!content) continue;
     const c = classifyPythonDocstring(content);
     for (const k of Object.keys(totals)) totals[k] += c[k];
@@ -359,7 +360,7 @@ function detectDocStyle(repoPath, overview, files) {
     const subset = filterByExt(files, desc.extensions).slice(0, COMMENT_FILES_PER_ECO);
     result.filesAnalyzed += subset.length;
     for (const f of subset) {
-      const content = readFile(join(repoPath, f));
+      const content = readFile(join(repoPath, f), repoPath);
       if (!content) continue;
       const r = classifyDocBlocks(content, eco === "typescript");
       result.jsdocBlocks += r.jsdoc;
@@ -393,10 +394,14 @@ const LICENSE_SIGNATURES = [
   ["Unlicense", /\bunlicen[cs]e\b|free and unencumbered software released into the public domain/],
   ["MPL", /\bmozilla public license\b/],
   ["CC", /\bcreative commons\b/],
+  ["BUSL-1.1", /\bbusiness source license\b/],
 ];
 
 function classifyLicense(content) {
   const head = content.slice(0, 2000).toLowerCase().replace(/\s+/g, " ");
+  // A Business Source License names the permissive licence it later changes to,
+  // often before its own title (X-G2a-5).
+  if (head.includes("change date") && head.includes("change license")) return "BUSL-1.1";
   let name = "Other (see file)";
   let first = Infinity;
   for (const [candidate, re] of LICENSE_SIGNATURES) {
@@ -583,7 +588,7 @@ export async function scan(repoPath, overview, broker = commandBroker) {
 
   let todoCount = 0;
   for (const file of files.slice(0, TODO_FILE_LIMIT)) {
-    const content = readFile(join(repoPath, file));
+    const content = readFile(join(repoPath, file), repoPath);
     if (content == null || content.length > TODO_BYTE_LIMIT) continue;
     if (/TODO|FIXME|HACK|XXX/i.test(content)) todoCount++;
   }

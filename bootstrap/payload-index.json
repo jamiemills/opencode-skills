@@ -590,8 +590,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/token-families.mjs",
-        "sha256": "cdaafb9b1d9c690533ea9e25d73f4e88b67d468002ab1991764ce97c834e2194",
-        "bytes": 3861,
+        "sha256": "c577268f28818435f853959ae9cd5cca9b92ee613ddead746697322d1269de25",
+        "bytes": 4389,
         "mode": "0644"
       },
       {
@@ -1688,8 +1688,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/architecture.mjs",
-        "sha256": "5ce619c608de0921cb0dac3f70c7019c6c14d92afc2f687c0973ca4e7de0d30a",
-        "bytes": 62105,
+        "sha256": "26f9fb2eaf34031313c99fdb71a4f07fe667f959d2413235c23c39ea85b01b38",
+        "bytes": 63496,
         "mode": "0644"
       },
       {
@@ -1754,8 +1754,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/conventions.mjs",
-        "sha256": "5de644e64741c7ecc229fc66728a07c3dd82f549f3003720ad42ea9e308ae954",
-        "bytes": 57028,
+        "sha256": "933352c57f42ff2ff68ec1eae2d12e2dff6e4ad66f5810fbcc8d1ae7691d9085",
+        "bytes": 57823,
         "mode": "0644"
       },
       {
@@ -1796,8 +1796,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/documentation.mjs",
-        "sha256": "38c33095ad9999fd9daf6f2359f5f7f3a94016c97c55b59356fb885b10668811",
-        "bytes": 22736,
+        "sha256": "b712cc1a3fc56ae709f561d78a5dacc2290d1bf54d6f58e6199831d99cc90c80",
+        "bytes": 23067,
         "mode": "0644"
       },
       {
@@ -1886,8 +1886,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/stack.mjs",
-        "sha256": "5b5fa078dfa433ceb8aaa92f741a8acc42053f64fdbae444e5bfa069a5bf4630",
-        "bytes": 17414,
+        "sha256": "8db875ea953d2b1bb87325638a3ccf61abfbc21d5375cecf005d537788e645b6",
+        "bytes": 18071,
         "mode": "0644"
       },
       {
@@ -2246,8 +2246,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/shared/privacy.mjs",
-        "sha256": "3e577bbe3a775f9f8c2ec0e6185d1aa8ed782c09dbbdf34da97376a96f1d9ea1",
-        "bytes": 21458,
+        "sha256": "b71faa91dee01498ebe40b665c7dce386649eb1b776b0cdbc6e4f11282b0fe46",
+        "bytes": 23386,
         "mode": "0644"
       },
       {
@@ -2258,8 +2258,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/shared/token-families.mjs",
-        "sha256": "cdaafb9b1d9c690533ea9e25d73f4e88b67d468002ab1991764ce97c834e2194",
-        "bytes": 3861,
+        "sha256": "c577268f28818435f853959ae9cd5cca9b92ee613ddead746697322d1269de25",
+        "bytes": 4389,
         "mode": "0644"
       },
       {

@@ -23,8 +23,10 @@ const POSIX_DOUBLE_SLASH =
   /(?:^|[\s"'=(])\/\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%+-]+)*/;
 const WINDOWS_ABSOLUTE = /(?:^|[\s"'=(])[A-Za-z]:[\\/][^\s"'<>]*/;
 const UNC_PATH = /(?:^|[\s"'=(])(?:\\\\|\\\\\\\\)[^\\\s]+(?:\\|\\\\)[^\s"'<>]+/;
+// After `Authorization: <scheme>` every literal is a credential, however short;
+// only placeholders and the prose word "authentication" are exempt.
 const SECRET =
-  /(?:-----BEGIN[ ](?:RSA |EC |OPENSSH )?PRIVATE[ ]KEY-----|\b(?:bearer|password|passwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session)\s*[:=]\s*\S+|\b[a-z][a-z0-9_-]*_token\s*[:=]\s*\S+|\b(?:gh[opusr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b)/i;
+  /(?:-----BEGIN[ ](?:RSA |EC |OPENSSH )?PRIVATE[ ]KEY-----|\b(?:bearer|password|passwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session)\s*[:=]\s*\S+|\b[a-z][a-z0-9_-]*_token\s*[:=]\s*\S+|\b(?:gh[opusr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b|authorization["']?\s*[:=]\s*["'`]?(?:bearer|basic|token)\s+(?:["'](?=[^\s"'`,;)+]))?(?!<[^<>\n]{0,64}>|\$[A-Za-z_{(]|authentication(?![A-Za-z0-9_~+/=-]))[^\s"'`\\]+)/i;
 const URL_CREDENTIAL = /\bhttps?:\/\/[^\s/@:]+:[^\s/@]+@/i;
 const OWNER_IDENTITY = /(?:^|[\s"'])@[A-Za-z0-9][A-Za-z0-9_-]{1,38}\b/;
 const PERSONAL_NAME = /\b[A-Z][a-z]{1,30}\s+[A-Z][a-z]{1,30}\b/;
@@ -32,6 +34,9 @@ const COMMIT_SUBJECT = /^(?:commit subject|subject):\s*\S/i;
 const SENSITIVE_FIELD =
   /^(?:author|authors|codeowners?|codeFlows?|contact|contacts|credential|credentials|downloadUrl|email|emails|hash|hashes|identity|identities|message|name|owner|rawResult|serialNumber|snippet|subject|token|vcsUrl)$/i;
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:/@+%-]{0,255}$/;
+const SCOPED_PACKAGE_NAME = /^@[A-Za-z0-9~][A-Za-z0-9._~-]*\/[A-Za-z0-9~_][A-Za-z0-9._~-]*$/;
+// ESLint rule ids may nest: `@scope/plugin/rule`.
+const SCOPED_RULE_ID = /^@[A-Za-z0-9~][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9~_][A-Za-z0-9._~-]*)+$/;
 const SAFE_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/;
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
@@ -202,6 +207,12 @@ const SECRET_SPANS = Object.freeze([
     redacted,
   ],
   [global(SECRET), redacted],
+  // `MY_PASSWORD=value cmd`: `\b` in SECRET fails after `_`, and a script
+  // value needs no digit to be a secret.
+  [
+    /(?<![A-Za-z0-9_$])(?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|SECRET|TOKEN)(?![A-Z]))[A-Z0-9_]+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;&|$<{([][^\s"'`;&|]*)/g,
+    redacted,
+  ],
   // Unanchored token shapes: file names glue `_suffix` onto a token.
   [
     /(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})/g,
@@ -246,6 +257,14 @@ function splitSegments(text) {
   return result;
 }
 
+// At least SEAM characters either side of a boundary, widened to whole lines:
+// a cut inside `src/foo` would read as the absolute path `/foo`.
+function seamOf(before, after) {
+  const start = before.lastIndexOf("\n", Math.max(0, before.length - SEAM)) + 1;
+  const end = after.indexOf("\n", SEAM);
+  return before.slice(start) + after.slice(0, end < 0 ? after.length : end + 1);
+}
+
 function redactPass(text) {
   if (text.length <= SEGMENT) return replaceSpans(text, ARTIFACT_SPANS);
   // The key-block pattern is linear and spans many lines: apply it unsplit.
@@ -253,7 +272,7 @@ function redactPass(text) {
     replaceSpans(part, ARTIFACT_SPANS),
   );
   for (let index = 1; index < parts.length; index += 1) {
-    const seam = parts[index - 1].slice(-SEAM) + parts[index].slice(0, SEAM);
+    const seam = seamOf(parts[index - 1], parts[index]);
     if (replaceSpans(seam, ARTIFACT_SPANS) !== seam) return "[redacted]";
   }
   return parts.join("");
@@ -466,8 +485,22 @@ function safeIdentifier(value, label) {
   return value;
 }
 
+// In a package-name or rule-id position `@scope/name` is an npm name, not an
+// owner identity. It is projected percent-encoded, as in a purl, so that no
+// later privacy gate reads it as a handle.
+function safeScopedIdentifier(value, label, grammar) {
+  if (typeof value === "string" && grammar.test(value)) {
+    return `%40${safeIdentifier(value.slice(1), label)}`;
+  }
+  return safeIdentifier(value, label);
+}
+
+// A SARIF result with a location is a few dozen nodes, so the node budget
+// follows the declared result cap instead of the default.
+const SARIF_NODE_LIMIT = PRIVACY_LIMITS.maxItems * 64;
+
 export function projectSarif(value) {
-  boundedData(value);
+  boundedData(value, { maxNodes: SARIF_NODE_LIMIT });
   if (
     value === null ||
     typeof value !== "object" ||
@@ -487,14 +520,16 @@ export function projectSarif(value) {
     const driver = run.tool?.driver;
     if (driver?.name !== undefined) tools.add(safeIdentifier(driver.name, "SARIF tool"));
     for (const rule of Array.isArray(driver?.rules) ? driver.rules : []) {
-      if (rule?.id !== undefined) rules.add(safeIdentifier(rule.id, "SARIF rule"));
+      if (rule?.id !== undefined)
+        rules.add(safeScopedIdentifier(rule.id, "SARIF rule", SCOPED_RULE_ID));
     }
     const results = Array.isArray(run.results) ? run.results : [];
     resultCount += results.length;
     if (resultCount > PRIVACY_LIMITS.maxItems)
       fail("BOUND_EXCEEDED", "SARIF result count exceeds the bound");
     for (const result of results) {
-      if (result?.ruleId !== undefined) rules.add(safeIdentifier(result.ruleId, "SARIF rule"));
+      if (result?.ruleId !== undefined)
+        rules.add(safeScopedIdentifier(result.ruleId, "SARIF rule", SCOPED_RULE_ID));
     }
   }
   const projection = {
@@ -533,7 +568,7 @@ function packageCoordinate(component) {
     return safeIdentifier(component.purl, "package coordinate");
   }
   if (typeof component?.name !== "string") return null;
-  const name = safeIdentifier(component.name, "package name");
+  const name = safeScopedIdentifier(component.name, "package name", SCOPED_PACKAGE_NAME);
   const version = component.version ?? component.versionInfo;
   return version === undefined ? name : `${name}@${safeIdentifier(version, "package version")}`;
 }
