@@ -295,6 +295,54 @@ test("G2-09: nested quoting inside a double-quoted shell string does not swallow
   ]);
 });
 
+test("G2-09: the word `case` outside command position does not open a case statement", () => {
+  for (const command of [
+    "grep case file",
+    './snake-case.sh "$1"',
+    "lower-case foo",
+    "echo $case",
+    "echo case",
+    "echo case here",
+    "sed s/case/x/ f",
+    "jq .case f",
+    "foo --case",
+    "case-tool run",
+    "echo $(pwd) case x",
+    "a=(case x); echo",
+    "echo a 2>&1 case x",
+    "echo $((case + 1))",
+  ]) {
+    const source = `x="$(${command})"\n${SHELL_F}`;
+    assert.deepEqual(functionsOf(source, "shell"), [["f", 2, 4, 1]], command);
+    assert.equal(tokenize(source, "shell").truncated, false, command);
+  }
+});
+
+test("G2-09: a case statement in any command position keeps its patterns", () => {
+  const statement = "case $a in b) echo '\"' ;; esac";
+  for (const command of [
+    statement,
+    `true; ${statement}`,
+    `true && ${statement}`,
+    `echo b | ${statement}`,
+    `(${statement})`,
+    `{ ${statement}; }`,
+    `if true; then ${statement}; fi`,
+    `! ${statement}`,
+    `g() ${statement}; g`,
+    `\n  ${statement}\n`,
+    "case $a in (b) echo ')\"' ;; esac",
+    "case $a in b) case $a in b) echo esac ;; esac ;; c) echo '\"' ;; esac",
+    "case $a in b) echo 1 ;; case) echo '\"' ;; esac",
+    "case $a in esac",
+  ]) {
+    const source = `x="$(${command})"\n${SHELL_F}`;
+    const at = source.split("\n").length - SHELL_F.split("\n").length + 1;
+    assert.deepEqual(functionsOf(source, "shell"), [["f", at, at + 2, 1]], command);
+    assert.equal(tokenize(source, "shell").truncated, false, command);
+  }
+});
+
 test("G2-09: two heredocs announced on one line are both consumed", () => {
   const source = `cat <<A <<B\nit's\nA\n"x\nB\n${SHELL_F}`;
   assert.deepEqual(functionsOf(source, "shell"), [["f", 6, 8, 1]]);
@@ -381,6 +429,16 @@ test("G2-20: an object after a cast or '!' keeps its callbacks", () => {
   for (const head of ["const o = <any>", "const o = !", "call(<Record<string, F>>"]) {
     const source = `${head}{ k: (x) => {\n  if (x) return 1;\n} };\n`;
     assert.deepEqual(functionsOf(source, "typescript"), [["anonymous", 1, 3, 1]], head);
+  }
+});
+
+test("G2-20: a '!' after an expression keyword negates the object that follows", () => {
+  for (const keyword of ["return", "yield", "await", "typeof", "case", "throw", "void", "delete"]) {
+    const statement = keyword === "case" ? "switch (v) { case !{" : `${keyword} !{`;
+    const tail = keyword === "case" ? "}: break; }" : "};";
+    const source = `function* g(v) { ${statement} k: (x) => {\n  if (x) {}\n} ${tail} }\n`;
+    const callback = functionsOf(source, "typescript").find(([name]) => name === "anonymous");
+    assert.deepEqual(callback, ["anonymous", 1, 3, 1], keyword);
   }
 });
 

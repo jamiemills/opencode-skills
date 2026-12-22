@@ -440,10 +440,19 @@ function followsCast(stream, index) {
   return false;
 }
 
+// Words after which a `!` starts an expression rather than asserting a value.
+const EXPRESSION_KEYWORDS = new Set(
+  "return yield await typeof case throw delete void in of instanceof else do default extends".split(
+    " ",
+  ),
+);
+
 // A `!` that negates the value after it, not a non-null assertion.
 function isNegation(stream, index) {
   if (stream[index]?.value !== "!") return false;
   const before = previousTokenValue(stream, index);
+  // `value.return!` is a property, so it is still asserted.
+  if (EXPRESSION_KEYWORDS.has(before)) return ![".", "?."].includes(stream[index - 2]?.value);
   return before !== ")" && before !== "]" && !NAME_TOKEN_PATTERN.test(before ?? "");
 }
 
@@ -1199,6 +1208,19 @@ const SHELL_COMMENT_STARTERS = new Set([" ", "\t", "\n", ";", "&", "|", "("]);
 const SHELL_PATTERN_EXPANSION =
   /[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:\[[^\]\n]{0,128}\])?[/#%^,]/y;
 // `r"`, `r#"`, `br"`, `cr#"` and friends.
+// `case` followed by the word it matches, not `case)` or a longer name.
+const SHELL_CASE_HEAD = /case(?=[ \t]+[^\s|)]|[ \t]*\\\n)/y;
+// Reserved words that are followed by another command.
+const SHELL_COMMAND_PREFIXES = new Set([
+  "then",
+  "do",
+  "else",
+  "elif",
+  "if",
+  "while",
+  "until",
+  "time",
+]);
 const RUST_RAW_PREFIX = /(?:b|c)?r(#*)"/y;
 // Longest rust char escape body is `\u{10FFFF}`.
 const MAX_RUST_CHAR_ESCAPE = 12;
@@ -1402,16 +1424,23 @@ export function tokenize(text, dialect) {
       const frame = frames.at(-1);
       const next = source[j + 1];
       if (c === "\\") {
+        // A line continuation keeps the command position; an escape ends it.
+        if (next !== "\n") frame.command = false;
         j += 2;
         continue;
       }
+      // Whether a word starting here would be read as a command: `case` and
+      // `esac` are keywords only there.
+      const command = frame.command;
+      if (c !== " " && c !== "\t") frame.command = false;
       if (frame.kind === "backtick") {
         if (c === "`") frames.pop();
       } else if (c === "`") {
         frames.push({ kind: "backtick" });
       } else if (c === "$" && next === "(") {
         const arithmetic = source[j + 2] === "(";
-        frames.push({ kind: "paren", depth: 0, cases: 0, heredocs: [], arithmetic });
+        frame.command = false;
+        frames.push({ kind: "paren", depth: 0, cases: 0, command: true, heredocs: [], arithmetic });
         j += 2;
         continue;
       } else if (c === "$" && next === "{") {
@@ -1436,16 +1465,26 @@ export function tokenize(text, dialect) {
         if (c === "}") frames.pop();
       } else if (c === "(") {
         frame.depth++;
+        frame.command = source[j - 1] !== "="; // not an array literal
       } else if (c === ")") {
+        // After a case pattern or the `()` of a function definition.
+        frame.command = frame.cases > 0 || source[j - 1] === "(";
         if (frame.depth > 0) frame.depth--;
         // Otherwise it may end a `case` pattern rather than the substitution.
         else if (frame.cases === 0) frames.pop();
+      } else if (c === ";" || c === "{" || c === "!") {
+        frame.command = c !== "!" || command;
+      } else if (c === "|" || c === "&") {
+        frame.command = source[j - 1] !== ">" && source[j - 1] !== "<";
       } else if (c === "#" && SHELL_COMMENT_STARTERS.has(source[j - 1])) {
         while (j < n && source[j] !== "\n") j++;
         continue;
-      } else if (c === "\n" && frame.heredocs.length > 0) {
-        j = heredocBodiesEnd(j + 1, frame.heredocs);
-        continue;
+      } else if (c === "\n") {
+        frame.command = true;
+        if (frame.heredocs.length > 0) {
+          j = heredocBodiesEnd(j + 1, frame.heredocs);
+          continue;
+        }
       } else if (c === "<" && next === "<" && !frame.arithmetic && source[j + 2] !== "<") {
         const info = heredocAt(j);
         if (info !== null) {
@@ -1458,8 +1497,13 @@ export function tokenize(text, dialect) {
         let k = j + 1;
         while (k < n && /[A-Za-z0-9_]/.test(source[k])) k++;
         const word = source.slice(j, k);
-        if (word === "case") frame.cases++;
-        else if (word === "esac" && frame.cases > 0) frame.cases--;
+        SHELL_CASE_HEAD.lastIndex = j;
+        if (command && !frame.arithmetic && SHELL_CASE_HEAD.test(source)) frame.cases++;
+        else if (word === "esac" && frame.cases > 0) {
+          // `case x in esac` has no patterns.
+          if (command || /\bin[ \t]+$/.test(source.slice(Math.max(0, j - 8), j))) frame.cases--;
+        }
+        frame.command = command && SHELL_COMMAND_PREFIXES.has(word);
         j = k;
         continue;
       }
