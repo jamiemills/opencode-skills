@@ -501,7 +501,7 @@ test("X-G1-2: every OneToOneField form gives a relation and an edge", () => {
     const model = buildDataModel(result);
     assert.deepEqual(
       model.edges.map(({ from, to, kind }) => `${from}>${to}:${kind}`),
-      ["P>Tag:one_to_one"],
+      ["entity@P>entity@Tag:one_to_one"],
       field,
     );
     assert.deepEqual(signatures({ records: model.relations }, "relation"), ["P:Tag:one_to_one"]);
