@@ -3,7 +3,7 @@
 // T214 owns this module. It is an inert deep scanner: it enumerates the
 // repository, reads a bounded set of supported-language source files,
 // tokenizes them, computes the lexical branch-point approximation, derives
-// per-file per-function cyclomatic-complexity distributions and unused-code
+// per-file per-function branch-complexity distributions and unused-code
 // markers (declared tool-config signals plus per-dialect lexical marker
 // counts), detects exact token duplicates, classifies generated/vendor
 // boundaries from exact evidence, probes committed tool-config declarations,
