@@ -541,3 +541,37 @@ test("compound names such as primaryKey are kept, secret key names are not", asy
   );
   assert.doesNotMatch(text, /FAKEvalue/);
 });
+
+test("a quoted cookie value is redacted wherever it sits in the header", async () => {
+  const texts = [
+    `Cookie: sid="${fake(1)}"; b=${fake(2)}`,
+    `curl -H 'Cookie: sid="${fake(3)}"; b=${fake(4)}' url`,
+    `Set-Cookie: id="${fake(5)}"; HttpOnly`,
+    `{"h":"Cookie: sid=\\"${fake(6)}\\"; b=${fake(7)}"}`,
+    `Cookie: sid='${fake(8)}'; b=${fake(9)}`,
+    `Cookie: sid="${fake(10)}`,
+  ];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    assert.doesNotMatch(record.justification, /FAKEvalue/, justification);
+  }
+});
+
+test("cookies fields holding an object or array in JSON text are redacted", async () => {
+  const texts = [
+    `{"cookies":{"sid":"${fake(1)}"},"keep":"this"}`,
+    `{"cookies":["sid=${fake(2)}"],"keep":"this"}`,
+    `{"set-cookie": ["sid=${fake(3)}; Path=/", "b=]${fake(4)}"],"keep":"this"}`,
+    `{"cookies":[{"name":"sid","value":"a\\"]${fake(5)}"}],"keep":"this"}`,
+    JSON.stringify(
+      JSON.stringify({ cookies: { sid: `"}${fake(6)}`, b: [fake(7)] }, keep: "this" }),
+    ),
+  ];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    assert.doesNotMatch(record.justification, /FAKEvalue/, justification);
+    assert.match(record.justification, /keep.*this/, "text after the block survives");
+  }
+  const cut = await traced({ justification: `{"cookies":{"sid":"${fake(8)}"` });
+  assert.doesNotMatch(cut.justification, /FAKEvalue/, "an unterminated block is redacted");
+});

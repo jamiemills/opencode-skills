@@ -86,10 +86,15 @@ const FLAG_ELEMENT_RE = new RegExp(
 );
 const FLAG_ONLY_RE = new RegExp(`^${SECRET_FLAG}$`, "i");
 // A Cookie header or field: a quoted value, else `name=value; …` to end of line.
+// Any cookie value in that list may be quoted, and an unclosed quote is consumed.
+const PAIR_VALUE = String.raw`="[^"\r\n\\]*"|='[^'\r\n\\]*'|=\\"[^"\r\n\\]*\\"|=\\?["']`;
+const COOKIE_PREFIX = String.raw`(?<![A-Za-z0-9])((?:Set-)?Cookies?(?:\\?["'])?\s*[:=]\s*)`;
 const COOKIE_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9])((?:Set-)?Cookies?(?:\\?["'])?\s*[:=]\s*)(\\"[^"\\\r\n]*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s;=,:"'\\{\[]+=(?:="[^"\r\n\\]*"|[^\r\n"'\\])*)`,
+  String.raw`${COOKIE_PREFIX}(\\"[^"\\\r\n]*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s;=,:"'\\{\[]+(?==)(?:${PAIR_VALUE}|[^\r\n"'\\])*)`,
   "gi",
 );
+// A cookies field holding an object or array, written as JSON text.
+const COOKIE_BLOCK_RE = new RegExp(String.raw`${COOKIE_PREFIX}(?=[\[{])`, "gi");
 const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*:)[^\s/?#"']+@/gi;
 const URL_TOKEN_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"']{16,}@/gi;
 const SECRET_FIELD_RE =
@@ -101,6 +106,44 @@ function redactValue(value) {
       return `${quote}${REDACTED}${quote}`;
   }
   return REDACTED;
+}
+
+// Index just past the bracket closing the block that opens at `start`, or the
+// end of the text when it never closes (the rest is then redacted). `escaped`
+// marks JSON that is itself inside a JSON string, so its quotes read `\"`.
+function blockEnd(text, start, escaped) {
+  let depth = 0;
+  let quote = "";
+  let slashes = 0;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\") {
+      slashes += 1;
+      continue;
+    }
+    const delimits = escaped ? slashes % 4 === 1 : slashes % 2 === 0;
+    slashes = 0;
+    if (char === '"' || char === "'") {
+      if (delimits && (quote === "" || quote === char)) quote = quote === "" ? char : "";
+    } else if (quote === "") {
+      if (char === "[" || char === "{") depth += 1;
+      else if ((char === "]" || char === "}") && (depth -= 1) === 0) return index + 1;
+    }
+  }
+  return text.length;
+}
+
+function redactCookieBlocks(text) {
+  let out = "";
+  let done = 0;
+  for (const match of text.matchAll(COOKIE_BLOCK_RE)) {
+    const start = match.index + match[0].length;
+    if (start < done) continue;
+    const escaped = match[1].includes('\\"');
+    out += text.slice(done, start) + REDACTED;
+    done = blockEnd(text, start, escaped);
+  }
+  return out + text.slice(done);
 }
 
 const replacePair = (_match, name, separator, value) => `${name}${separator}${redactValue(value)}`;
@@ -122,7 +165,7 @@ const replaceKeyPair = (match, name, separator, value) =>
   isPlainKeyName(name) ? match : replacePair(match, name, separator, value);
 
 function redactString(value) {
-  return value
+  return redactCookieBlocks(value)
     .replace(AUTH_HEADER_RE, (_match, prefix) => `${prefix}${REDACTED}`)
     .replace(BEARER_RE, `Bearer ${REDACTED}`)
     .replace(COOKIE_RE, (_match, prefix, cookie) => `${prefix}${redactValue(cookie)}`)
