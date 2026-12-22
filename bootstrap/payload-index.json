@@ -1742,20 +1742,20 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/data/extractor.mjs",
-        "sha256": "fe18905a17d672d5986252121305d50932f27077bbc755b008dda0d6e84db81b",
-        "bytes": 61195,
+        "sha256": "d86fa9e033bc46ad426862423d75251d5371f8612b33cc90a4e1d0f6d9fd680b",
+        "bytes": 68379,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/data/model.mjs",
-        "sha256": "4e39cca7d49069dfbe68402adb2192d6d4c120de463908585f55b9ad73d94d76",
-        "bytes": 29975,
+        "sha256": "db20c1cd6f0652858e5710d41064bad2fbac744325a17fbca1f85c5276dc5d53",
+        "bytes": 31023,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/data/scanner.mjs",
-        "sha256": "627a24f2d838dfd47ed0c5dd4a25f868d894a3fd582e2ff22ed5ecb335010f50",
-        "bytes": 7340,
+        "sha256": "d278e9ff3ed0292362a67b050a059dac751af87434230c15dd84c94de55a56a9",
+        "bytes": 7423,
         "mode": "0644"
       },
       {
