@@ -418,6 +418,11 @@ authority.
    node csm-build/lib/loop-guard.mjs --record <build-state.json> --plan <plan.json>
    ```
 
+   For a build-state record, `--plan` must be that build's own source plan (the
+   `inputs` plan path or `provenance.sourcePlan` path, the `sourcePlan`
+   artifactId, or the same `runId`) and must hold a non-empty `tasks` array;
+   any other file, or a plan with no tasks, exits `2`.
+
    Exit `0` means no outstanding work remains; exit `2` means work remains —
    an open task, a non-empty `Control.activeTasks`, or a non-terminal lifecycle
    — and the loop must continue or recover. The guard is status-only and fails

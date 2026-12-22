@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { digest } from "../../lib/schema-runtime/index.mjs";
 
@@ -380,24 +381,64 @@ async function readRecord(path, label) {
   return value;
 }
 
+const realPathOrNull = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+// Is `plan` the source plan of this build? The record names it by path
+// (inputs[name=plan].path, or a path in provenance.sourcePlan), by artifactId,
+// or shares its runId. Relative paths are read from the repository that holds
+// the record. Source digests are not compared: a plan is edited as it runs.
+function isOwnPlan(record, plan, { planPath, recordPath }) {
+  const sourcePlan = record.provenance?.sourcePlan;
+  if (typeof plan.artifactId === "string" && plan.artifactId === sourcePlan) return true;
+  if (typeof plan.runId === "string" && plan.runId === record.runId) return true;
+  const supplied = realPathOrNull(planPath);
+  const marker = `${sep}.agents${sep}`;
+  const absoluteRecord = resolve(recordPath);
+  const markerIndex = absoluteRecord.lastIndexOf(marker);
+  const root =
+    markerIndex < 0 ? process.cwd() : absoluteRecord.slice(0, markerIndex) || dirname(sep);
+  const named = [
+    ...(Array.isArray(record.inputs) ? record.inputs : [])
+      .filter((input) => input?.name === "plan")
+      .map((input) => input.path),
+    sourcePlan,
+  ];
+  return named.some(
+    (path) =>
+      typeof path === "string" && path !== "" && realPathOrNull(resolve(root, path)) === supplied,
+  );
+}
+
 export async function runLoopGuardCli(argv = process.argv.slice(2)) {
   const recordPath = argValue(argv, "--record");
   const planPath = argValue(argv, "--plan");
   let record;
   let tasks = [];
+  let emptyPlan = false;
   try {
     if (!recordPath) throw new TypeError("--record is required");
     record = await readRecord(recordPath, "record");
-    if (
-      typeof record.schema === "string" &&
-      record.schema.startsWith("csm-build-state/") &&
-      !planPath
-    )
+    const isBuildState =
+      typeof record.schema === "string" && record.schema.startsWith("csm-build-state/");
+    if (isBuildState && !planPath)
       throw new TypeError(
         "--plan is required for a csm-build-state record (source-plan tasks must be checked)",
       );
     if (planPath) {
       const plan = await readRecord(planPath, "plan");
+      if (isBuildState) {
+        if (!Array.isArray(plan.tasks)) throw new TypeError("--plan has no tasks array");
+        if (!isOwnPlan(record, plan, { planPath, recordPath }))
+          throw new TypeError("--plan is not the source plan of this build-state record");
+        // As in the plan guard, a plan without a task has proved nothing.
+        emptyPlan = plan.tasks.length === 0;
+      }
       tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
     }
   } catch (error) {
@@ -413,7 +454,10 @@ export async function runLoopGuardCli(argv = process.argv.slice(2)) {
     });
     return 2;
   }
-  const result = evaluateLoopGuard(record, { tasks });
+  const evaluated = evaluateLoopGuard(record, { tasks });
+  const result = emptyPlan
+    ? { status: "continue", remaining: [...evaluated.remaining, "plan:no-tasks"], exitCode: 2 }
+    : evaluated;
   await traceGuardEvaluation(record, recordPath ?? "record", result);
   if (result.exitCode !== 0) {
     console.error(`loop-guard: work remains (${result.remaining.join(", ")})`);

@@ -76,8 +76,18 @@ function runGuard(record, plan) {
 
 test("loop guard exits 2 while any task, active task, or non-terminal lifecycle remains", async () => {
   const pending = await runGuard(
-    { schema: BUILD_SCHEMA_V2, status: "in_progress", control: { activeTasks: [] } },
-    { schema: "csm-plan/2", status: "ready", tasks: [{ taskId: "T001", status: "pending" }] },
+    {
+      schema: BUILD_SCHEMA_V2,
+      runId: "run-own",
+      status: "in_progress",
+      control: { activeTasks: [] },
+    },
+    {
+      schema: "csm-plan/2",
+      runId: "run-own",
+      status: "ready",
+      tasks: [{ taskId: "T001", status: "pending" }],
+    },
   );
   assert.equal(pending.status, 2, pending.stderr);
   assert.match(pending.stderr, /loop-guard: work remains/);
@@ -101,12 +111,14 @@ test("loop guard exits 0 only when every task is terminal and the lifecycle is c
   const done = await runGuard(
     {
       schema: BUILD_SCHEMA_V2,
+      runId: "run-own",
       status: "complete",
       control: { activeTasks: [] },
       completion: { status: "complete" },
     },
     {
       schema: "csm-plan/2",
+      runId: "run-own",
       status: "complete",
       tasks: [
         { taskId: "T001", status: "completed" },

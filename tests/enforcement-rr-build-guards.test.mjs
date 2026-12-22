@@ -2,7 +2,7 @@
 // (review findings E-02a, E-03, E-04, E-05a, E-19).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -241,4 +241,80 @@ test("E-05a/E-19: /2 history from before these rules stays readable", () => {
   assert.deepEqual(validateBuildState(old), { valid: true, errors: [] });
   old.journal[0].timestamp = "2026-12-22T00:00:00Z";
   assert.equal(validateBuildState(old).valid, false);
+});
+
+// ── E-14 ─────────────────────────────────────────────────────────────────────
+
+function runGuard(record, plan, { inputsPath, sourcePlan } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "csm-rr-build-own-"));
+  try {
+    const dir = join(root, ".agents", "csm-build-state");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(root, ".agents", "plans"), { recursive: true });
+    const state = structuredClone(record);
+    if (inputsPath) state.inputs = [{ name: "plan", path: inputsPath }];
+    if (sourcePlan) state.provenance.sourcePlan = sourcePlan;
+    writeFileSync(join(dir, "record.json"), JSON.stringify(state));
+    const planPath = join(root, ".agents", "plans", "plan.json");
+    writeFileSync(planPath, JSON.stringify(plan));
+    return spawnSync(
+      process.execPath,
+      [
+        join(ROOT, "csm-build/lib/loop-guard.mjs"),
+        "--record",
+        join(dir, "record.json"),
+        "--plan",
+        planPath,
+      ],
+      { encoding: "utf8", env: { ...process.env, CSM_TRACE_LOG: join(root, "trace.jsonl") } },
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const finished = () => ({
+  ...checkpoint(),
+  status: "complete",
+  completion: { status: "complete" },
+});
+const DONE = [{ taskId: "T001", status: "completed" }];
+
+test("E-14: the guard refuses a --plan that is not the build's own source plan", () => {
+  for (const plan of [
+    { hello: 1 },
+    { tasks: [] },
+    { tasks: DONE },
+    { artifactId: "art-unrelated", runId: "run-unrelated", tasks: DONE },
+  ]) {
+    const result = runGuard(finished(), plan);
+    assert.equal(result.status, 2, `${JSON.stringify(plan)}: ${result.stderr}`);
+  }
+  const elsewhere = runGuard(
+    finished(),
+    { tasks: DONE },
+    { inputsPath: ".agents/plans/other.json" },
+  );
+  assert.equal(elsewhere.status, 2, elsewhere.stderr);
+});
+
+test("E-14: the guard accepts the build's own plan by each binding", () => {
+  const cases = [
+    [{ artifactId: SOURCE_PLAN.artifactId, tasks: DONE }],
+    [{ runId: RUN_ID, tasks: DONE }],
+    [{ tasks: DONE }, { inputsPath: ".agents/plans/plan.json" }],
+    [{ tasks: DONE }, { sourcePlan: ".agents/plans/plan.json" }],
+  ];
+  for (const [plan, binding] of cases) {
+    const result = runGuard(finished(), plan, binding);
+    assert.equal(result.status, 0, `${JSON.stringify([plan, binding])}: ${result.stderr}`);
+  }
+});
+
+test("E-14: the build's own plan still needs tasks, and open tasks still veto", () => {
+  const own = { artifactId: SOURCE_PLAN.artifactId };
+  for (const plan of [own, { ...own, tasks: [] }, { ...own, tasks: PENDING }]) {
+    const result = runGuard(finished(), plan);
+    assert.equal(result.status, 2, `${JSON.stringify(plan)}: ${result.stderr}`);
+  }
 });
