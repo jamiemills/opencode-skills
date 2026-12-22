@@ -557,41 +557,62 @@ test("X3-ORCH-1: durable-terminal-child is an --approach statement", () => {
 const familiesMatching = (text) =>
   SECRET_TOKEN_FAMILIES.filter((f) => f.re.test(text)).map((f) => f.name);
 
+const kept = (text) => assert.equal(redactArtifactValue(text), text);
+
 test("X3-ORCH-2: the command-line password limits match the redactor", () => {
   has(
     "csm-scan/SKILL.md",
-    /`mysql -p<password>` and `--password=<value>` are redacted whatever follows/,
-    /unquoted word of letters followed by another word.*?such a password can remain in NORMS\.json/,
+    /a password, or part of one, can remain in NORMS\.json/,
+    /plain value is redacted in `--password=<value>`, and in `mysql -p<password>`/,
+    /closing quote or backtick/,
     /only if the text also matches a token family/,
   );
-  lacks("csm-scan/SKILL.md", /but are not reported as security findings/);
+  lacks(
+    "csm-scan/SKILL.md",
+    /but are not reported as security findings/,
+    /redacted whatever follows/,
+    /is read as a variable reference and kept/,
+    /is redacted only up to/,
+  );
 
   const pw = "hunter";
-  for (const text of [
-    `tool --password ${pw} extra`,
-    `tool --password ${pw} > log`,
-    `tool --password ${pw} # note`,
-    ...[".", ",", ":", "/", "?"].map((c) => `tool --password ${pw}${c}x extra`),
-    `tool --password "$${pw}"`,
-    `mysql -p$${pw}`,
-    `tool --password -${pw}1`,
-    `tool --password {${pw}1}`,
-  ])
-    assert.equal(redactArtifactValue(text), text);
-  // An unquoted value stops at these, and a quoted one at the next quote.
-  for (const stop of Array.from("()<>\"'`"))
-    assert.ok(redactArtifactValue(`tool --password ${pw}1${stop}tail`).includes(`${stop}tail`));
-  assert.ok(redactArtifactValue(`tool --password "${pw}\\"tail"`).includes("tail"));
-  for (const text of [
-    `mysql -p${pw} db`,
-    `tool --password=${pw} extra`,
-    `tool --password "${pw}" extra`,
-    ...Array.from("1!@#%^*+=~_").map((c) => `tool --password ${pw}${c}x extra`),
-    ...["", ";ls", " && ls", " | x", " --host h", " -h"].map((t) => `tool --password ${pw}${t}`),
-  ])
+  const long = "Abcdefghijklmnop";
+  const gone = (text) =>
     assert.ok(!redactArtifactValue(text).includes(pw), `expected redacted: ${text}`);
 
-  const long = "Abcdefghijklmnop";
+  // Letters-only values that the text says can remain.
+  for (const after of [" extra", " > log", " # note", " \\\n  --x", '"', "'", "`", "` to start"])
+    kept(`tool --password ${pw}${after}`);
+  kept(`sh -c "tool --password ${pw}"`);
+  kept(`tool --password \\"${pw}\\"`);
+  for (const c of [".", ",", ":", "/", "?"]) kept(`tool --password ${pw}${c}x extra`);
+  // Values that are not plain can remain wholly or partly.
+  kept(`tool --password "$${pw}"`);
+  kept(`mysql -p$${pw}`);
+  kept(`tool --password {${pw}1}`);
+  for (const stop of Array.from("()<>\"'`"))
+    assert.ok(redactArtifactValue(`tool --password ${pw}1${stop}tail`).includes(`${stop}tail`));
+  assert.ok(redactArtifactValue(`tool --password='$abc ${pw}' x`).includes(pw));
+  // An email-shaped part is redacted first and can leave the rest behind.
+  assert.ok(redactArtifactValue(`mysql -p@${pw}.example#tail db`).includes("#tail"));
+
+  // Plain values that the text says are redacted.
+  for (const value of [pw, ...Array.from("1!@#%^*+=~_.,:/?-", (c) => `${pw}${c}x`)]) {
+    for (const text of [
+      `mysql -p${value} db`,
+      `tool --password=${value} extra`,
+      `sh -c "tool --password=${value}"`,
+      `tool --password "${value}" extra`,
+      `tool --password '${value}' extra`,
+      ...["", "  ", ";ls", " && ls", " | x", " --host h", " -h"].map(
+        (t) => `tool --password ${value}${t}`,
+      ),
+    ])
+      gone(text);
+  }
+  for (const c of Array.from("1!@#%^*+=~_")) gone(`tool --password ${pw}${c}x extra`);
+
   assert.deepEqual(familiesMatching(`tool --password "${long}"`), ["Generic Token"]);
+  assert.deepEqual(familiesMatching(`tool --password "$${long}"`), ["Generic Token"]);
   assert.deepEqual(familiesMatching(`tool --password ${pw}1`), []);
 });
