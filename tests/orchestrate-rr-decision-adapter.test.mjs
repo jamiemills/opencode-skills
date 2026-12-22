@@ -10,7 +10,7 @@ import { guardRouteDecision } from "../csm-orchestrate/lib/phase-compiler.mjs";
 // Secret-shaped fixtures are assembled at runtime so no literal is committed.
 const KEY = ["sk", "live", "abcdef0123456789"].join("-");
 const OTHER = ["sk", "live", "zzzzzzzzzzzzzzzz"].join("-");
-const OPAQUE = "opaque" + "-value-" + "q".repeat(12);
+const OPAQUE = "opaque-value-" + "q".repeat(12);
 
 function recorder({ cost } = {}) {
   const sent = [];
