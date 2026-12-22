@@ -112,3 +112,101 @@ test("H-08 ordinary prose is left alone", () => {
     assert.equal(redactTelemetry(line), line);
   }
 });
+
+test("H-08 credential parameters in relative URLs are redacted", () => {
+  for (const line of [
+    `GET /b/f?X-Amz-Signature=${secret}`,
+    `/b/f?X-Amz-Date=1&X-Amz-Signature=${secret}&x=1`,
+    `/b/f?X-Goog-Signature=${secret}`,
+    `/cb?sig=${secret}`,
+    `/cb?code=${secret}&next=1`,
+    `/cb?a=1&state=${secret}`,
+    `href="/dl?key=${secret}"`,
+    `/dl?a=1&amp;sig=${secret}`,
+    `GET /x?mac=${secret} and /y?jwt=${secret}&sid=${secret}`,
+  ]) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked: ${out}`);
+  }
+  for (const line of [
+    "Exit code: 1",
+    "key: value",
+    "state = ready",
+    "What? code: 1",
+    "/list?keynote=1&codes=2",
+    "R&D code: 7",
+  ]) {
+    assert.equal(redactTelemetry(line), line);
+  }
+});
+
+const otherForms = [
+  `Bearer:${secret}`,
+  `sent Bearer:"${secret}" upstream`,
+  `Bearer: ${secret}`,
+  `[authorization]: Custom ${secret}`,
+  `headers["Authorization"] = "Custom ${secret}"`,
+  `req.headers['authorization']: ${secret}`,
+  `'authorization', 'Negotiate ${secret}'`,
+  `["Authorization", "Custom ${secret}"]`,
+  `authorization Negotiate ${secret}`,
+  `sending authorization Bearer ${secret} now`,
+  `Authorization ${secret}`,
+  `authorization Custom ${secret}`,
+  `Authorization: "Hawk" ${secret}`,
+  `Authorization: Custom\r\n ${secret}`,
+  `Authorization: Custom abc\n\t${secret}\nAccept: text/html`,
+  `  Authorization: Custom\n      ${secret}`,
+  `Authorization:\n ${secret}`,
+  `curl -H 'Authorization: Custom\n ${secret}' http://h.invalid`,
+];
+
+test("W23 further Authorization forms leave no credential behind", () => {
+  for (const line of otherForms) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked from ${JSON.stringify(line)}: ${out}`);
+    assert.match(out, /REDACTED/);
+  }
+});
+
+test("W23 a line that is not a continuation survives", () => {
+  // The leading "x " keeps the whole string from being parsed as a URL.
+  assert.match(redactTelemetry(`x Authorization: C ${secret}\nAccept: a/b`), /\nAccept: a\/b$/);
+  assert.match(
+    redactTelemetry(`headers\n  Authorization: C ${secret}\n  Accept: a/b`),
+    /\n {2}Accept: a\/b$/,
+  );
+  for (const line of [
+    "authorization failed for user",
+    "authorization token required",
+    "the authorization server returned an error",
+    "note Basic: authentication is required",
+  ]) {
+    assert.equal(redactTelemetry(line), line);
+  }
+});
+
+test("W23 large inputs of the further forms are redacted in linear time", () => {
+  const units = [
+    `authorization Negotiate ${secret} `,
+    `[authorization]: Custom ${secret} `,
+    `'authorization', 'Negotiate ${secret}' `,
+    `Authorization: "Hawk" ${secret} `,
+    "authorization ",
+    "x-authorization x-",
+    "Bearer:",
+    "authorization\\\\",
+  ];
+  const inputs = units.map((u) => u.repeat(Math.ceil(400000 / u.length)));
+  inputs.push(
+    `Authorization: Custom x${"\n ".repeat(100000)}y`,
+    `Authorization: a\n`.repeat(20000),
+    `Authorization: a\r`.repeat(20000),
+    `authorization ${" ".repeat(300000)}x`,
+    `authorization ${"a".repeat(300000)}`,
+    `Authorization: a${`\n ${"b".repeat(20)}`.repeat(20000)}`,
+  );
+  const started = performance.now();
+  for (const input of inputs) redactTelemetry(input);
+  assert.ok(performance.now() - started < 10000, "rescanning");
+});

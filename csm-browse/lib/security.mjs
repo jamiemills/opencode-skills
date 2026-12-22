@@ -373,9 +373,10 @@ const SENSITIVE_KEY = /(pass(word)?|token|secret|api[-_]?key|auth|cookie|credent
 // walk: widening it would redact exitCode/statusCode/state/signal
 // diagnostics. URL_CREDENTIAL_PARAM is the ANCHORED exact-token class for
 // credential param names (OAuth code/state, key, sig/signature, mac, jwt,
-// sid) that appear as standalone query/fragment keys; it is consumed ONLY by
-// redactUrl — never by prose or object-key redaction — and its anchors keep
-// look-alike params (?keynote=, ?codes=) readable.
+// sid) that appear as standalone query/fragment keys; it is consumed by
+// redactUrl and, only for a "?key=" or "&key=" pair, by redactQueryParams —
+// never by other prose or by object-key redaction — and its anchors keep look-alike
+// params (?keynote=, ?codes=) readable.
 const URL_CREDENTIAL_PARAM = /^(code|key|sig|(x-(amz|goog)-)?signature|mac|jwt|sid|state)$/i;
 
 export function redactUrl(value) {
@@ -414,6 +415,19 @@ function redactPairs(value, urlKeyClass = null) {
   );
 }
 
+// "?sig=" and "&sig=" are query parameters even in a URL with no scheme or
+// host, where redactUrl cannot parse them.
+const QUERY_PARAM_RE = /(&amp;|[?&#])([A-Za-z][\w-]*)=([^&#;,\s?"'`<>]+)/g;
+
+function redactQueryParams(value) {
+  return value.replace(QUERY_PARAM_RE, (whole, prefix, key, secret) =>
+    // redactUrl has already encoded its own marker in an absolute URL.
+    URL_CREDENTIAL_PARAM.test(key) && !secret.startsWith("%5BREDACTED%5D")
+      ? `${prefix}${key}=[REDACTED]`
+      : whole,
+  );
+}
+
 // A scheme-ful URL embedded in prose is not a single parseable string, and
 // redactPairs' `key: value` pair scan would swallow it whole (e.g. `ws:` as a
 // non-sensitive key eating `//host/x?token=SECRET`). Extract each embedded
@@ -426,15 +440,22 @@ function redactProse(value) {
 
 // Credential headers quoted in prose. redactPairs stops at the first space, so
 // on its own it removes only the scheme word and leaves the credential behind.
-// Group 1 is a quote around the whole header, group 3 the separator (with the
-// closing quote of a quoted or JSON-escaped name).
-const AUTHORIZATION_RE = /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\s*[:=]\s*)/gi;
+// Group 1 is a quote around the whole header, group 3 the separator. The
+// separator is one of:
+//   - ":" or "=", after the closing quote and/or bracket of the name;
+//   - "," between a quoted name and a quoted value (array form);
+//   - blanks only, when what follows looks like a scheme and a credential.
+const AUTHORIZATION_RE =
+  /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\]?\s*[:=]\s*|\\*["'`]\]?\s*,\s*(?=\\*["'`])|[ \t]+(?=(?:bearer|basic|token|digest|apikey|negotiate|ntlm|dpop|hawk|oauth|aws4-hmac-sha256)[ \t]+(?:(?=[A-Za-z._~-]*[0-9+/=_])[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9._~+/=-]{16,})|(?:[A-Za-z][\w-]*[ \t]+)?(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}))/gi;
+// A quoted value that is only a scheme word: the credential follows the quote.
+const QUOTED_SCHEME_RE =
+  /^(?:bearer|basic|token|digest|apikey|negotiate|ntlm|dpop|hawk|oauth|custom)$/i;
 // The "=" part is optional so that a failed run is consumed once, not rescanned
 // from every "cookie:" inside it. The run stops before a header whose separator
 // crosses a line break, because that one can still match.
 const COOKIE_HEADER_RE =
   /\b((?:set-)?cookie\s*:\s*)(?:(?!\bcookie[^\S\r\n]*(?::[^\S\r\n]*)?[\r\n])[^\r\n"'=])*(=[^\r\n"']*)?/gi;
-const SCHEME_CREDENTIAL_RE = /\b(bearer|basic)(\s+)([A-Za-z0-9._~+/-]{8,}=*)/gi;
+const SCHEME_CREDENTIAL_RE = /\b(bearer|basic)(:["']?|\s*:\s+["']?|\s+)([A-Za-z0-9._~+/-]{8,}=*)/gi;
 // Distinguishes a credential from the next English word ("basic authentication").
 const CREDENTIAL_SHAPE_RE = /[0-9_~+/=]|[a-z][A-Z]|\.[A-Za-z]/;
 
@@ -460,23 +481,54 @@ function closingQuote(line, start, quote) {
 function redactAuthorizationHeaders(value) {
   const header = new RegExp(AUTHORIZATION_RE);
   const openingQuote = /\\*["'`]/y;
-  const lineBreak = /[\r\n]/g;
+  const lineBreak = /\r\n|\r|\n/g;
+  const indentation = /[ \t]*/y;
+  const continuation = /(?:\r\n|\r|\n)([ \t]+)(?=\S)[^\r\n]*/y;
+  const indentAt = (index) => {
+    indentation.lastIndex = index;
+    return indentation.exec(value)[0].length;
+  };
   let out = "";
   let copied = 0;
+  let lineStart = 0;
   let lineEnd = -1;
   let line = "";
+  lineBreak.lastIndex = 0;
+  let nextBreak = lineBreak.exec(value);
   for (let match = header.exec(value); match; match = header.exec(value)) {
     const [, outer, , separator] = match;
     const start = header.lastIndex;
     if (start > lineEnd) {
+      // Both cursors only move forwards.
+      while (nextBreak && nextBreak.index < match.index) {
+        lineStart = lineBreak.lastIndex;
+        nextBreak = lineBreak.exec(value);
+      }
       lineBreak.lastIndex = start;
       lineEnd = lineBreak.exec(value)?.index ?? value.length;
+      lineBreak.lastIndex = nextBreak ? nextBreak.index + nextBreak[0].length : value.length;
+      // A folded header value continues on lines indented further than it.
+      const indent = indentAt(lineStart);
+      continuation.lastIndex = lineEnd;
+      for (let more = continuation.exec(value); more; more = continuation.exec(value)) {
+        if (more[1].length <= indent) break;
+        lineEnd = continuation.lastIndex;
+      }
       line = value.slice(0, lineEnd);
     }
     openingQuote.lastIndex = start;
     const opening = openingQuote.exec(line)?.[0] ?? "";
     const quote = opening || (/^\\*["'`]/.test(separator) ? "" : outer);
-    const end = quote ? closingQuote(line, start + opening.length, quote) : -1;
+    let end = quote ? closingQuote(line, start + opening.length, quote) : -1;
+    if (
+      opening &&
+      end >= 0 &&
+      /[ \t]/.test(line[end + quote.length] ?? "") &&
+      end - start <= 24 &&
+      QUOTED_SCHEME_RE.test(line.slice(start + opening.length, end))
+    ) {
+      end = -1;
+    }
     out += `${value.slice(copied, start)}${opening}[REDACTED]`;
     // The rest of the line may hold another Authorization header.
     copied = end < 0 ? lineEnd : end;
@@ -487,15 +539,20 @@ function redactAuthorizationHeaders(value) {
 
 function redactAuthSchemes(value) {
   // A string that is nothing but a scheme and a value is a credential.
-  const bare = /^\s*(bearer|basic)\s+[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(value);
+  const bare = /^\s*(bearer|basic)(?::|\s)\s*[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(value);
   return redactAuthorizationHeaders(value)
     .replace(COOKIE_HEADER_RE, (whole, prefix, pairs) =>
       pairs === undefined ? whole : `${prefix}[REDACTED]`,
     )
     .replace(SCHEME_CREDENTIAL_RE, (whole, scheme, space, credential) =>
-      bare || CREDENTIAL_SHAPE_RE.test(credential) ? `${scheme}${space}[REDACTED]` : whole,
+      // "Bearer:x" with nothing between is a header form, not a sentence.
+      bare || /^:["']?$/.test(space) || CREDENTIAL_SHAPE_RE.test(credential)
+        ? `${scheme}${space}[REDACTED]`
+        : whole,
     );
 }
+
+const HEADER_NAME_RE = /^(?:(?:proxy-)?authorization|(?:set-)?cookie)$/i;
 
 export function redactTelemetry(value, key = "") {
   if (typeof value === "string") {
@@ -505,10 +562,15 @@ export function redactTelemetry(value, key = "") {
         return JSON.stringify(redactTelemetry(JSON.parse(value)));
       } catch {}
     }
-    const redacted = redactPairs(redactAuthSchemes(redactProse(value)));
+    const redacted = redactPairs(redactAuthSchemes(redactQueryParams(redactProse(value))));
     return redactUrl(redacted);
   }
-  if (Array.isArray(value)) return value.map((item) => redactTelemetry(item));
+  if (Array.isArray(value)) {
+    // A header as a [name, value] pair.
+    if (value.length === 2 && typeof value[0] === "string" && HEADER_NAME_RE.test(value[0]))
+      return [value[0], "[REDACTED]"];
+    return value.map((item) => redactTelemetry(item));
+  }
   if (!value || typeof value !== "object") return value;
   const namedSensitive = typeof value.name === "string" && SENSITIVE_KEY.test(value.name);
   return Object.fromEntries(
