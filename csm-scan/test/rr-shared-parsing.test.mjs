@@ -184,3 +184,60 @@ test("G2-14a Python test modules outside a top-level tests directory are counted
     assert.equal(findings.fileCount, 7, JSON.stringify(findings.sampleFiles));
   });
 });
+
+const lastsMs = (fn) => {
+  const start = performance.now();
+  fn();
+  return performance.now() - start;
+};
+
+test("G2-17 URI families need userinfo inside one authority", () => {
+  const user = `admin:${PW}`;
+  for (const [text, family] of [
+    [`postgres://${user}@db.internal:5432/app`, "Postgres URI"],
+    [`postgresql://${user}@db.internal/app`, "Postgres URI"],
+    [`https://${user}@example.test/path`, "Basic Auth URL"],
+    [`url = "http://${user}@example.test"`, "Basic Auth URL"],
+  ]) {
+    assert.ok(families(text).includes(family), `${family}: ${text.slice(0, 12)}`);
+  }
+  for (const text of [
+    '{\n "homepage": "https://example.com",\n "repository": "x",\n "author": "a@example.com"\n}',
+    '# see http://localhost:3000\n\n@app.route("/")\ndef x(): pass\n',
+    "DATABASE_URL=postgres://localhost:5432/db\nADMIN=a@example.com\n",
+    "https://example.com:8080/users/@me",
+  ]) {
+    assert.deepEqual(families(text), [], text);
+  }
+});
+
+test("G2-17 and X-G2b-4: the URI and env families are linear", () => {
+  for (const unit of ["http://a:", "postgres://a:", "TOKEN", "TOKEN_", "TOKEN=", "TOKEN=;"]) {
+    const text = unit.repeat(Math.ceil(200_000 / unit.length));
+    const ms = lastsMs(() => families(text));
+    assert.ok(ms < 1000, `${unit}: ${Math.round(ms)} ms`);
+  }
+});
+
+test("X-G2a-6 env assignments match in Dockerfiles, compose lists, comments and scripts", () => {
+  for (const text of [
+    `ENV DB_PASSWORD=${PW}\n`,
+    `ARG NPM_TOKEN=${PW}\n`,
+    `  - DB_PASSWORD=${PW}\n`,
+    `  - "DB_PASSWORD=${PW}"\n`,
+    `DB_PASSWORD=${PW} # local only\n`,
+    `DB_PASSWORD=${PW}\r\nA=1\r\n`,
+    `{"start": "MY_PASSWORD=${PW} node server.js"}`,
+  ]) {
+    assert.ok(families(text).includes("Env Secret Assignment"), JSON.stringify(text));
+  }
+  for (const text of [
+    "ENV DB_PASSWORD=${DB_PASSWORD}\n",
+    "  - API_TOKEN=settings.token\n",
+    "TOKEN=settings.token # read at start\n",
+    "client(API_TOKEN=token2_value, retries=1)\n",
+    "if (MAX_TOKEN_COUNT == limit2value) {\n",
+  ]) {
+    assert.deepEqual(families(text), [], text);
+  }
+});

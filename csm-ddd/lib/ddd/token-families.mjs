@@ -38,28 +38,35 @@ export const SECRET_TOKEN_FAMILIES = Object.freeze([
     // The closing quote may be followed by punctuation or a comment (G2-03).
     re: /(?:token|secret|password|passwd)["'\s:=]+\s*['"]([^\s'"]{16,})['"]\s*(?:$|[;,})\]]|#|\/\/)/im,
   },
-  // Unquoted `.env` / shell assignment: an upper-case key, no spaces around
-  // `=`, and a literal value holding a digit (so code expressions such as
-  // `TOKEN=settings.token` and `${VAR}` references do not match).
+  // Unquoted `.env`, shell, Dockerfile `ENV` or compose assignment: an
+  // upper-case key, no spaces around `=`, and a literal value holding a digit
+  // (so code expressions such as `TOKEN=settings.token` and `${VAR}`
+  // references do not match). A value followed by more text must not end in
+  // `,` or a closing bracket, which is how a keyword argument ends.
+  // A key starts only after whitespace, a quote or the line start, where the
+  // previous value has necessarily ended: that keeps the match linear.
   {
     name: "Env Secret Assignment",
-    re: /^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN)[A-Z0-9_]*=(?=[^\s'"]*\d)[^\s'"$<{(][^\s'"(]{7,}[ \t]*$/m,
+    re: /(?<![^\s"'`])(?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|SECRET|TOKEN))[A-Z0-9_]+=(?=[^\s'"`]*\d)[^\s'"`$<{(=[][^\s'"`(]{7,}(?:(?=[ \t\r]*$)|(?<![,)\]}])(?=[\s"'`]))/m,
   },
   {
     name: "Private Key Header",
     re: /-----BEGIN[ ](?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE[ ]KEY|PGP[ ]PRIVATE[ ]KEY[ ]BLOCK)-----/,
   },
   { name: "JWT Token", re: /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
-  { name: "Slack Token", re: /xox[abpos]-[\d]+-[\d]+-[\d]+-[A-Za-z0-9]+/ },
+  // One to several numeric groups: bot tokens carry two, user tokens three.
+  { name: "Slack Token", re: /xox[abposr]-(?:\d+-)+[A-Za-z0-9]+/ },
   { name: "Stripe Key", re: /(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}/ },
   {
     name: "Heroku API Key",
     re: /[Hh][Ee][Rr][Oo][Kk][Uu][_\s-]*[Aa][Pp][Ii][_\s-]*[Kk][Ee][Yy]["'\s:=]+\s*['"]([A-Za-z0-9_-]{16,})['"]/,
   },
   { name: "MongoDB URI", re: /mongodb(?:\+srv)?:\/\/[^'"\s]+/i },
-  { name: "Postgres URI", re: /postgres(?:ql)?:\/\/[^:]+:[^@]+@[^'"\s]+/i },
+  // URI userinfo never crosses whitespace, a quote or `/`, so the match stays
+  // inside one authority.
+  { name: "Postgres URI", re: /postgres(?:ql)?:\/\/[^\s'"/:@]+:[^\s'"/@]+@[^'"\s]+/i },
   { name: "Redis URI", re: /redis:\/\/[^'"\s]+/i },
-  { name: "Basic Auth URL", re: /https?:\/\/[^:]+:[^@]+@[^'"\s]+/i },
+  { name: "Basic Auth URL", re: /https?:\/\/[^\s'"/:@]+:[^\s'"/@]+@[^'"\s]+/i },
   { name: "NPM Token", re: /npm_[A-Za-z0-9]{36}/ },
   {
     name: "Docker Registry Password",
