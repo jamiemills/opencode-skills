@@ -34,6 +34,33 @@ async function scrollAndWait(client, sessionId, y) {
   await new Promise((r) => setTimeout(r, 200));
 }
 
+// scrollTo clamps at the bottom of the page, so the position reached can be
+// short of the one requested.
+async function scrollPosition(client, sessionId, requested, maxY) {
+  const { result } = await client.send(
+    "Runtime.evaluate",
+    { expression: "window.scrollY", returnByValue: true },
+    sessionId,
+  );
+  const y = result?.value;
+  return Number.isFinite(y) ? Math.round(y) : Math.min(requested, maxY);
+}
+
+async function ffmpegCrop(input, output, filter) {
+  await secureWrite(output, "");
+  await new Promise((res, reject) => {
+    const proc = spawn("ffmpeg", ["-i", input, "-vf", filter, "-frames:v", "1", "-y", output], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    proc.stderr.resume();
+    proc.on("close", (code) => {
+      if (code === 0) ensurePrivateFile(output).then(res, reject);
+      else reject(new Error("crop failed"));
+    });
+    proc.on("error", reject);
+  });
+}
+
 async function getStickyHeight(client, sessionId) {
   const { result } = await client.send(
     "Runtime.evaluate",
@@ -64,8 +91,10 @@ async function ffmpegVstack(inputFiles, outputPath, quality = null) {
     const args = [];
     for (const f of inputFiles) args.push("-i", f);
     const pads = inputFiles.map((_, i) => `[${i}]`).join("");
-    const filter = `${pads}vstack=inputs=${inputFiles.length}`;
-    args.push("-filter_complex", filter, "-frames:v", "1");
+    // vstack needs at least two inputs; a single tile is only re-encoded.
+    if (inputFiles.length > 1)
+      args.push("-filter_complex", `${pads}vstack=inputs=${inputFiles.length}`);
+    args.push("-frames:v", "1");
     if (quality !== null) args.push("-q:v", String(jpegQScale(quality)));
     args.push("-y", outputPath);
     const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -155,7 +184,7 @@ export async function run({ args, state }) {
       const step = winH - stickyHeight;
       const cappedH = Math.min(bodyH, MAX_STITCH_HEIGHT_PX);
       const truncated = bodyH > cappedH;
-      const totalTiles = Math.ceil(cappedH / step);
+      const totalTiles = cappedH <= winH ? 1 : 1 + Math.ceil((cappedH - winH) / step);
       const MAX_TILES = 60;
 
       if (totalTiles > MAX_TILES) {
@@ -169,45 +198,36 @@ export async function run({ args, state }) {
       const outPath = join(artifactsDir, outName);
       try {
         let y = 0;
-        while (y < cappedH) {
+        // Page height already present in the tiles taken so far.
+        let covered = 0;
+        while (covered < cappedH) {
           const tileNum = tmpFiles.length + 1;
           process.stderr.write(JSON.stringify({ tile: tileNum, total: totalTiles }) + "\n");
           await scrollAndWait(client, sessionId, y);
-          const params = { format: "png" };
-          const buf = await captureOne(client, sessionId, params);
+          const actualY =
+            tileNum === 1
+              ? 0
+              : await scrollPosition(client, sessionId, y, Math.max(0, bodyH - winH));
+          // Drop the sticky header plus whatever the previous tile already
+          // showed, and anything below the captured height.
+          const top = tileNum === 1 ? 0 : Math.max(stickyHeight, covered - actualY);
+          const height = Math.min(winH - top, cappedH - actualY - top);
+          if (height <= 0) break;
+          const buf = await captureOne(client, sessionId, { format: "png" });
           const tmpPath = join(artifactsDir, `.stitch-${tileNum}.png`);
           await secureWrite(tmpPath, buf);
 
-          // Crop sticky header from tiles after the first
-          if (tileNum > 1 && stickyHeight > 0) {
+          const trimBottom = bodyH > winH && top + height < winH;
+          if (top > 0 || trimBottom) {
             const cropPath = join(artifactsDir, `.stitch-${tileNum}-crop.png`);
-            await secureWrite(cropPath, "");
-            await new Promise((res, reject) => {
-              const proc = spawn(
-                "ffmpeg",
-                [
-                  "-i",
-                  tmpPath,
-                  "-vf",
-                  `crop=iw:ih-${stickyHeight}:0:${stickyHeight}`,
-                  "-frames:v",
-                  "1",
-                  "-y",
-                  cropPath,
-                ],
-                { stdio: ["ignore", "ignore", "pipe"] },
-              );
-              proc.on("close", (code) => {
-                if (code === 0) ensurePrivateFile(cropPath).then(res, reject);
-                else reject(new Error("crop failed"));
-              });
-              proc.on("error", reject);
-            });
+            const filter = trimBottom ? `crop=iw:${height}:0:${top}` : `crop=iw:ih-${top}:0:${top}`;
+            await ffmpegCrop(tmpPath, cropPath, filter);
             await unlink(tmpPath);
             tmpFiles.push(cropPath);
           } else {
             tmpFiles.push(tmpPath);
           }
+          covered = actualY + top + height;
           y += step;
         }
 

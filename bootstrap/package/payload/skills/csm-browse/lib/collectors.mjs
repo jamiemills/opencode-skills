@@ -67,14 +67,29 @@ export async function collectorsHook(client, sessionId, sessionDir) {
   };
 
   const enqueue = (entry) => {
-    if (buffer.length >= MAX_BUFFERED_LINES) return;
-    buffer.push(JSON.stringify(redactTelemetry(entry)) + "\n");
-    if (!flushing) {
-      flushing = true;
-      writeQueue = writeQueue.then(flush).finally(() => {
-        flushing = false;
-      });
+    if (buffer.length >= MAX_BUFFERED_LINES) {
+      droppedWrites += 1;
+      return;
     }
+    buffer.push(JSON.stringify(redactTelemetry(entry)) + "\n");
+    schedule();
+  };
+
+  const schedule = () => {
+    if (flushing) return;
+    flushing = true;
+    writeQueue = writeQueue.then(flush).finally(() => {
+      flushing = false;
+      // An event can arrive after flush() drained and before this runs.
+      if (buffer.length > 0) schedule();
+    });
+  };
+
+  // Resolves once every event accepted so far has been written (or counted).
+  const drain = async () => {
+    if (!flushing) return;
+    await writeQueue;
+    await drain();
   };
 
   const domains = ["Runtime", "Log", "Network", "Performance"];
@@ -167,6 +182,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
 
   return {
     stats: () => ({ droppedWrites, droppedRotations }),
+    drain,
     detach: async () => {
       for (const d of domains) {
         try {

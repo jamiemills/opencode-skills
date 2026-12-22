@@ -238,10 +238,15 @@ function realSpawnExecTunnel(containerName, internalPort) {
   );
 }
 
+// pgrep flag that prints the full command line next to each pid. procps uses
+// -a for that; on macOS -a means "include ancestors" and prints bare pids, and
+// -lf is the equivalent.
+export const HOST_PGREP_LIST_FLAG = process.platform === "darwin" ? "-lf" : "-af";
+
 // Host-side process search (the gate lives on the host, not in the container).
 async function realHostPgrep(pattern) {
   try {
-    const { stdout } = await execFile("pgrep", ["-af", "--", pattern]);
+    const { stdout } = await execFile("pgrep", [HOST_PGREP_LIST_FLAG, "--", pattern]);
     return stdout
       .trim()
       .split("\n")

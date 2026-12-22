@@ -11,7 +11,7 @@ import {
   removeHostSession,
   isSessionDaemon,
 } from "./cleanup.mjs";
-import { execLayer } from "./docker.mjs";
+import { execLayer, HOST_PGREP_LIST_FLAG } from "./docker.mjs";
 import {
   SESSIONS_ROOT,
   PORT_POOL_START,
@@ -52,7 +52,8 @@ async function hasFreshCreatingMarker(sDir) {
 
 async function killHostFfmpeg(sDir) {
   try {
-    await execLayer.execFile("pkill", ["-f", `ffmpeg.*${escapeRegExp(sDir)}`]);
+    // The trailing "/" keeps session "a" from matching "ab" or "a-2".
+    await execLayer.execFile("pkill", ["-f", `ffmpeg.*${escapeRegExp(sDir)}/`]);
   } catch {}
 }
 
@@ -235,7 +236,10 @@ export async function sweep({
   // container pass) so one malformed pgrep line cannot abort the rest of the
   // pass.
   try {
-    const { stdout } = await execLayer.execFile("pgrep", ["-af", "session-daemon.mjs --session "]);
+    const { stdout } = await execLayer.execFile("pgrep", [
+      HOST_PGREP_LIST_FLAG,
+      "session-daemon.mjs --session ",
+    ]);
     for (const line of stdout.split("\n").filter(Boolean)) {
       try {
         const m = line.match(/session-daemon\.mjs --session (\S+)/);
@@ -259,7 +263,7 @@ export async function sweep({
   // Orphaned host ffmpeg: recorder process whose session dir is gone or daemon dead
   try {
     const sessRe = new RegExp(`${escapeRegExp(SESSIONS_ROOT)}/([^/\\s]+)`);
-    const { stdout } = await execLayer.execFile("pgrep", ["-af", "ffmpeg"]);
+    const { stdout } = await execLayer.execFile("pgrep", [HOST_PGREP_LIST_FLAG, "ffmpeg"]);
     for (const line of stdout.split("\n").filter(Boolean)) {
       try {
         const m = line.match(sessRe);

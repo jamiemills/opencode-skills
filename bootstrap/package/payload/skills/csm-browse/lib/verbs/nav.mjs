@@ -51,9 +51,18 @@ export async function run({ args, state, verb }) {
     try {
       client = await connect(state);
       const sessionId = await getSession(client);
-      const load = waitForLoad(client, sessionId);
-      await client.send("Page.navigate", { url: safeUrl }, sessionId);
-      await load;
+      const abandon = new AbortController();
+      const load = waitForLoad(client, sessionId, { signal: abandon.signal });
+      load.catch(() => {});
+      try {
+        // DNS, TLS and refused connections are reported here; Chrome then
+        // loads its error page, which would otherwise count as success.
+        const nav = await client.send("Page.navigate", { url: safeUrl }, sessionId);
+        if (nav?.errorText) throw new Error(`Navigation failed: ${nav.errorText}`);
+        await load;
+      } finally {
+        abandon.abort();
+      }
       const { result } = await client.send(
         "Runtime.evaluate",
         { expression: "document.title", returnByValue: true },

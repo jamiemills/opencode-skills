@@ -1,7 +1,8 @@
-import { chmod, lstat, mkdir, open } from "node:fs/promises";
-import { constants as fsConstants, lstatSync } from "node:fs";
+import { chmod, lstat, mkdir, open, stat } from "node:fs/promises";
+import { constants as fsConstants, lstatSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { isTrustedSystemSymlink } from "../../../lib/durable-json/index.mjs";
 
 const UID = typeof process.getuid === "function" ? process.getuid() : userInfo().uid;
 const CONTAINER_SESSION_PREFIX = "/config/csm-browse/sessions/";
@@ -10,6 +11,24 @@ export function defaultSessionsRoot() {
   const runtime = process.env.XDG_RUNTIME_DIR;
   if (runtime && isAbsolute(runtime)) return join(runtime, "csm-browse");
   return join(homedir(), ".local", "state", "csm-browse");
+}
+
+// macOS reaches /tmp and /var through root-owned links directly under "/".
+// Only those are followed (the shared durable-json rule); the ownership checks
+// then apply to the link target. Every other symlink stays a symlink and is
+// rejected by the caller.
+async function ancestorInfo(path) {
+  const info = await lstat(path);
+  if (info.isSymbolicLink() && isTrustedSystemSymlink(path, info, await lstat("/")))
+    return stat(path);
+  return info;
+}
+
+function ancestorInfoSync(path) {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink() && isTrustedSystemSymlink(path, info, lstatSync("/")))
+    return statSync(path);
+  return info;
 }
 
 // F-016: the ancestor walks run on every secureWrite/secureAppend, so the
@@ -36,7 +55,7 @@ async function assertSafeAncestors(path) {
     current = join(current, part);
     let info;
     try {
-      info = await lstat(current);
+      info = await ancestorInfo(current);
     } catch (err) {
       if (err.code === "ENOENT") break;
       throw err;
@@ -81,7 +100,7 @@ export async function ensurePrivateDir(path) {
   for (const part of parts.slice(1)) {
     current = join(current, part);
     try {
-      const info = await lstat(current);
+      const info = await ancestorInfo(current);
       if (info.isSymbolicLink()) throw new Error(`Refusing symlink directory: ${current}`);
       // Same three-bucket ancestor rule as assertSafeAncestors: user-owned,
       // sticky-shared (e.g. /tmp), or root-owned non-writable system dirs.
@@ -101,7 +120,15 @@ export async function ensurePrivateDir(path) {
       // that window is refused rather than followed.
       await mkdir(current, { mode: 0o700 });
     }
-    await chmodOwnedNoFollow(current, 0o700);
+    try {
+      await chmodOwnedNoFollow(current, 0o700);
+    } catch (err) {
+      // macOS refuses chmod on its own per-user temp directories even though
+      // the user owns them. Hardening an ancestor is best effort when nobody
+      // else can write to it; the target itself must still end up private.
+      if (err.code !== "EPERM" || current === target) throw err;
+      if ((await lstat(current)).mode & 0o022) throw err;
+    }
   }
   await assertOwnedDirectory(target);
   return path;
@@ -113,7 +140,7 @@ export async function validateRuntimeRootSelection(path) {
     resolve(path) === "/" ? "/" : resolve(path).split("/").slice(0, -1).join("/") || "/";
   let info;
   try {
-    info = await lstat(parent);
+    info = await ancestorInfo(parent);
   } catch (err) {
     if (err.code === "ENOENT")
       throw new Error(`Unsafe csm-browse runtime root parent: ${parent} does not exist`, {
@@ -145,7 +172,7 @@ export function assertRuntimeRoot(path) {
     resolve(path) === "/" ? "/" : resolve(path).split("/").slice(0, -1).join("/") || "/";
   let parentInfo;
   try {
-    parentInfo = lstatSync(parent);
+    parentInfo = ancestorInfoSync(parent);
   } catch (err) {
     if (err.code === "ENOENT")
       throw new Error(`Unsafe csm-browse runtime root parent: ${parent} does not exist`, {
@@ -166,7 +193,7 @@ export function assertRuntimeRoot(path) {
     current = join(current, part);
     let info;
     try {
-      info = lstatSync(current);
+      info = ancestorInfoSync(current);
     } catch (err) {
       if (err.code === "ENOENT") break;
       throw err;
@@ -349,7 +376,7 @@ const SENSITIVE_KEY = /(pass(word)?|token|secret|api[-_]?key|auth|cookie|credent
 // sid) that appear as standalone query/fragment keys; it is consumed ONLY by
 // redactUrl — never by prose or object-key redaction — and its anchors keep
 // look-alike params (?keynote=, ?codes=) readable.
-const URL_CREDENTIAL_PARAM = /^(code|key|sig|signature|mac|jwt|sid|state)$/i;
+const URL_CREDENTIAL_PARAM = /^(code|key|sig|(x-(amz|goog)-)?signature|mac|jwt|sid|state)$/i;
 
 export function redactUrl(value) {
   if (typeof value !== "string") return value;
@@ -397,6 +424,79 @@ function redactProse(value) {
   return value.replace(EMBEDDED_URL_RE, (m) => redactUrl(m));
 }
 
+// Credential headers quoted in prose. redactPairs stops at the first space, so
+// on its own it removes only the scheme word and leaves the credential behind.
+// Group 1 is a quote around the whole header, group 3 the separator (with the
+// closing quote of a quoted or JSON-escaped name).
+const AUTHORIZATION_RE = /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\s*[:=]\s*)/gi;
+// The "=" part is optional so that a failed run is consumed once, not rescanned
+// from every "cookie:" inside it. The run stops before a header whose separator
+// crosses a line break, because that one can still match.
+const COOKIE_HEADER_RE =
+  /\b((?:set-)?cookie\s*:\s*)(?:(?!\bcookie[^\S\r\n]*(?::[^\S\r\n]*)?[\r\n])[^\r\n"'=])*(=[^\r\n"']*)?/gi;
+const SCHEME_CREDENTIAL_RE = /\b(bearer|basic)(\s+)([A-Za-z0-9._~+/-]{8,}=*)/gi;
+// Distinguishes a credential from the next English word ("basic authentication").
+const CREDENTIAL_SHAPE_RE = /[0-9_~+/=]|[a-z][A-Z]|\.[A-Za-z]/;
+
+// Where the quoted value that starts at `start` closes, or -1 when nothing
+// proves where it ends. A quote that may open a parameter (`response="`) or
+// that has more text glued to it is not proof.
+function closingQuote(line, start, quote) {
+  let end = line.indexOf(quote, start);
+  // An escaped quote belongs to the value.
+  while (end > start && line[end - 1] === "\\") end = line.indexOf(quote, end + quote.length);
+  if (end < 0) return -1;
+  let last = end - 1;
+  while (last >= start && /\s/.test(line[last])) last -= 1;
+  if (last >= start && line[last] === "=") return -1;
+  const next = line[end + quote.length];
+  return next === undefined || /[\s,;}\])>&|]/.test(next) ? end : -1;
+}
+
+// Any scheme can carry a credential, so the whole header value is removed: to
+// the closing quote when the value or header is visibly quoted, otherwise to the
+// end of the line. Page text reaches this, and a line can hold any number of
+// headers, so it is a single forward scan: no recursion, no rescanning.
+function redactAuthorizationHeaders(value) {
+  const header = new RegExp(AUTHORIZATION_RE);
+  const openingQuote = /\\*["'`]/y;
+  const lineBreak = /[\r\n]/g;
+  let out = "";
+  let copied = 0;
+  let lineEnd = -1;
+  let line = "";
+  for (let match = header.exec(value); match; match = header.exec(value)) {
+    const [, outer, , separator] = match;
+    const start = header.lastIndex;
+    if (start > lineEnd) {
+      lineBreak.lastIndex = start;
+      lineEnd = lineBreak.exec(value)?.index ?? value.length;
+      line = value.slice(0, lineEnd);
+    }
+    openingQuote.lastIndex = start;
+    const opening = openingQuote.exec(line)?.[0] ?? "";
+    const quote = opening || (/^\\*["'`]/.test(separator) ? "" : outer);
+    const end = quote ? closingQuote(line, start + opening.length, quote) : -1;
+    out += `${value.slice(copied, start)}${opening}[REDACTED]`;
+    // The rest of the line may hold another Authorization header.
+    copied = end < 0 ? lineEnd : end;
+    header.lastIndex = copied;
+  }
+  return out + value.slice(copied);
+}
+
+function redactAuthSchemes(value) {
+  // A string that is nothing but a scheme and a value is a credential.
+  const bare = /^\s*(bearer|basic)\s+[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(value);
+  return redactAuthorizationHeaders(value)
+    .replace(COOKIE_HEADER_RE, (whole, prefix, pairs) =>
+      pairs === undefined ? whole : `${prefix}[REDACTED]`,
+    )
+    .replace(SCHEME_CREDENTIAL_RE, (whole, scheme, space, credential) =>
+      bare || CREDENTIAL_SHAPE_RE.test(credential) ? `${scheme}${space}[REDACTED]` : whole,
+    );
+}
+
 export function redactTelemetry(value, key = "") {
   if (typeof value === "string") {
     if (key && SENSITIVE_KEY.test(key)) return "[REDACTED]";
@@ -405,7 +505,7 @@ export function redactTelemetry(value, key = "") {
         return JSON.stringify(redactTelemetry(JSON.parse(value)));
       } catch {}
     }
-    const redacted = redactPairs(redactProse(value));
+    const redacted = redactPairs(redactAuthSchemes(redactProse(value)));
     return redactUrl(redacted);
   }
   if (Array.isArray(value)) return value.map((item) => redactTelemetry(item));

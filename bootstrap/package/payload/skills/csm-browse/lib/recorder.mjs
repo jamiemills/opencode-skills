@@ -221,10 +221,13 @@ export async function startRecorder(
   });
   let drainResolve = noop;
 
-  ffmpeg.on("exit", (code) => {
+  ffmpeg.on("exit", (code, signal) => {
     ffmpegExited = true;
     if (code !== 0 && code !== null) {
       ffmpegError = new Error(`ffmpeg exited with code ${code}`);
+    } else if (signal && !ffmpeg.killed) {
+      // Signals we send ourselves are judged by the duration probe instead.
+      ffmpegError = new Error(`ffmpeg was terminated by ${signal}`);
     }
     exitResolve();
   });
@@ -415,7 +418,7 @@ export async function stopRecorder(client, sessionId, sessionDir) {
 
   let usedKill = false;
   let ffmpegNeverExited = false;
-  if (rec.ffmpeg.exitCode === null && !rec.ffmpeg.killed) {
+  if (rec.ffmpeg.exitCode === null && rec.ffmpeg.signalCode === null && !rec.ffmpeg.killed) {
     await Promise.race([
       new Promise((resolve) => rec.ffmpeg.on("exit", resolve)),
       setTimeout(8000).then(() => {
@@ -460,14 +463,12 @@ export async function stopRecorder(client, sessionId, sessionDir) {
     error: ffmpegErr ? ffmpegErr.message : null,
   };
 
-  let outputError = null;
+  // A non-empty file from a failed encoder is not a recording.
+  let outputError = ffmpegErr ? `${ffmpegErr.message}; see ffmpeg-stderr.log` : null;
   try {
     await assertValidOutput(rec.outPath, rec.frameCount());
-    try {
-      await unlink(join(sessionDir, "ffmpeg-stderr.log"));
-    } catch {}
   } catch (err) {
-    outputError = err.message;
+    outputError ??= err.message;
   }
 
   // F-007: on the forced-kill path, a non-empty but trailer-less file must
@@ -488,7 +489,13 @@ export async function stopRecorder(client, sessionId, sessionDir) {
     outputError = "screencast output unverified: ffmpeg did not exit after SIGKILL";
   }
 
-  stats.error = outputError || stats.error;
+  stats.error = outputError;
+  // The log is the evidence for a failed recording; keep it then.
+  if (!outputError) {
+    try {
+      await unlink(join(sessionDir, "ffmpeg-stderr.log"));
+    } catch {}
+  }
 
   try {
     await secureWrite(rec.recorderJsonPath, JSON.stringify(stats, null, 2), { encoding: "utf-8" });

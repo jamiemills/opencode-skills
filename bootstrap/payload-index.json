@@ -296,20 +296,20 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/cdp.mjs",
-        "sha256": "382fc36e76375a151c1d89ba147b8bad6ebf82dbfc1ddd8e8530b7f92a0c8ef6",
-        "bytes": 8310,
+        "sha256": "17bcdda790da5dc95e5b35e5f720f8cbf9bf059d86380d162088f776a178c329",
+        "bytes": 11125,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-browse/lib/cleanup.mjs",
-        "sha256": "f264598ceb5b861b65ed6bf03ba34224891f8f47dc09715c061e79f383e6bf10",
-        "bytes": 4949,
+        "sha256": "33bc64f154515a40388d01bb2089711bc9d008c353534aff9a27ca6c5ebee48c",
+        "bytes": 4576,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-browse/lib/collectors.mjs",
-        "sha256": "9267ec88182a8703928422c31da28eef6847f0c6ff8ac2056348f37d0c7a7faf",
-        "bytes": 4876,
+        "sha256": "807efc9b75cb164c0064fb20548ebb51138f23ba2d03a047267ad4d4e1880919",
+        "bytes": 5263,
         "mode": "0644"
       },
       {
@@ -326,8 +326,8 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/cookies.mjs",
-        "sha256": "aa4e41b2525f25c050c637ef70ede400913a30282979ffcefb0f2953a2dcca31",
-        "bytes": 7327,
+        "sha256": "c61ddd9f8af203a912e58fda641d4315dbe7810b548ce4896437e981635a9372",
+        "bytes": 8335,
         "mode": "0644"
       },
       {
@@ -344,8 +344,8 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/docker.mjs",
-        "sha256": "5277ad9cc42fa621c73de9105df3a8f7b64ced1fa7649700ef04a66a78b54f8b",
-        "bytes": 10258,
+        "sha256": "e55516664474b8516241bc15c4a56fb4f9432bdefc8cd1501ff650a8fb1a441e",
+        "bytes": 10541,
         "mode": "0644"
       },
       {
@@ -362,8 +362,8 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/pid-identity.mjs",
-        "sha256": "531548f8d757dfdf4d7ce6107e5b977caab6d5ad9455d5b5001ba095d3508b3c",
-        "bytes": 1979,
+        "sha256": "249b55c846400f1935394fbabdee40195e25d53d424cfaa8895d054627ff3722",
+        "bytes": 4099,
         "mode": "0644"
       },
       {
@@ -374,14 +374,14 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/recorder.mjs",
-        "sha256": "3379e5a5159db26e0ff1f743d7dc7619bb5199cfea83c16414a5a58fdb17a656",
-        "bytes": 13545,
+        "sha256": "08f6d382009bcb23cf0e204a2ca899264fccd710413d5c2e467a8c94430c8a2c",
+        "bytes": 13980,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-browse/lib/security.mjs",
-        "sha256": "2d9336c84b23081b05a94c4909eff73c7e0be5689eb62cbe87e0d5bd4ce59983",
-        "bytes": 16598,
+        "sha256": "9cfab03fddfc8b2d450a06d186e4a590afbec723bf834037c944cfc357c7de06",
+        "bytes": 21350,
         "mode": "0644"
       },
       {
@@ -392,20 +392,20 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/sweep.mjs",
-        "sha256": "47a7aa515fc06d582a5f90ada4d96b91d5f2784fa245fdd5da10dae816a0406a",
-        "bytes": 18053,
+        "sha256": "33b39048db99ce9b7e6a1239f1770784102d02e5f9296aa0d276cc586c8cd517",
+        "bytes": 18196,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-browse/lib/verbs/capture.mjs",
-        "sha256": "177310fb9542e147ec6d86c2c68b0a572851736bbe7bd44fdbe4e003955c01a6",
-        "bytes": 9533,
+        "sha256": "3f2a7e25a994e70ccc05005aa3539a61f929c023ad5f90ec6a0a7972459baefa",
+        "bytes": 10559,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-browse/lib/verbs/close.mjs",
-        "sha256": "acdf15bf21862fec424b2de0487c2266f038409ca2daf7c1c5ec231846f8a212",
-        "bytes": 3558,
+        "sha256": "2029ba8856062f90ded66a106764e611b200baff87bf7c8a7c963293e0e01f95",
+        "bytes": 3807,
         "mode": "0644"
       },
       {
@@ -422,14 +422,14 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/verbs/log.mjs",
-        "sha256": "84f0f48389197336241ec2e140f38e165405eb173b5bc6d94048fc3e69bb836d",
-        "bytes": 8171,
+        "sha256": "bdae7a64ac9b736dc400047ad212f7f02fb711b2f39192268681a930f1847612",
+        "bytes": 9410,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-browse/lib/verbs/nav.mjs",
-        "sha256": "e81e640640b901bd14246758c82c48096b08f68f630aa048164b8b4682eef27e",
-        "bytes": 2844,
+        "sha256": "ca0f6226d05760d9c55e68ecdadde88d0a7b50ad25405a984128a33d9b772a77",
+        "bytes": 3256,
         "mode": "0644"
       },
       {

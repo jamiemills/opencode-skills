@@ -5,28 +5,17 @@ import { setTimeout } from "node:timers/promises";
 import { pkillMatch, execInContainer, hostPgrep, killPid } from "./docker.mjs";
 import { validateContainerSessionDir, validateState } from "./security.mjs";
 import { SESSIONS_ROOT } from "./constants.mjs";
+import { argvIsSessionDaemon, readProcessArgv } from "./pid-identity.mjs";
 import { assertContained, assertRuntimeRoot } from "./security.mjs";
 
 // F-021: process-identity verification. A bare `process.kill(pid, 0)` probe
 // proves only that SOME process occupies the pid — a recycled pid could be an
 // unrelated process. Refuse to signal any pid that does not provably carry
-// `session-daemon.mjs --session <sid>` in its argv (read from /proc/<pid>/
-// cmdline, the same argv evidence sweep's pgrep passes rely on). Returns
-// false when the process is gone or unverifiable (non-Linux /proc, EACCES),
-// so a caller never signals a pid it cannot identify.
+// `session-daemon.mjs --session <sid>` in its argv. Returns false when the
+// process is gone or unverifiable, so a caller never signals a pid it cannot
+// identify.
 export async function isSessionDaemon(pid, sid) {
-  if (!Number.isInteger(pid) || typeof sid !== "string" || !sid) return false;
-  let argv;
-  try {
-    const buf = await readFile(`/proc/${pid}/cmdline`, "utf-8");
-    argv = buf.split("\0").filter(Boolean);
-  } catch {
-    return false;
-  }
-  const sIdx = argv.indexOf("--session");
-  return (
-    sIdx !== -1 && argv[sIdx + 1] === sid && argv.some((a) => a.includes("session-daemon.mjs"))
-  );
+  return argvIsSessionDaemon(await readProcessArgv(pid), sid);
 }
 
 export async function stopDaemon(sessionDir, sid = null) {
