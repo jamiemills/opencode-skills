@@ -6,7 +6,9 @@ const CONVENTIONAL_RE =
   /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]*\))?!?:/;
 // A `log.decorate` setting inserts "(HEAD -> main, tag: v1)" before the subject.
 const REF_NAME = "[^\\s,():]+";
-const DECORATION_ITEM = `(?:HEAD(?: -> ${REF_NAME})?|tag: ${REF_NAME}|${REF_NAME})`;
+// The alternatives must stay disjoint (a bare "HEAD" is a REF_NAME), or an
+// unclosed "(HEAD, HEAD, ..." subject backtracks exponentially.
+const DECORATION_ITEM = `(?:HEAD -> ${REF_NAME}|tag: ${REF_NAME}|${REF_NAME})`;
 const DECORATION_RE = new RegExp(`^\\(${DECORATION_ITEM}(?:, ${DECORATION_ITEM})*\\) `);
 const EMOJI_RE =
   /^[\u{1F300}-\u{1F9FF}\u{2600}-\u{27BF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{1F900}-\u{1F9FF}]/u;

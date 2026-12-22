@@ -211,3 +211,37 @@ test("G1-17: async method matching is linear on hostile lines", async () => {
   assert.equal(findings.asyncUsage.byEcosystem.javascript.async, 1);
   assert.ok(elapsed < 5000, `scan took ${Math.round(elapsed)}ms`);
 });
+
+test("G1-16: decoration stripping is linear on a hostile unclosed subject", () => {
+  const subject = `(${Array(28).fill("HEAD").join(", ")} x y`;
+  const started = performance.now();
+  const style = analyzeCommitStyle([`a1 ${subject}`, "b2 (HEAD -> main, HEAD, tag: v1) feat: z"]);
+  const elapsed = performance.now() - started;
+  assert.match(style, /1 of 2 commits \(feat 1\)/);
+  assert.ok(elapsed < 1000, `took ${Math.round(elapsed)}ms`);
+});
+
+test("G1-17: rustdoc detection is linear when item lines end in an unmatched bracket", async () => {
+  const files = { "src/lib.rs": `${"pub fn a() {} // ]\n".repeat(20000)}pub fn z() {}\n` };
+  const started = performance.now();
+  const findings = await conventionsOf("rr-rustdoclinear", files, ["Rust"], ["rust"]);
+  const elapsed = performance.now() - started;
+  assert.match(findings.docstrings.coverage.Rust, /\(0\/20001 items/);
+  assert.ok(elapsed < 6000, `scan took ${Math.round(elapsed)}ms`);
+});
+
+test("G1-17: rustdoc above a long multi-line attribute still counts", async () => {
+  const src = [
+    "/// Documented.",
+    "#[cfg_attr(",
+    '    feature = "x",',
+    "    derive(",
+    ...Array(150).fill("        Debug,"),
+    "    )",
+    ")]",
+    "pub struct S;",
+    "",
+  ].join("\n");
+  const findings = await conventionsOf("rr-rustdoclong", { "src/lib.rs": src }, ["Rust"], ["rust"]);
+  assert.match(findings.docstrings.coverage.Rust, /\(1\/1 items/);
+});

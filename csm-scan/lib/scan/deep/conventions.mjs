@@ -927,20 +927,41 @@ const RUST_DOC_ATTR_RE = /^#\[\s*doc\s*=/;
 
 // Rust: a `///` doc line (or `#[doc = …]`) before the item. Attributes (possibly
 // spanning lines) and plain comments may sit between the doc and the item.
-function rustDocPreceding(lines, i) {
+// The bracket walk is capped per item: a stray trailing "]" would otherwise
+// send every item to the top of the file.
+const RUST_ATTR_WALK_LIMIT = 256;
+
+// Per-line facts, computed once so the walk never rescans a long line.
+function rustDocLines(lines) {
+  return lines.map((line) => {
+    const t = line.trim();
+    return {
+      blank: t === "",
+      doc: t.startsWith("///") || RUST_DOC_ATTR_RE.test(t),
+      comment: t.startsWith("//"),
+      attrStart: t.startsWith("#["),
+      closes: t.endsWith("]"),
+      delta: t.split("]").length - t.split("[").length,
+    };
+  });
+}
+
+function rustDocPreceding(info, i) {
   let open = 0; // unmatched "]" while walking up through a multi-line attribute
+  let walked = 0;
   for (let j = i - 1; j >= 0; j--) {
-    const t = lines[j].trim();
+    const line = info[j];
     if (open === 0) {
-      if (t === "") continue;
-      if (t.startsWith("///") || RUST_DOC_ATTR_RE.test(t)) return true;
-      if (t.startsWith("//")) continue;
-      if (!t.startsWith("#[") && !t.endsWith("]")) break;
+      if (line.blank) continue;
+      if (line.doc) return true;
+      if (line.comment) continue;
+      if (!line.attrStart && !line.closes) break;
     }
-    open += t.split("]").length - t.split("[").length;
+    if (++walked > RUST_ATTR_WALK_LIMIT) break;
+    open += line.delta;
     if (open < 0) break;
-    if (open === 0 && !t.startsWith("#[")) break;
-    if (RUST_DOC_ATTR_RE.test(t)) return true;
+    if (open === 0 && !line.attrStart) break;
+    if (line.doc) return true;
   }
   return false;
 }
@@ -1055,10 +1076,11 @@ function detectDocstrings(repoPath, overview, files) {
       const content = readContent(join(repoPath, filePath));
       if (!content) continue;
       const lines = content.split("\n");
+      const info = rustDocLines(lines);
       for (let i = 0; i < lines.length; i++) {
         if (/^\s*(pub\s+)?(fn|struct|enum|trait|impl)\s+\w+/.test(lines[i])) {
           itemsTotal++;
-          if (rustDocPreceding(lines, i)) {
+          if (rustDocPreceding(info, i)) {
             itemsDocumented++;
             if (rsSamples.length < 3) {
               rsSamples.push({
