@@ -344,16 +344,25 @@ function secretPatterns() {
 }
 
 // Tally pattern hits over a bounded file list. Returns one
-// `{ name, re, count, samples }` record per pattern (including zero-hit ones)
-// so two passes (visible + hidden) can be merged before findings are built.
+// `{ name, re, count, samples, matches }` record per pattern (including zero-hit
+// ones) so two passes (visible + hidden) can be merged before findings are
+// built. `samples` is what findings report; `matches` is every matching file
+// (bounded by the scan window) and stays internal to allowlist labelling.
 function tallySecretPatterns(repoPath, files) {
-  const tallies = secretPatterns().map(({ name, re }) => ({ name, re, count: 0, samples: [] }));
+  const tallies = secretPatterns().map(({ name, re }) => ({
+    name,
+    re,
+    count: 0,
+    samples: [],
+    matches: [],
+  }));
   for (const f of files) {
     const content = readContent(join(repoPath, f));
     if (content == null) continue;
     for (const tally of tallies) {
       if (tally.re.test(content)) {
         tally.count++;
+        tally.matches.push(f);
         if (tally.samples.length < 3) tally.samples.push(f);
       }
     }
@@ -368,6 +377,7 @@ function mergeSecretTallies(target, extra) {
     const incoming = extra.find(({ name }) => name === tally.name);
     if (!incoming || incoming.count === 0) continue;
     tally.count += incoming.count;
+    tally.matches.push(...incoming.matches);
     for (const sample of incoming.samples) {
       if (tally.samples.length >= 3) break;
       if (!tally.samples.includes(sample)) tally.samples.push(sample);
@@ -595,10 +605,11 @@ function parseDependabotBranches(stdout) {
 
 // Gitleaks context (T009/c6): read the .gitleaks.toml allowlist policy
 // (exact-file exception entries and stopwords) and the .gitleaksignore entry
-// count. Where the policy declares exact-file fixture exceptions, matching
-// secret-pattern findings are labelled fixture-allowlisted (inferred). Never
-// emits secret values; only counts and the allowlisted pattern names.
-function detectGitleaksContext(repoPath, overview, secrets) {
+// count. Where the policy declares exact-file fixture exceptions, a
+// secret-pattern finding whose matching files are all excepted is labelled
+// fixture-allowlisted (inferred). Never emits secret values; only counts and
+// the allowlisted pattern names.
+function detectGitleaksContext(repoPath, overview, tallies) {
   const context = {
     configPresent: hasFile(repoPath, overview, ".gitleaks.toml"),
     allowlistPathCount: 0,
@@ -622,9 +633,8 @@ function detectGitleaksContext(repoPath, overview, secrets) {
       // defense-in-depth guard: if evaluation ever exceeds the budget, labeling
       // stops and the truncation is disclosed instead of hanging the scanner.
       let watchdogTripped = false;
-      for (const finding of Array.isArray(secrets) ? secrets : []) {
-        if (!finding || !Array.isArray(finding.files) || finding.files.length === 0) continue;
-        const verdict = matchGitleaksPaths(matchers, finding.files, GITLEAKS_MATCH_BUDGET_MS);
+      for (const { finding, matches } of tallies) {
+        const verdict = matchGitleaksPaths(matchers, matches, GITLEAKS_MATCH_BUDGET_MS);
         if (verdict.watchdogTripped) {
           watchdogTripped = true;
           break;
@@ -733,18 +743,23 @@ function literalGlobMatcher(source) {
   return { test: (file) => re.test(file) };
 }
 
-// Test a finding's file list against the compiled matchers under a wall-clock
-// budget. Returns `{ matched, watchdogTripped }`; the loop stops as soon as a
-// file matches (the allowlist labels the whole finding).
+// Test a finding's matching files against the compiled matchers under a
+// wall-clock budget. Returns `{ matched, watchdogTripped }`; `matched` means
+// every file is allowlisted, because the label covers the whole finding.
 function matchGitleaksPaths(matchers, files, budgetMs) {
   const deadline = performance.now() + budgetMs;
   for (const file of files) {
+    let allowlisted = false;
     for (const matcher of matchers) {
       if (performance.now() > deadline) return { matched: false, watchdogTripped: true };
-      if (matcher.test(file)) return { matched: true, watchdogTripped: false };
+      if (matcher.test(file)) {
+        allowlisted = true;
+        break;
+      }
     }
+    if (!allowlisted) return { matched: false, watchdogTripped: false };
   }
-  return { matched: false, watchdogTripped: false };
+  return { matched: files.length > 0, watchdogTripped: false };
 }
 
 // G2-04: command bodies (package scripts, Procfile lines) routinely carry
@@ -808,6 +823,9 @@ export async function scan(repoPath, overview, broker = commandBroker) {
   const tallies = tallySecretPatterns(repoPath, scanned);
   mergeSecretTallies(tallies, tallySecretPatterns(repoPath, hiddenScanned));
   const secrets = findingsFromTallies(tallies);
+  // Pair each finding with its full match list for allowlist labelling.
+  const matched = tallies.filter((tally) => tally.count > 0);
+  const labellable = secrets.map((finding, i) => ({ finding, matches: matched[i].matches }));
 
   const auth = detectAuth(depNames, ecosystems, files);
   const secHeaders = detectSecurityHeaders(repoPath, scanned);
@@ -819,7 +837,7 @@ export async function scan(repoPath, overview, broker = commandBroker) {
   const securityTools = detectSecurityTools(repoPath, overview, auditMatches);
 
   const dependabot = await detectDependabot(repoPath, overview, broker);
-  const gitleaks = detectGitleaksContext(repoPath, overview, secrets);
+  const gitleaks = detectGitleaksContext(repoPath, overview, labellable);
 
   const envExample =
     hasFile(repoPath, overview, ".env.example") ||
