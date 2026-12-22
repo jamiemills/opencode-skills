@@ -278,6 +278,98 @@ function splitDocuments(text) {
   return docs;
 }
 
+// ---------------------------------------------------------------------------
+// Block scalars (`|`, `>`)
+// ---------------------------------------------------------------------------
+
+// The shared shallow parser rejects block scalars, so each one is lifted out of
+// the text before parsing: its header becomes a placeholder and its body lines
+// are emptied (line numbers are kept). The body is never read as YAML
+// structure; `restore` puts it back as the string value it was.
+const BLOCK_INDICATOR = /[|>](?:[1-9][+-]?|[+-][1-9]?)?$/;
+const DASH_ONLY = /^ *(?:-(?:[ \t]+|$))*$/;
+const BLOCK_PLACEHOLDER = /__csm_block_(\d+)__/g;
+
+const spaceIndent = (line) => line.length - line.replace(/^ +/, "").length;
+
+// The parts of a line that opens a block scalar, or null. `owner` is the column
+// the body must be indented past (null when the header is alone on its line).
+function blockHeader(line) {
+  const code = stripYamlComment(line).trimEnd();
+  const indicator = code.match(BLOCK_INDICATOR)?.[0];
+  if (indicator === undefined) return null;
+  let before = code.slice(0, -indicator.length);
+  if (before !== "" && !/\s$/.test(before)) return null;
+  before = before.trimEnd();
+  const lastToken = before.slice(before.search(/\S+$/));
+  const tag = lastToken.startsWith("!") ? lastToken : "";
+  if (tag !== "") before = before.slice(0, -tag.length).trimEnd();
+  let owner = null;
+  if (before.endsWith(":")) owner = before.match(/^ *(?:-[ \t]+)*/)[0].length;
+  else if (!DASH_ONLY.test(before)) return null;
+  else if (before.trim() !== "") owner = before.lastIndexOf("-");
+  return { before, tag, owner, indicator };
+}
+
+function blockValue(body, folded) {
+  const text = body.join("\n").replace(/\n+$/, "");
+  return folded ? text.replace(/([^\n])\n(?=[^\n])/g, "$1 ") : text;
+}
+
+function maskBlockScalars(source) {
+  const lines = String(source).split(/\r?\n/);
+  const values = [];
+  const bodyLines = new Set();
+  let previousIndent = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const header = blockHeader(lines[i]);
+    if (header === null) {
+      if (stripYamlComment(lines[i]).trim() !== "") previousIndent = spaceIndent(lines[i]);
+      continue;
+    }
+    const owner = header.owner ?? previousIndent;
+    const explicit = header.indicator.match(/[1-9]/)?.[0];
+    let indent = explicit === undefined ? null : Math.max(owner, 0) + Number(explicit);
+    const body = [];
+    let next = i + 1;
+    for (; next < lines.length; next++) {
+      const line = lines[next];
+      if (line.trim() === "") {
+        body.push("");
+      } else {
+        const width = spaceIndent(line);
+        if (width <= owner || (indent !== null && width < indent)) break;
+        indent ??= width;
+        body.push(line.slice(indent));
+      }
+      bodyLines.add(next);
+    }
+    const placeholder = `__csm_block_${values.length}__`;
+    const value = blockValue(body, header.indicator.startsWith(">"));
+    // Tag handlers read one line.
+    values.push(header.tag === "" ? value : value.replace(/\n/g, " "));
+    const lead = header.before === "" ? " ".repeat(spaceIndent(lines[i])) : `${header.before} `;
+    lines[i] = lead + (header.tag === "" ? `"${placeholder}"` : `${header.tag} ${placeholder}`);
+    for (let index = i + 1; index < next; index++) lines[index] = "";
+    i = next - 1;
+  }
+  const restore = (node) => {
+    if (typeof node === "string") {
+      return node.replace(BLOCK_PLACEHOLDER, (match, index) => values[Number(index)] ?? match);
+    }
+    if (node !== null && typeof node === "object") {
+      for (const key of Object.keys(node)) node[key] = restore(node[key]);
+    }
+    return node;
+  };
+  return { text: lines.join("\n"), bodyLines, restore };
+}
+
+function parseDeploymentYaml(text) {
+  const masked = maskBlockScalars(text);
+  return masked.restore(parseYamlShallow(masked.text));
+}
+
 // Qualify a label only where one bare name would merge distinct declarations.
 function qualifiedLabel(qualifier, name) {
   return `${qualifier}/${name}`.slice(0, DEPLOYMENT_LIMITS.maxLabel);
@@ -653,7 +745,7 @@ function extractCompose(text, path) {
   ctx.lineCount = lineCount(text);
   let doc;
   try {
-    doc = parseYamlShallow(text);
+    doc = parseDeploymentYaml(text);
   } catch (error) {
     ctx.status = "malformed";
     ctx.reason = safeReason(error);
@@ -1002,7 +1094,7 @@ function extractKubernetes(text, path) {
   for (let index = 0; index < docs.length; index++) {
     let doc;
     try {
-      doc = parseYamlShallow(docs[index].text);
+      doc = parseDeploymentYaml(docs[index].text);
     } catch (error) {
       failed++;
       ctx.addDiagnostic(index + 1, "malformed", safeReason(error));
@@ -1048,7 +1140,7 @@ function extractHelmChart(text, path) {
   ctx.lineCount = lineCount(text);
   let doc;
   try {
-    doc = parseYamlShallow(text);
+    doc = parseDeploymentYaml(text);
   } catch (error) {
     ctx.status = "malformed";
     ctx.reason = safeReason(error);
@@ -1087,8 +1179,15 @@ function extractHelmTemplate(text, path) {
   const declarations = [];
   let pending = null;
   let metadata = null;
+  // Block scalar bodies are values, never declarations.
+  const masked = maskBlockScalars(text);
+  const maskedLines = masked.text.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (masked.bodyLines.has(i)) {
+      if (line.includes("{{") || line.includes("}}")) ctx.addIndicator("template_marker", i + 1);
+      continue;
+    }
     if (line.includes("{{") || line.includes("}}")) {
       ctx.addIndicator("template_marker", i + 1);
       pending = null;
@@ -1100,7 +1199,7 @@ function extractHelmTemplate(text, path) {
       metadata = null;
       continue;
     }
-    const uncommented = stripYamlComment(line);
+    const uncommented = stripYamlComment(maskedLines[i]);
     const stripped = uncommented.trim();
     if (stripped === "") continue;
     const indent = uncommented.length - uncommented.trimStart().length;
@@ -1153,7 +1252,9 @@ function extractHelmTemplate(text, path) {
     declarations.map(({ kind, name, namespace }) => [`${kind}\0${name}`, namespace]),
   );
   for (const { kind, name, line, namespace } of declarations) {
-    ctx.addResource(kind, k8sLabel(colliding, kind, name, namespace), line, null);
+    // The namespace lets a reference from another artifact find this one (W18).
+    const attributes = namespace === "" ? null : { namespace };
+    ctx.addResource(kind, k8sLabel(colliding, kind, name, namespace), line, attributes);
   }
   return ctx.finalize();
 }
@@ -1760,7 +1861,7 @@ function extractCloudFormation(text, path) {
   ctx.lineCount = lineCount(text);
   let doc;
   try {
-    doc = /\.json$/i.test(path) ? JSON.parse(text) : parseYamlShallow(text);
+    doc = /\.json$/i.test(path) ? JSON.parse(text) : parseDeploymentYaml(text);
   } catch (error) {
     ctx.status = "malformed";
     ctx.reason = safeReason(error);
@@ -1840,7 +1941,7 @@ function extractServerless(text, path) {
   ctx.lineCount = lineCount(text);
   let doc;
   try {
-    doc = parseYamlShallow(text);
+    doc = parseDeploymentYaml(text);
   } catch (error) {
     ctx.status = "malformed";
     ctx.reason = safeReason(error);
@@ -1951,6 +2052,8 @@ function detectDeploymentKind(path, text) {
   if (/\.(?:ya?ml|json)$/i.test(base)) {
     if (/\{\{/.test(text) && /\/templates\/[^/]+\.(?:ya?ml|json)$/.test(path))
       return "helm_template";
+    // Text inside a block scalar says nothing about what the file is.
+    text = maskBlockScalars(text).text;
     if (/Transform:\s*['"]?AWS::Serverless/.test(text)) return "cloudformation";
     if (/^service:\s*\S/m.test(text) && /^functions:/m.test(text)) return "serverless";
     if (/^apiVersion:\s*\S/m.test(text) && /^kind:\s*\S/m.test(text)) return "kubernetes";

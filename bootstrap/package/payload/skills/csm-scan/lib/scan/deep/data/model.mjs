@@ -67,6 +67,7 @@ export const RELATION_KINDS = Object.freeze([
   "has_many",
   "has_one",
   "many_to_many",
+  "one_to_one",
 ]);
 
 export const DATA_EDGE_KINDS = Object.freeze([...RELATION_KINDS, "migration_predecessor"]);

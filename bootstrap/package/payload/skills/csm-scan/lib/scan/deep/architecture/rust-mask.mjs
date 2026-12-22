@@ -3,7 +3,7 @@
 //
 // ESM only. Zero npm deps. Read-only.
 
-const RUST_TOKEN_RE = /\/\/[^\n]*|\/\*|(?<![A-Za-z0-9_])[bc]?r(#*)"|"|'(?:\\[^'\n]+|[^\\'\n])'/g;
+const RUST_TOKEN_RE = /\/\/[^\n]*|\/\*|(?<![A-Za-z0-9_])[bc]?r(#*)"|"|'(?:\\.[^'\n]*|[^\\'\n])'/g;
 const RUST_BLOCK_RE = /\/\*|\*\//g;
 const RUST_STRING_RE = /\\[\s\S]|"/g;
 

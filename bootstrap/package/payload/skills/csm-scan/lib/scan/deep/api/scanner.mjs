@@ -12,11 +12,13 @@
 //
 // ESM only. Zero npm deps. node: builtins only.
 
+import { posix } from "node:path";
+
 import { compareAscii } from "../../contracts/evidence.mjs";
 import { readArtifacts } from "../../shared/artifacts.mjs";
 import { enumerate } from "../../shared/enum.mjs";
 import { API_LIMITS, buildApiModel } from "./model.mjs";
-import { classifyPath, extractApiSurface } from "./extractor.mjs";
+import { classifyPath, describeExport, extractApiSurface } from "./extractor.mjs";
 
 export const API_SCANNER_ID = "DET-api-scan-v1";
 export const API_SOURCE_FILE_LIMIT = 512;
@@ -116,7 +118,46 @@ function requestList(files) {
   });
 }
 
-function extractionFor(result) {
+const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const REEXPORT_DEPTH = 4;
+
+// The read source a relative import specifier names, or null.
+function moduleFor(sources, from, specifier) {
+  if (!specifier.startsWith(".")) return null;
+  const base = posix.join(posix.dirname(from), specifier);
+  const stem = base.replace(/\.[cm]?jsx?$/, "");
+  const candidates = [
+    base,
+    ...MODULE_EXTENSIONS.map((extension) => `${stem}${extension}`),
+    ...MODULE_EXTENSIONS.map((extension) => posix.join(base, `index${extension}`)),
+  ];
+  return candidates.find((path) => sources.has(path)) ?? null;
+}
+
+// Answers what an importing file's receiver is, from the module that declares
+// it. Modules outside the read sample stay "unknown".
+function importResolver(sources) {
+  const described = new Map();
+  return (from) => (specifier, name) => {
+    let request = { from, specifier, name };
+    for (let depth = 0; depth < REEXPORT_DEPTH; depth++) {
+      const path = moduleFor(sources, request.from, request.specifier);
+      if (path === null) break;
+      const key = `${path}\0${request.name}`;
+      if (!described.has(key)) {
+        const { ecosystem } = classifyPath(path);
+        const text = sources.get(path);
+        described.set(key, describeExport({ text, ecosystem, name: request.name }));
+      }
+      const answer = described.get(key);
+      if (answer.kind !== "reexport") return answer.kind;
+      request = { from: path, specifier: answer.specifier, name: answer.name };
+    }
+    return "unknown";
+  };
+}
+
+function extractionFor(result, resolverFor) {
   if (result.status !== "read") {
     return {
       operations: [],
@@ -131,14 +172,21 @@ function extractionFor(result) {
     value: classification.format === "json" ? result.value : null,
     format: classification.format,
     ecosystem: classification.ecosystem,
+    resolveImport: resolverFor(result.path),
   });
 }
 
 function modelFromResults(results, searchSpace) {
   const operations = [];
   const diagnostics = [];
+  const sources = new Map(
+    results
+      .filter(({ status, path }) => status === "read" && classifyPath(path).kind === "source")
+      .map(({ path, value }) => [path, value]),
+  );
+  const resolverFor = importResolver(sources);
   for (const result of results) {
-    const extracted = extractionFor(result);
+    const extracted = extractionFor(result, resolverFor);
     operations.push(...extracted.operations);
     diagnostics.push(...extracted.diagnostics);
   }
