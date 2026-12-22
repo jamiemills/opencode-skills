@@ -85,14 +85,17 @@ const FLAG_ELEMENT_RE = new RegExp(
   "gi",
 );
 const FLAG_ONLY_RE = new RegExp(`^${SECRET_FLAG}$`, "i");
-// A Cookie header or field: a quoted value, else `name=value; …` to end of line.
-// Any cookie value in that list may be quoted, and an unclosed quote is consumed.
-const PAIR_VALUE = String.raw`="[^"\r\n\\]*"|='[^'\r\n\\]*'|=\\"[^"\r\n\\]*\\"|=\\?["']`;
+// A Cookie header or field: a quoted value, else (first pair `name=` or
+// `name;`) the whole header, whatever quotes or backslashes it holds.
 const COOKIE_PREFIX = String.raw`(?<![A-Za-z0-9])((?:Set-)?Cookies?(?:\\?["'])?\s*[:=]\s*)`;
+const HEADER_START = String.raw`[^\s;=,:"'\\{\[]+[ \t]*[=;]|(?:"[^"\\\r\n]*"|'[^'\\\r\n]*')[ \t]*;`;
 const COOKIE_RE = new RegExp(
-  String.raw`${COOKIE_PREFIX}(\\"[^"\\\r\n]*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s;=,:"'\\{\[]+(?==)(?:${PAIR_VALUE}|[^\r\n"'\\])*)`,
+  String.raw`${COOKIE_PREFIX}(?:(?=${HEADER_START})|(\\"[^"\\\r\n]*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'))`,
   "gi",
 );
+// What may follow the quote that closes a string holding a header. A `;` may
+// not: it follows a quoted cookie value.
+const AFTER_STRING_RE = /(?=[\s,]|$)|[)\]}]+(?=[\s,"'\\]|$)/y;
 // A cookies field holding an object or array, written as JSON text.
 const COOKIE_BLOCK_RE = new RegExp(String.raw`${COOKIE_PREFIX}(?=[\[{])`, "gi");
 const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*:)[^\s/?#"']+@/gi;
@@ -146,6 +149,49 @@ function redactCookieBlocks(text) {
   return out + text.slice(done);
 }
 
+// Where a header starting at `start` ends: at the quote closing the string it
+// sits in (`quote`, after `level` backslashes), else at the end of the line.
+function headerEnd(text, start, quote, level) {
+  let slashes = 0;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\r" || char === "\n") return index;
+    if (char === "\\") {
+      slashes += 1;
+      continue;
+    }
+    if (char === quote && (level === 0 ? slashes % 2 === 0 : slashes % 4 === level)) {
+      AFTER_STRING_RE.lastIndex = index + 1;
+      if (AFTER_STRING_RE.test(text)) return index - level;
+    }
+    slashes = 0;
+  }
+  return text.length;
+}
+
+function redactCookieHeaders(text) {
+  let out = "";
+  let done = 0;
+  for (const match of text.matchAll(COOKIE_RE)) {
+    const [whole, prefix, quoted] = match;
+    if (match.index < done) continue;
+    const start = match.index + prefix.length;
+    out += text.slice(done, start);
+    if (quoted !== undefined) {
+      out += redactValue(quoted);
+      done = match.index + whole.length;
+      continue;
+    }
+    // A quote before the name opens a string, unless the name is a quoted key.
+    const before = text[match.index - 1];
+    const inString = (before === '"' || before === "'") && !/["']/.test(prefix);
+    const level = inString && text[match.index - 2] === "\\" ? 1 : 0;
+    out += REDACTED;
+    done = headerEnd(text, start, inString ? before : "", level);
+  }
+  return out + text.slice(done);
+}
+
 const replacePair = (_match, name, separator, value) => `${name}${separator}${redactValue(value)}`;
 
 // Key names that identify data rather than unlock it.
@@ -165,10 +211,10 @@ const replaceKeyPair = (match, name, separator, value) =>
   isPlainKeyName(name) ? match : replacePair(match, name, separator, value);
 
 function redactString(value) {
-  return redactCookieBlocks(value)
+  const text = redactCookieBlocks(value)
     .replace(AUTH_HEADER_RE, (_match, prefix) => `${prefix}${REDACTED}`)
-    .replace(BEARER_RE, `Bearer ${REDACTED}`)
-    .replace(COOKIE_RE, (_match, prefix, cookie) => `${prefix}${redactValue(cookie)}`)
+    .replace(BEARER_RE, `Bearer ${REDACTED}`);
+  return redactCookieHeaders(text)
     .replace(FLAG_ELEMENT_RE, replacePair)
     .replace(FLAG_RE, replacePair)
     .replace(ASSIGNMENT_RE, replaceKeyPair)

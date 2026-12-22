@@ -454,8 +454,20 @@ test("redaction stays fast on long separator-heavy strings", async () => {
   const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
   try {
     const file = join(dir, "trace.jsonl");
-    const hostile = ["a.", "a-", "-", "a://", "Key", '--token",', 'Cookie: a="', "aKey_"]
+    const hostile = [
+      "a.",
+      "a-",
+      "-",
+      "a://",
+      "Key",
+      '--token",',
+      'Cookie: a="',
+      "aKey_",
+      "cookie:",
+      "cookie=a;",
+    ]
       .map((s) => s.repeat(60_000))
+      .concat(`Cookie:${" ".repeat(200_000)}`)
       .join(" ");
     const started = Date.now();
     await appendTrace(baseEntry({ justification: hostile }), { file });
@@ -574,4 +586,32 @@ test("cookies fields holding an object or array in JSON text are redacted", asyn
   }
   const cut = await traced({ justification: `{"cookies":{"sid":"${fake(8)}"` });
   assert.doesNotMatch(cut.justification, /FAKEvalue/, "an unterminated block is redacted");
+});
+
+test("quotes, backslashes and bare names do not end a Cookie header early", async () => {
+  const s = fake(1);
+  const texts = [
+    `Cookie: prefs={"a":"b"}; sid=${s}`,
+    `Cookie: a=it's; sid=${s}`,
+    `Cookie: a=b"c"; sid=${s}`,
+    `Cookie: a=x\\y; b=${s}`,
+    `Cookie: a="x\\"${s}"; b=${s}`,
+    `Cookie: a="1""${s}"`,
+    `Cookie: a='x"y'; b=${s}`,
+    `Cookie: flag; sid=${s}`,
+    `Cookie: sid = "${s}"`,
+    `Cookie: "a"; sid=${s}`,
+    `curl -H 'Cookie: prefs={"a":"b"}; sid=${s}' keep`,
+    `curl -H "Cookie: p=it's; q=\\"x\\"; sid=${s}" keep`,
+    `{"h":"Cookie: p={\\"a\\":\\"b\\"}; sid=${s}","keep":1}`,
+    `body={\\"h\\":\\"Cookie: p=\\\\\\"x\\\\\\"; sid=${s}\\",\\"keep\\":1}`,
+    `["Cookie: a=1; sid=${s}"] keep`,
+  ];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    assert.doesNotMatch(record.justification, /FAKEvalue/, justification);
+    if (justification.includes("keep")) assert.match(record.justification, /keep/, justification);
+  }
+  const lines = await traced({ justification: `Cookie: a=1; b=${s}\nkeep this` });
+  assert.equal(lines.justification, "Cookie: [REDACTED]\nkeep this");
 });
