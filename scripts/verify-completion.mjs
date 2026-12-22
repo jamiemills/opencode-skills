@@ -46,15 +46,18 @@ export function verifyCompletion({ plan, verdict } = {}) {
     return { schema: VERDICT_SCHEMA, ok: false, reason: "reviewer-incomplete" };
   if (verdict.verdict !== "complete")
     return { schema: VERDICT_SCHEMA, ok: false, reason: "verdict-incomplete" };
-  if (plan.planId !== undefined && verdict.planId !== plan.planId)
+  if (typeof plan.planId !== "string" || plan.planId === "")
+    return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-missing" };
+  if (verdict.planId !== plan.planId)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-mismatch" };
 
   const byId = new Map((verdict.tasks ?? []).map((t) => [String(t.id), t]));
   if (byId.size !== (verdict.tasks ?? []).length)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "duplicate-task-verdict" };
   const done = (id) => byId.get(String(id))?.verdict === "complete";
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
   const missing = [];
-  for (const task of plan.tasks ?? []) {
+  for (const task of tasks) {
     const id = taskIdOf(task);
     const entry = byId.get(id);
     if (!entry) {
@@ -76,9 +79,10 @@ export function verifyCompletion({ plan, verdict } = {}) {
   }
   if (missing.length)
     return { schema: VERDICT_SCHEMA, ok: false, reason: "tasks-incomplete", missing };
-  if ((plan.tasks ?? []).length > 0 && !plan.tasks.some((task) => done(taskIdOf(task))))
+  // A plan with no tasks has had nothing done either.
+  if (!tasks.some((task) => done(taskIdOf(task))))
     return { schema: VERDICT_SCHEMA, ok: false, reason: "no-task-complete" };
-  return { schema: VERDICT_SCHEMA, ok: true, reason: "ok", tasks: (plan.tasks ?? []).length };
+  return { schema: VERDICT_SCHEMA, ok: true, reason: "ok", tasks: tasks.length };
 }
 
 export function verifyGitClean({ cwd = process.cwd(), run = spawnSync } = {}) {

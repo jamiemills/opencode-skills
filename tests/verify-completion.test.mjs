@@ -172,3 +172,21 @@ test("E-20a: a later run of the same workflow and event supersedes an earlier on
   ];
   assert.equal(verifyCiGreen({ sha: "abc123", run: ghRuns(runs) }).ok, true);
 });
+
+test("E-09: a plan that names no planId or no tasks cannot be completed", () => {
+  const verdict = { ...base(), tasks: [] };
+  for (const vacuous of [{ hello: 1 }, {}, { tasks: [] }, { planId: "", tasks: [] }]) {
+    const result = verifyCompletion({ plan: vacuous, verdict });
+    assert.equal(result.reason, "plan-id-missing", JSON.stringify(vacuous));
+    assert.equal(result.ok, false);
+  }
+  for (const vacuous of [
+    { planId: "p1" },
+    { planId: "p1", tasks: [] },
+    { planId: "p1", tasks: {} },
+  ]) {
+    const result = verifyCompletion({ plan: vacuous, verdict });
+    assert.equal(result.reason, "no-task-complete", JSON.stringify(vacuous));
+    assert.equal(result.ok, false);
+  }
+});
