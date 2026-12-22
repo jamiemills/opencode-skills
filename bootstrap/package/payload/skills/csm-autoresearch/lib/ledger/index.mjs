@@ -190,11 +190,16 @@ class AppendOnlyLedger {
   // Everything from the first rejected line onwards, byte for byte: the records
   // after it are dropped from the live ledger and must stay recoverable.
   async rejectedSuffix(kept) {
-    const lines = (await readDurableBytes(this.path)).toString("utf8").split(/(?<=\n)/);
+    // Cut the bytes themselves: decoding would replace invalid UTF-8.
+    const bytes = await readDurableBytes(this.path);
     let start = 0;
-    for (let seen = 0; start < lines.length && seen < kept; start += 1)
-      if (lines[start].trim()) seen += 1;
-    return lines.slice(start).join("");
+    for (let seen = 0; start < bytes.length && seen < kept;) {
+      const newline = bytes.indexOf(10, start);
+      const end = newline === -1 ? bytes.length : newline + 1;
+      if (bytes.toString("utf8", start, end).trim()) seen += 1;
+      start = end;
+    }
+    return bytes.subarray(start);
   }
   async markCorrupt(records, reason, error) {
     await this.quarantine(await this.rejectedSuffix(records.length), "corrupt-ledger");
@@ -233,7 +238,7 @@ class AppendOnlyLedger {
     return records;
   }
   async quarantine(content, reason) {
-    if (!content) return;
+    if (!content?.length) return;
     const quarantine = `${this.path}.${reason}.${Date.now()}.${randomUUID()}.quarantine`;
     await atomicWrite(quarantine, content, { mode: 0o600 });
   }
@@ -401,7 +406,7 @@ class AppendOnlyLedger {
 function validateReport(report, runId) {
   if (
     !report ||
-    report.format !== "csm-autoresearch-report/1" ||
+    !["csm-autoresearch-report/1", "csm-autoresearch-report/2"].includes(report.format) ||
     report.runId !== runId ||
     !["stopped", "completed", "blocked", "approval_pending", "promoted", "rolled_back"].includes(
       report.status,

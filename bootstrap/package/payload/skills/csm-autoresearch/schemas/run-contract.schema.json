@@ -71,7 +71,11 @@
         "maxTrials": { "type": "integer", "minimum": 1, "maximum": 1000 },
         "maxProposals": { "type": "integer", "minimum": 1, "maximum": 50 },
         "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000 },
-        "maxCost": { "type": "number", "minimum": 0 }
+        "maxCost": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Refused: evaluators report no cost, so optimize() rejects any contract that declares a ceiling. Kept in the schema only so existing documents still parse."
+        }
       }
     }
   }

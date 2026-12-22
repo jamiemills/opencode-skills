@@ -106,6 +106,13 @@
       "adapter": null
     },
     {
+      "schema": "csm-autoresearch-report",
+      "producerRevision": 2,
+      "consumerRevision": 2,
+      "status": "compatible",
+      "adapter": null
+    },
+    {
       "schema": "csm-bdd-tdd-config",
       "producerRevision": 1,
       "consumerRevision": 1,
@@ -186,6 +193,13 @@
       "schema": "csm-completion-verdict",
       "producerRevision": 1,
       "consumerRevision": 1,
+      "status": "compatible",
+      "adapter": null
+    },
+    {
+      "schema": "csm-completion-verdict",
+      "producerRevision": 2,
+      "consumerRevision": 2,
       "status": "compatible",
       "adapter": null
     },

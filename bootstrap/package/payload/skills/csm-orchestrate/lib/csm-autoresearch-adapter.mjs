@@ -279,11 +279,19 @@ function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promo
     const dispatch = async (candidate, attempt, evaluatorInput) => {
       if (signal?.aborted)
         throw Object.assign(new Error("candidate evaluation cancelled"), { code: "cancelled" });
+      // The optimizer checks the declared change; the request protocol carries identity only.
+      const {
+        changedPaths: _changedPaths,
+        paths: _paths,
+        changedBytes: _changedBytes,
+        diff: _diff,
+        ...identity
+      } = candidate;
       return provider.evaluate({
         format: "csm-autoresearch-evaluator-request/1",
         requestId: boundedId(`${context.runId}-${candidate.id}-${attempt}`),
         runId: boundedId(native),
-        candidate,
+        candidate: identity,
         limits: { ...contract.policy.execution.limits, network: "disabled" },
         input: evaluatorInput,
       });

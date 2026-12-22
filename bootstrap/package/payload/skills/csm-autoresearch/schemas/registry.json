@@ -12,6 +12,7 @@
     },
     { "id": "csm-autoresearch-ledger-event/1", "schemaPath": "ledger-event.schema.json" },
     { "id": "csm-autoresearch-report/1", "schemaPath": "report.schema.json" },
+    { "id": "csm-autoresearch-report/2", "schemaPath": "report.v2.schema.json" },
     { "id": "csm-autoresearch-llm-adapter/1", "schemaPath": "llm-adapter.schema.json" },
     {
       "id": "csm-autoresearch-artifact-descriptor/1",

@@ -46,7 +46,7 @@
       "aliases": [],
       "immutable": true,
       "unknownFieldPolicy": "reject",
-      "schemaContentDigest": "sha256:6c5572453263dd1d306520f26ef8c1fac72ec1abfb54e9016952434aaa027985"
+      "schemaContentDigest": "sha256:c8fd1b870c12e5d8cfdaafb48b7e17990977d3ce59235fd525abcf1d0dc28821"
     },
     {
       "id": "csm-autoresearch-docker-sandbox-attestation/1",
@@ -128,6 +128,15 @@
       "immutable": true,
       "unknownFieldPolicy": "reject",
       "schemaContentDigest": "sha256:0864d91b9218cd972a945f9a49207b8f22eea39df247fb762deb56eece0ba94c"
+    },
+    {
+      "id": "csm-autoresearch-report/2",
+      "revision": 2,
+      "schemaPath": "csm-autoresearch/schemas/report.v2.schema.json",
+      "aliases": [],
+      "immutable": true,
+      "unknownFieldPolicy": "reject",
+      "schemaContentDigest": "sha256:c064d822cfa251051db8e0a643d09ffaefa506213ed58490b808f02062a40e95"
     },
     {
       "id": "csm-bdd-tdd-config/1",
@@ -228,6 +237,15 @@
       "immutable": true,
       "unknownFieldPolicy": "reject",
       "schemaContentDigest": "sha256:1a1da75bd8b7e8bc0edec72164de4bda12b04534148c605dac663fc04b6f7b6b"
+    },
+    {
+      "id": "csm-completion-verdict/2",
+      "revision": 2,
+      "schemaPath": "schemas/csm-completion-verdict.v2.schema.json",
+      "aliases": [],
+      "immutable": true,
+      "unknownFieldPolicy": "reject",
+      "schemaContentDigest": "sha256:c0375a177ceebdaf205b08159d54915371b3c338f33fe15ae6af3fb9698cd2a8"
     },
     {
       "id": "csm-ddd-config/1",
@@ -887,7 +905,7 @@
       "aliases": [],
       "immutable": true,
       "unknownFieldPolicy": "reject",
-      "schemaContentDigest": "sha256:937fd8027cf73d7ae39002303c0265979789857b91a763fe648c9c1be797703c"
+      "schemaContentDigest": "sha256:092e90cd94a9b81b2ec6a8ac9309151f1b465455ed827a99c161f51e7e65a666"
     },
     {
       "id": "csm-render-model/1",
