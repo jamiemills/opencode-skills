@@ -27,7 +27,7 @@
 // capability gate remains closed.
 
 import { assertDataOnly, compareAscii, deepFreeze } from "../contracts/evidence.mjs";
-import { createProviderResult } from "./base.mjs";
+import { createProviderResult, PROVIDER_RESULT_LIMITS } from "./base.mjs";
 import { ASSURANCE_DIMENSION_ID } from "../deep/assurance/model.mjs";
 
 export const ASSURANCE_PROVIDER_ID = "PRV-assurance-supply-chain-v1";
@@ -102,7 +102,8 @@ function validateModel(model) {
   assertDataOnly(model, TypeError, {
     maxArray: 4096,
     maxDepth: 12,
-    maxNodes: 16_384,
+    // The same budget as the pipeline's model gate: 2048 pins exceed any less.
+    maxNodes: 2_000_000,
     maxObjectKeys: 256,
     maxString: 512,
   });
@@ -166,7 +167,15 @@ export function assuranceObservations(model) {
  * @returns {object[]} Deep-frozen provider results (possibly empty).
  */
 export function assuranceProviderResult(model) {
-  return assuranceObservations(model).map(({ dimensionId, observations }) =>
-    createProviderResult({ providerId: ASSURANCE_PROVIDER_ID, dimensionId, observations }),
+  const size = PROVIDER_RESULT_LIMITS.observations;
+  return assuranceObservations(model).flatMap(({ dimensionId, observations }) =>
+    // A model holds more records than one result may, so it spans several.
+    Array.from({ length: Math.max(1, Math.ceil(observations.length / size)) }, (_, index) =>
+      createProviderResult({
+        providerId: ASSURANCE_PROVIDER_ID,
+        dimensionId,
+        observations: observations.slice(index * size, (index + 1) * size),
+      }),
+    ),
   );
 }

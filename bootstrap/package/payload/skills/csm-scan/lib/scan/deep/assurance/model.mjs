@@ -39,7 +39,9 @@ import {
   assertDataOnly,
   compareAscii,
   deepFreeze,
+  EVIDENCE_LIMITS,
   normalizeEvidencePath,
+  normalizeSearchSpace,
 } from "../../contracts/evidence.mjs";
 import { assertPrivacySafe, redactText } from "../../shared/privacy.mjs";
 
@@ -403,6 +405,17 @@ function capRecords(records, maximum) {
   return { records: capped ? records.slice(0, maximum) : records, capped };
 }
 
+// A search space that dropped `omitted` entries is neither complete nor uncapped.
+export function cappedSearchSpace(space, omitted) {
+  if (omitted === 0) return space;
+  return normalizeSearchSpace({
+    ...space,
+    complete: false,
+    capped: true,
+    omittedCount: Math.min(EVIDENCE_LIMITS.omitted, space.omittedCount + omitted),
+  });
+}
+
 /**
  * Build the deterministic deep-frozen assurance model.
  *
@@ -411,7 +424,8 @@ function capRecords(records, maximum) {
  *   path, status, details); `diagnostics` are per-artifact diagnostics;
  *   `searchSpace` is the T202-compatible search space from `readArtifacts`;
  *   `measurement` carries `{ filesInspected, bytesInspected,
- *   recordsInspected }` used when no search space is supplied.
+ *   recordsInspected }` used when no search space is supplied; `omitted`
+ *   counts entries the caller already dropped.
  * @returns {object} The deep-frozen model:
  *   `{ summary, ...collections, diagnostics, searchSpace }`.
  * @throws {AssuranceModelError} on malformed candidates, categories, or search
@@ -422,6 +436,7 @@ export function buildAssuranceModel({
   diagnostics = [],
   searchSpace = null,
   measurement = {},
+  omitted = 0,
 } = {}) {
   const candidates = (Array.isArray(records) ? records : []).map(normalizeCandidate);
 
@@ -457,12 +472,13 @@ export function buildAssuranceModel({
       compareAscii(left.path, right.path),
   );
 
-  const space = searchSpace ?? normalizeEmptySearchSpace(measurement);
+  const readSpace = searchSpace ?? normalizeEmptySearchSpace(measurement);
 
   const grouped = Object.fromEntries(ASSURANCE_CATEGORIES.map((category) => [category, []]));
   for (const record of privacySafe) grouped[record.category].push(record);
 
-  const capped = { files: space.capped, records: false, diagnostics: false };
+  const capped = { files: readSpace.capped, records: false, diagnostics: false };
+  let dropped = omitted + Math.max(0, uniqueDiagnostics.length - ASSURANCE_LIMITS.diagnostics);
   const boundedDiagnostics =
     uniqueDiagnostics.length > ASSURANCE_LIMITS.diagnostics
       ? ((capped.diagnostics = true), uniqueDiagnostics.slice(0, ASSURANCE_LIMITS.diagnostics))
@@ -474,6 +490,7 @@ export function buildAssuranceModel({
       grouped[category],
       ASSURANCE_LIMITS[limitKey],
     );
+    dropped += grouped[category].length - cappedList.length;
     grouped[category] = cappedList;
     capped[limitKey] = hit;
     summaryCounts[limitKey] = cappedList.length;
@@ -485,6 +502,7 @@ export function buildAssuranceModel({
   const allCapped = Object.values(capped).some(Boolean);
   if (privacySafe.length > ASSURANCE_LIMITS.perFile * 8) capped.records = true;
 
+  const space = cappedSearchSpace(readSpace, dropped);
   const summary = {
     ...summaryCounts,
     filesInspected: space.filesInspected,
@@ -498,7 +516,7 @@ export function buildAssuranceModel({
     ...Object.fromEntries(ASSURANCE_CATEGORIES.map((category) => [category, grouped[category]])),
     diagnostics: boundedDiagnostics,
     searchSpace: space,
-    cappedTotal: allCapped,
+    cappedTotal: allCapped || omitted > 0,
   });
 }
 

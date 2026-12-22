@@ -31,13 +31,14 @@ import {
 } from "../../contracts/evidence.mjs";
 import { readArtifacts } from "../../shared/artifacts.mjs";
 import { enumerate } from "../../shared/enum.mjs";
-import { assertPrivacySafe, PRIVACY_LIMITS, PrivacyError } from "../../shared/privacy.mjs";
+import { assertPrivacySafe, PrivacyError } from "../../shared/privacy.mjs";
 import {
   ASSURANCE_CATEGORIES,
   ASSURANCE_LIMITS,
   AssuranceModelError,
   CATEGORY_LIMIT_KEYS,
   buildAssuranceModel,
+  cappedSearchSpace,
   createMatchedKey,
 } from "./model.mjs";
 import {
@@ -132,6 +133,13 @@ export async function scanAssurance({
   const artifacts = [];
   const records = [];
   const diagnostics = [];
+  let omitted = 0;
+  // Appended one at a time: a large lockfile has too many records to spread.
+  const collect = (extracted) => {
+    for (const record of extracted.records) records.push(record);
+    for (const item of extracted.diagnostics) diagnostics.push(item);
+    omitted += extracted.omitted ?? 0;
+  };
   for (const path of overCap) {
     artifacts.push(artifactFailure(path, "capped", "CAP"));
     diagnostics.push({ path, status: "capped", reason: "CAP" });
@@ -155,9 +163,7 @@ export async function scanAssurance({
       continue;
     }
     if (PRESENCE_ONLY_KINDS.has(classification.kind) || classification.format === "binary") {
-      const extracted = presenceRecord(path, classification.kind);
-      records.push(...extracted.records);
-      diagnostics.push(...extracted.diagnostics);
+      collect(presenceRecord(path, classification.kind));
       artifacts.push({ path, status: "parsed", reason: null });
       continue;
     }
@@ -197,8 +203,7 @@ export async function scanAssurance({
           assertPrivacySafe(item);
         // An invalid record fails its own artifact, never the whole model.
         for (const record of extracted.records) createMatchedKey(record);
-        records.push(...extracted.records);
-        diagnostics.push(...extracted.diagnostics);
+        collect(extracted);
         const [rejected] = extracted.records.length === 0 ? extracted.diagnostics : [];
         artifacts.push({
           path: result.path,
@@ -215,9 +220,13 @@ export async function scanAssurance({
         }
       }
     }
-    const searchSpace = disclose(read.searchSpace);
-    const model = buildAssuranceModel({ records, diagnostics, searchSpace });
-    return deepFreeze({ artifacts, model, searchSpace });
+    const model = buildAssuranceModel({
+      records,
+      diagnostics,
+      searchSpace: disclose(read.searchSpace),
+      omitted,
+    });
+    return deepFreeze({ artifacts, model, searchSpace: model.searchSpace });
   }
 
   const empty = buildAssuranceModel({
@@ -231,17 +240,19 @@ export async function scanAssurance({
     records,
     diagnostics,
     searchSpace: disclose(empty.searchSpace),
+    omitted,
   });
   return deepFreeze({ artifacts, model, searchSpace: model.searchSpace });
 }
 
-// The pipeline re-checks the whole model against the default privacy node
-// budget; the headroom covers what it adds around the scanner's model.
-const MODEL_NODE_BUDGET = PRIVACY_LIMITS.maxNodes - 1024;
+// The pipeline re-checks the whole model with a budget of 2,000,000 nodes
+// (`MODEL_PRIVACY_LIMITS` in pipeline/run.mjs); the headroom covers what it
+// adds around the scanner's model.
+const MODEL_NODE_BUDGET = 2_000_000 - 1024;
 
-function fitsGate(model) {
+function fitsGate(model, maxNodes) {
   try {
-    assertPrivacySafe(model, { maxNodes: MODEL_NODE_BUDGET });
+    assertPrivacySafe(model, { maxArray: 100_000, maxNodes });
     return true;
   } catch (error) {
     if (error instanceof PrivacyError && error.code === "NODE_LIMIT") return false;
@@ -250,10 +261,11 @@ function fitsGate(model) {
 }
 
 // Trim the heaviest category until the model fits the pipeline gate, which
-// would otherwise abort the whole run. A trimmed category is disclosed as capped.
-function fitToGate(model) {
+// would otherwise abort the whole run. A trimmed category, and the search
+// space, are disclosed as capped.
+export function fitToGate(model, maxNodes = MODEL_NODE_BUDGET) {
   let fitted = model;
-  while (!fitsGate(fitted)) {
+  while (!fitsGate(fitted, maxNodes)) {
     const [category] = ASSURANCE_CATEGORIES.map((name) => [
       name,
       JSON.stringify(fitted[name]).length,
@@ -264,6 +276,7 @@ function fitToGate(model) {
     fitted = {
       ...fitted,
       [category]: kept,
+      searchSpace: cappedSearchSpace(fitted.searchSpace, records.length - kept.length),
       cappedTotal: true,
       summary: {
         ...fitted.summary,
