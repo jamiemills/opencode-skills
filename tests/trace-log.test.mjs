@@ -688,3 +688,93 @@ test("an unusual first cookie name does not expose the later cookies", async () 
   }
   assert.deepEqual(leaks, []);
 });
+
+test("escaped whitespace counts as whitespace at every position of a secret", async () => {
+  const s = fake(1);
+  // The backslashes are literal, as inside a JSON string.
+  const pretty = JSON.stringify({ args: ["-y", "--api-key", s] }, null, 2);
+  const forms = (e) => [
+    `[${e}  \\"--token\\",${e}  \\"${s}\\"${e}]`,
+    `["--token"${e},"${s}"]`,
+    `\\"pwd\\":${e} \\"${s}\\"`,
+    `\\"pwd\\"${e}:${e}\\"${s}\\"`,
+    `password=${e}"${s}"`,
+    `\\"apiKey\\":${e}\\"${s}\\"`,
+    `Authorization:${e}Basic ${s}`,
+    `Authorization: Basic${e}${s}`,
+    `Bearer${e}${s}`,
+    `--token${e}${s}`,
+    `--token ${e}"${s}"`,
+    `Cookie:${e} sid=${s}`,
+    `Cookie${e}: sid=${s}`,
+    `Cookie: a b;${e}sid=${s}`,
+    `\\"cookies\\":${e} {\\"sid\\":\\"${s}\\"}`,
+    `x${e}pwd=${s}`,
+    `x${e}Cookie: sid=${s}`,
+  ];
+  const texts = [
+    JSON.stringify({ content: pretty }),
+    JSON.stringify({ content: pretty.replace(/\n/g, "\r\n") }),
+    JSON.stringify({ content: JSON.stringify({ args: ["--api-key", s] }, null, "\t") }),
+    ...["\\n", "\\r\\n", "\\t", "\\f", "\\v", "\\\\n"].flatMap(forms),
+  ];
+  const leaks = [];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    if (/FAKEvalue/.test(record.justification)) leaks.push(justification);
+  }
+  assert.deepEqual(leaks, []);
+});
+
+test("header name/value pairs are redacted, in text and as structured values", async () => {
+  const s = fake(1);
+  const pairs = [
+    ["Cookie", `sid=${s}`],
+    ["Set-Cookie", `id=${s}`],
+    ["Authorization", `Basic ${s}`],
+    ["Proxy-Authorization", s],
+  ];
+  const texts = pairs.flatMap(([name, value]) => {
+    const har = { name, value };
+    return [
+      JSON.stringify([name, value]),
+      JSON.stringify(har),
+      JSON.stringify(har, null, 2),
+      JSON.stringify(JSON.stringify([[name, value]], null, 2)),
+      JSON.stringify(JSON.stringify({ headers: [har] }, null, 2)),
+      `(b'${name}', b'${value}')`,
+    ];
+  });
+  const leaks = [];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    if (/FAKEvalue/.test(record.justification)) leaks.push(justification);
+  }
+  assert.deepEqual(leaks, []);
+  const record = await traced({
+    extra: {
+      headers: pairs,
+      har: pairs.map(([name, value]) => ({ name, value })),
+      allowed: ["Cookie", "Host", "Accept"],
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(record), /FAKEvalue/);
+  assert.deepEqual(record.extra.allowed, ["Cookie", "Host", "Accept"]);
+});
+
+test("harmless text holding escaped whitespace or header names is kept", async () => {
+  const texts = [
+    "a\\nname=value\\nb",
+    "a\\ntitle: x",
+    "[a,\\n b]",
+    "run --verbose\\n--output file",
+    "--token\\n--output file",
+    "--token\\t\\n--output file",
+    "\\nprimaryKey:\\n id\\f\\vcacheKey=v1",
+    '["Cookie", "Host", "Accept"]',
+    '{"name":"Content-Type","value":"text/plain"}',
+    'the "Cookie", "Authorization" and "Host" headers',
+  ];
+  for (const justification of texts)
+    assert.equal((await traced({ justification })).justification, justification);
+});
