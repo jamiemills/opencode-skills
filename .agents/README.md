@@ -133,6 +133,7 @@ Index of CSM process artifacts. One line per artifact: date, goal, status
 - `2026-09-26-system-remediation-completion-driver-csm.json` — 2026-09-26 — driver plan: complete the system-remediation plan via csm-build loops with adversarial review and a distinct-reviewer completion verdict + CI-green gate — status: ready
 - `2026-09-27-remaining-work-continuous-run-csm.json` — 2026-09-27 — continuous-run plan: finish all remaining base work (T025, T027–T036) with per-task adversarial review, a distinct-reviewer completeness verdict, and a CI-green close — status: ready
 - `2026-09-28-completion-supervisor-contract-csm.json` — 2026-09-28 — plan (ready; csm-plan/1, warranted): implement the three-layer completion fix from the 2026-09-28 research finding — a host continuation supervisor (opencode session.idle plugin, off by default, pilot-gated), a durable-cursor completion-evidence gate wired into the lineage gate, and additive csm-plan/2 completionContract + continuationPolicy + task executionReceipt consumed by csm-build; 14 tasks, independently critiqued (18 findings remediated), Jev advisory only — status: reference
+- `2026-12-22-repo-review-remediation-csm.json` — 2026-12-22 — plan (ready; csm-plan/2): resolve the 2026-12-22 review findings in 37 tasks: 3 prerequisite lanes, 29 parallel lanes and 5 serial integration tasks — status: ready
 
 ## decisions/
 
@@ -174,6 +175,7 @@ Index of CSM process artifacts. One line per artifact: date, goal, status
 - `2026-08-29-opencode-skills-20260829t063809z-0916749aa6da-review.json` — 2026-08-29 — terminal adversarial review of the skills suite — status: retained historical review
 - `2026-08-30-opencode-skills-20260830t120000z-orchestrate-review.json` — 2026-08-30 — focused csm-orchestrate host/execution-boundary review — status: incomplete review evidence
 - `2026-09-06-opencode-skills-20260906t091407z-6e281cd9-review.json` — 2026-09-06 — FULL 18-dimension R0 audit at 6e281cd9: 28 findings (5 high, 15 medium, 8 low) with challenges and remediation sketches — status: reference
+- `2026-12-22-comprehensive-repo-review.md` — 2026-12-22 — comprehensive 11-reviewer review at b887628: 241 register entries (234 distinct) — status: remediation planned in `plans/2026-12-22-repo-review-remediation-csm.json`
 
 ## research/
 
