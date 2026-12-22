@@ -32,21 +32,12 @@
 import { parseToml } from "../../shared/parse.mjs";
 import { PRIVACY_LIMITS, projectSarif, projectSbom } from "../../shared/privacy.mjs";
 import { resolveAssuranceStandard } from "../../standards/assurance-pack.mjs";
-import { ASSURANCE_LIMITS } from "./model.mjs";
 
 const PIN_SCOPES = new Set(["lockfile", "manifest", "requirements"]);
 const SOURCE_KINDS = new Set(["git", "index", "registry", "repository"]);
 const ACCESSIBILITY_KINDS = new Set(["config", "statement"]);
 
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
-
-// The parsers cap against the shared records array; the model performs the
-// authoritative per-category truncation and discloses it. Parser-side bounds
-// carry a small tolerance so a single manifest/other record cannot reduce the
-// number of pins/sources/standards below the disclosed model cap.
-const PARSER_PIN_LIMIT = ASSURANCE_LIMITS.pins + 16;
-const PARSER_SOURCE_LIMIT = ASSURANCE_LIMITS.sources + 16;
-const PARSER_STANDARD_LIMIT = ASSURANCE_LIMITS.standards + 16;
 
 // ---------------------------------------------------------------------------
 // Path classification
@@ -323,11 +314,10 @@ function standardRecord(path, identity) {
   });
 }
 
-function boundedPush(records, value, maximum) {
-  if (records.length >= maximum) return false;
-  if (value === null) return true;
-  records.push(value);
-  return true;
+// Parsers never truncate: the model alone caps each category, so that whatever
+// it drops is counted and disclosed.
+function pushRecord(records, value) {
+  if (value !== null) records.push(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,10 +382,10 @@ function parsePackageJson(value, path) {
     if (deps === null || typeof deps !== "object" || Array.isArray(deps)) continue;
     for (const [name, spec] of Object.entries(deps)) {
       if (typeof spec === "string" && /^(?:git\+https?|https?):\/\//.test(spec)) {
-        boundedPush(records, sourceRecord(path, "git", spec, "git"), PARSER_SOURCE_LIMIT);
+        pushRecord(records, sourceRecord(path, "git", spec, "git"));
       }
       if (typeof spec !== "string" || !EXACT_VERSION.test(spec)) continue;
-      boundedPush(records, pinRecord(path, name, spec, "manifest"), PARSER_PIN_LIMIT);
+      pushRecord(records, pinRecord(path, name, spec, "manifest"));
     }
   }
   return { records, diagnostics };
@@ -408,7 +398,6 @@ function parseRequirements(text, path) {
     candidate("manifest", path, "observed", { format: "requirements", ecosystem: null }),
   );
   const lines = String(text ?? "").split(/\r?\n/);
-  let pinCount = 0;
   for (const raw of lines) {
     let line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
@@ -419,15 +408,11 @@ function parseRequirements(text, path) {
     );
     if (index !== null) {
       if (boundedToken(index[1], 256) !== null) {
-        boundedPush(records, sourceRecord(path, "index", index[1], "index"), PARSER_SOURCE_LIMIT);
+        pushRecord(records, sourceRecord(path, "index", index[1], "index"));
       }
       continue;
     }
-    const pin = requirementPin(path, line, "requirements");
-    if (pin !== null && pinCount < ASSURANCE_LIMITS.pins) {
-      records.push(pin);
-      pinCount++;
-    }
+    pushRecord(records, requirementPin(path, line, "requirements"));
   }
   return { records, diagnostics };
 }
@@ -451,14 +436,8 @@ function parsePyproject(text, path) {
   if (project !== null && typeof project === "object" && !Array.isArray(project)) {
     licenseFromDeclared(project.license, path, records);
     if (Array.isArray(project.dependencies)) {
-      let pinCount = 0;
       for (const spec of project.dependencies) {
-        if (typeof spec !== "string" || pinCount >= ASSURANCE_LIMITS.pins) continue;
-        const pin = requirementPin(path, spec, "manifest");
-        if (pin !== null) {
-          records.push(pin);
-          pinCount++;
-        }
+        if (typeof spec === "string") pushRecord(records, requirementPin(path, spec, "manifest"));
       }
     }
   }
@@ -471,11 +450,7 @@ function parsePyproject(text, path) {
       !Array.isArray(uv) &&
       typeof uv["index-url"] === "string"
     ) {
-      boundedPush(
-        records,
-        sourceRecord(path, "index", uv["index-url"], "index"),
-        PARSER_SOURCE_LIMIT,
-      );
+      pushRecord(records, sourceRecord(path, "index", uv["index-url"], "index"));
     }
     const pip = tool.pip;
     if (
@@ -484,11 +459,7 @@ function parsePyproject(text, path) {
       !Array.isArray(pip) &&
       typeof pip["index-url"] === "string"
     ) {
-      boundedPush(
-        records,
-        sourceRecord(path, "index", pip["index-url"], "index"),
-        PARSER_SOURCE_LIMIT,
-      );
+      pushRecord(records, sourceRecord(path, "index", pip["index-url"], "index"));
     }
     const poetry = tool.poetry;
     if (
@@ -533,7 +504,7 @@ function parseCargoToml(text, path) {
         version = value.version.startsWith("=") ? value.version.slice(1).trim() : null;
       }
       if (version !== null && EXACT_VERSION.test(version)) {
-        boundedPush(records, pinRecord(path, name, version, "manifest"), PARSER_PIN_LIMIT);
+        pushRecord(records, pinRecord(path, name, version, "manifest"));
       }
     }
   }
@@ -595,7 +566,6 @@ function parseNpmLock(value, path) {
     return { records, diagnostics: [diagnostic(path, "malformed", "MALFORMED")] };
   }
   records.push(candidate("lock", path, "observed", { format: "npm" }));
-  let pinCount = 0;
   const add = (name, entry) => {
     let version = entry.version;
     if (typeof version !== "string") return;
@@ -604,28 +574,20 @@ function parseNpmLock(value, path) {
     const alias = version.match(/^npm:(.+)@([^@]+)$/);
     if (alias !== null) [, name, version] = alias;
     if (/^git(?:\+[a-z]+)?:\/\//.test(version)) {
-      boundedPush(records, sourceRecord(path, "git", version, "git"), PARSER_SOURCE_LIMIT);
+      pushRecord(records, sourceRecord(path, "git", version, "git"));
     } else if (!version.includes(":")) {
-      const pin = pinRecord(path, name, version, "lockfile");
-      if (pin !== null && pinCount < ASSURANCE_LIMITS.pins) {
-        records.push(pin);
-        pinCount++;
-      }
+      pushRecord(records, pinRecord(path, name, version, "lockfile"));
     }
     if (typeof entry.resolved === "string") {
-      boundedPush(
-        records,
-        sourceRecord(path, "registry", entry.resolved, "registry"),
-        PARSER_SOURCE_LIMIT,
-      );
+      pushRecord(records, sourceRecord(path, "registry", entry.resolved, "registry"));
     }
   };
   if (isMap(value.packages)) {
     for (const [key, entry] of Object.entries(value.packages)) {
-      if (key === "" || !isMap(entry)) continue;
+      // A key outside `node_modules` is a local (workspace or linked) package.
       const marker = key.lastIndexOf("node_modules/");
-      const installed =
-        marker === -1 ? key.split("/").pop() : key.slice(marker + "node_modules/".length);
+      if (marker === -1 || !isMap(entry) || entry.link === true) continue;
+      const installed = key.slice(marker + "node_modules/".length);
       add(typeof entry.name === "string" ? entry.name : installed, entry);
     }
   } else if (isMap(value.dependencies)) {
@@ -665,13 +627,15 @@ function parseCargoLock(text, path) {
   const packages = Array.isArray(doc.package) ? doc.package : [];
   for (const pkg of packages) {
     if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) continue;
-    boundedPush(records, pinRecord(path, pkg.name, pkg.version, "lockfile"), PARSER_PIN_LIMIT);
+    pushRecord(records, pinRecord(path, pkg.name, pkg.version, "lockfile"));
     if (typeof pkg.source === "string") {
-      boundedPush(records, cargoSource(path, pkg.source), PARSER_SOURCE_LIMIT);
+      pushRecord(records, cargoSource(path, pkg.source));
     }
   }
   return { records, diagnostics };
 }
+
+const UV_LOCAL_SOURCES = Object.freeze(["directory", "editable", "virtual"]);
 
 function parseUvLock(text, path) {
   const records = [];
@@ -685,19 +649,17 @@ function parseUvLock(text, path) {
   records.push(candidate("lock", path, "observed", { format: "uv" }));
   const packages = Array.isArray(doc.package) ? doc.package : [];
   for (const pkg of packages) {
-    if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) continue;
-    boundedPush(records, pinRecord(path, pkg.name, pkg.version, "lockfile"), PARSER_PIN_LIMIT);
+    if (!isMap(pkg) || UV_LOCAL_SOURCES.some((kind) => typeof pkg.source?.[kind] === "string")) {
+      continue;
+    }
+    pushRecord(records, pinRecord(path, pkg.name, pkg.version, "lockfile"));
     if (
       pkg.source !== null &&
       typeof pkg.source === "object" &&
       !Array.isArray(pkg.source) &&
       typeof pkg.source.registry === "string"
     ) {
-      boundedPush(
-        records,
-        sourceRecord(path, "index", pkg.source.registry, "index"),
-        PARSER_SOURCE_LIMIT,
-      );
+      pushRecord(records, sourceRecord(path, "index", pkg.source.registry, "index"));
     }
   }
   return { records, diagnostics };
@@ -715,8 +677,8 @@ function parsePoetryLock(text, path) {
   records.push(candidate("lock", path, "observed", { format: "poetry" }));
   const packages = Array.isArray(doc.package) ? doc.package : [];
   for (const pkg of packages) {
-    if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) continue;
-    boundedPush(records, pinRecord(path, pkg.name, pkg.version, "lockfile"), PARSER_PIN_LIMIT);
+    if (!isMap(pkg) || ["directory", "file"].includes(pkg.source?.type)) continue;
+    pushRecord(records, pinRecord(path, pkg.name, pkg.version, "lockfile"));
   }
   return { records, diagnostics };
 }
@@ -733,7 +695,7 @@ function parsePipfileLock(value, path) {
     if (deps === null || typeof deps !== "object" || Array.isArray(deps)) continue;
     for (const [name, entry] of Object.entries(deps)) {
       if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
-      boundedPush(records, pinRecord(path, name, entry.version, "lockfile"), PARSER_PIN_LIMIT);
+      pushRecord(records, pinRecord(path, name, entry.version, "lockfile"));
     }
   }
   if (
@@ -744,7 +706,7 @@ function parsePipfileLock(value, path) {
   ) {
     for (const source of value._meta.sources) {
       if (source !== null && typeof source === "object" && typeof source.url === "string") {
-        boundedPush(records, sourceRecord(path, "index", source.url, "index"), PARSER_SOURCE_LIMIT);
+        pushRecord(records, sourceRecord(path, "index", source.url, "index"));
       }
     }
   }
@@ -763,21 +725,19 @@ function parseComposerLock(value, path) {
     if (!Array.isArray(list)) continue;
     for (const pkg of list) {
       if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) continue;
-      boundedPush(records, pinRecord(path, pkg.name, pkg.version, "lockfile"), PARSER_PIN_LIMIT);
+      pushRecord(records, pinRecord(path, pkg.name, pkg.version, "lockfile"));
       const distUrl = pkg.dist?.url;
       const sourceUrl = pkg.source?.url;
       const url =
         typeof distUrl === "string" ? distUrl : typeof sourceUrl === "string" ? sourceUrl : null;
-      if (url !== null)
-        boundedPush(
-          records,
-          sourceRecord(path, "repository", url, "repository"),
-          PARSER_SOURCE_LIMIT,
-        );
+      if (url !== null) pushRecord(records, sourceRecord(path, "repository", url, "repository"));
     }
   }
   return { records, diagnostics };
 }
+
+// A dependency on a directory or file of this machine, not a published package.
+const LOCAL_RANGE = /^(?:(?:workspace|portal|link|file):|\.{1,2}\/|\/|~\/)/;
 
 const YARN_PACKAGE_NAME = /^(?:@[^/@\s]+\/)?[^@\s:/]+$/;
 
@@ -792,7 +752,7 @@ function yarnHeader(line) {
   const at = spec.indexOf("@", 1);
   if (at === -1) return undefined;
   const range = spec.slice(at + 1);
-  if (range.startsWith("workspace:")) return null;
+  if (LOCAL_RANGE.test(range)) return null;
   const alias = range.match(/^npm:((?:@[^/@]+\/)?[^@]+)@/);
   const name = alias === null ? spec.slice(0, at) : alias[1];
   return YARN_PACKAGE_NAME.test(name) ? name : undefined;
@@ -804,7 +764,6 @@ function parseYarnLock(text, path) {
   records.push(candidate("lock", path, "observed", { format: "yarn" }));
   const lines = String(text ?? "").split(/\r?\n/);
   let currentName = null;
-  let pinCount = 0;
   let unrecognised = false;
   for (const line of lines) {
     if (line === "" || line.startsWith("#")) continue;
@@ -818,23 +777,81 @@ function parseYarnLock(text, path) {
     if (currentName === null) continue;
     const version = line.match(/^ {2}version:? +"?([^"\s]+)"?\s*$/);
     if (version) {
-      const pin = pinRecord(path, currentName, version[1], "lockfile");
-      if (pin !== null && pinCount < ASSURANCE_LIMITS.pins) {
-        records.push(pin);
-        pinCount++;
-      }
+      pushRecord(records, pinRecord(path, currentName, version[1], "lockfile"));
       continue;
     }
     const resolved = line.match(/^ {2}resolved "([^"]+)"/);
     if (resolved) {
-      boundedPush(
-        records,
-        sourceRecord(path, "registry", resolved[1], "registry"),
-        PARSER_SOURCE_LIMIT,
-      );
+      pushRecord(records, sourceRecord(path, "registry", resolved[1], "registry"));
     }
   }
   if (unrecognised) diagnostics.push(diagnostic(path, "unsupported", "UNRECOGNIZED_ENTRY"));
+  return { records, diagnostics };
+}
+
+// `name@ref` (lockfile 6 and later) and `name/version` (lockfile 5) keys.
+const PNPM_AT_KEY = /^((?:@[^/@]+\/)?[^/@]+)@(.+)$/;
+const PNPM_SLASH_KEY = /^((?:@[^/@]+\/)?[^/@]+)\/(\d[^/]*)$/;
+const REMOTE_REF = /^(?:https?|git(?:\+[a-z]+)?|ssh):\/\//;
+const HOSTED_KEY = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^@]+\/[^@]+$/;
+
+// Records one key of the `packages:` mapping; false when it is not understood.
+function pnpmEntry(records, path, key) {
+  // Drop the leading `/` of older keys and any `(peer@version)` suffix.
+  const id = key.replace(/^\//, "").replace(/\(.*$/, "");
+  if (LOCAL_RANGE.test(id)) return true;
+  const at = PNPM_AT_KEY.exec(id);
+  const slash = at === null ? PNPM_SLASH_KEY.exec(id) : null;
+  if (at === null && slash === null) {
+    if (!HOSTED_KEY.test(id)) return false;
+    pushRecord(records, sourceRecord(path, "git", `https://${id}`, "git"));
+    return true;
+  }
+  const name = (at ?? slash)[1];
+  // Lockfile 5 appends the peer set to the version after `_`.
+  const ref = at === null ? slash[2].split("_")[0] : at[2];
+  if (LOCAL_RANGE.test(ref)) return true;
+  if (REMOTE_REF.test(ref)) {
+    pushRecord(records, sourceRecord(path, "git", ref, "git"));
+    return true;
+  }
+  if (!EXACT_VERSION.test(ref)) return false;
+  pushRecord(records, pinRecord(path, name, ref, "lockfile"));
+  return true;
+}
+
+// A line reader for the block mapping pnpm writes; anything else under
+// `packages:` is disclosed rather than guessed at.
+function parsePnpmLock(text, path) {
+  const records = [candidate("lock", path, "observed", { format: "pnpm" })];
+  const diagnostics = [];
+  let inPackages = false;
+  let keys = 0;
+  let unrecognised = false;
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+    if (!line.startsWith(" ")) {
+      keys = 0;
+      inPackages = /^packages:\s*(?:\{\})?\s*$/.test(line);
+      unrecognised ||= !inPackages && line.startsWith("packages:");
+      continue;
+    }
+    if (!inPackages) continue;
+    // Only the keys, indented by two spaces, name packages; a section that
+    // starts deeper is not laid out as expected.
+    if (line.startsWith("   ")) {
+      unrecognised ||= keys === 0;
+      continue;
+    }
+    keys++;
+    const key = /^ {2}(?:'([^']+)'|"([^"]+)"|([^'"?\s][^\s]*(?: [^\s:]+)*)):(?: \{\})?\s*$/.exec(
+      line,
+    );
+    if (key === null || !pnpmEntry(records, path, key[1] ?? key[2] ?? key[3])) unrecognised = true;
+  }
+  if (unrecognised) {
+    diagnostics.push(diagnostic(path, "unsupported", "UNRECOGNIZED_ENTRY"));
+  }
   return { records, diagnostics };
 }
 
@@ -857,13 +874,10 @@ function parseLock({ path, text, value }) {
     case "yarn.lock":
       return parseYarnLock(text, path);
     case "pnpm-lock.yaml":
+      return parsePnpmLock(text, path);
     case "pdm.lock":
       return {
-        records: [
-          candidate("lock", path, "observed", {
-            format: base === "pnpm-lock.yaml" ? "pnpm" : "pdm",
-          }),
-        ],
+        records: [candidate("lock", path, "observed", { format: "pdm" })],
         diagnostics: [],
       };
     case "deno.lock":
@@ -941,7 +955,8 @@ function projectComponents(value, diagnostics, path) {
       for (const child of component.components) stack.push(child);
     }
   }
-  if (total > components.length) diagnostics.push(diagnostic(path, "capped", "CAP"));
+  const omitted = total - components.length;
+  if (omitted > 0) diagnostics.push(diagnostic(path, "capped", "CAP"));
   const header = {};
   for (const field of ["bomFormat", "specVersion", "spdxVersion"]) {
     if (value[field] !== undefined) header[field] = value[field];
@@ -955,10 +970,13 @@ function projectComponents(value, diagnostics, path) {
     for (const license of projection.licenses) licenses.add(license);
   }
   return {
-    ...projection,
-    componentCount: total,
-    licenses: [...licenses].toSorted(),
-    packageCoordinates: [...coordinates].toSorted(),
+    projection: {
+      ...projection,
+      componentCount: total,
+      licenses: [...licenses].toSorted(),
+      packageCoordinates: [...coordinates].toSorted(),
+    },
+    omitted,
   };
 }
 
@@ -970,29 +988,30 @@ function parseSbom(value, path) {
   }
   let format = null;
   let specVersion = null;
-  let projection;
+  let projected;
   try {
     if (value.bomFormat === "CycloneDX") {
       format = "CycloneDX";
       specVersion = typeof value.specVersion === "string" ? value.specVersion : null;
-      projection = projectComponents(value, diagnostics, path);
+      projected = projectComponents(value, diagnostics, path);
     } else if (typeof value.spdxVersion === "string") {
       format = "SPDX";
       specVersion = value.spdxVersion;
-      projection = projectComponents(value, diagnostics, path);
+      projected = projectComponents(value, diagnostics, path);
     } else {
       return { records, diagnostics: [diagnostic(path, "unsupported", "UNKNOWN_SCHEMA")] };
     }
   } catch {
     return { records, diagnostics: [diagnostic(path, "malformed", "PROJECTION_FAILED")] };
   }
+  const { projection, omitted } = projected;
   records.push(candidate("sbom", path, "observed", { format, specVersion, projection }));
   if (format === "CycloneDX" && specVersion === "1.7") {
-    boundedPush(records, standardRecord(path, "sbom:CycloneDX:1.7"), PARSER_STANDARD_LIMIT);
+    pushRecord(records, standardRecord(path, "sbom:CycloneDX:1.7"));
   } else if (format === "SPDX" && specVersion === "SPDX-2.3") {
-    boundedPush(records, standardRecord(path, "sbom:SPDX:SPDX-2.3"), PARSER_STANDARD_LIMIT);
+    pushRecord(records, standardRecord(path, "sbom:SPDX:SPDX-2.3"));
   }
-  return { records, diagnostics };
+  return omitted > 0 ? { records, diagnostics, omitted } : { records, diagnostics };
 }
 
 function parseVex(value, path) {
@@ -1013,7 +1032,7 @@ function parseVex(value, path) {
     candidate("vex", path, "observed", { format: "OpenVEX", specVersion, statementCount }),
   );
   if (specVersion === "0.2.0") {
-    boundedPush(records, standardRecord(path, "vex:OpenVEX:0.2.0"), PARSER_STANDARD_LIMIT);
+    pushRecord(records, standardRecord(path, "vex:OpenVEX:0.2.0"));
   }
   return { records, diagnostics };
 }
@@ -1033,7 +1052,7 @@ function parseSarif(value, path) {
   const version = typeof value.version === "string" ? value.version : null;
   records.push(candidate("sarif", path, "observed", { projection, version }));
   if (version === "2.1.0") {
-    boundedPush(records, standardRecord(path, "sarif:2.1.0"), PARSER_STANDARD_LIMIT);
+    pushRecord(records, standardRecord(path, "sarif:2.1.0"));
   }
   return { records, diagnostics };
 }
@@ -1077,7 +1096,7 @@ function parseAccessibility({ path, text, value }) {
   }
   records.push(candidate("accessibility", path, "observed", { declared, kind }));
   if (declared === "wcag:2.2") {
-    boundedPush(records, standardRecord(path, "accessibility:WCAG:2.2"), PARSER_STANDARD_LIMIT);
+    pushRecord(records, standardRecord(path, "accessibility:WCAG:2.2"));
   }
   return { records, diagnostics };
 }
@@ -1131,8 +1150,9 @@ function parseLicense(path) {
 /**
  * Extract assurance candidate records from one bounded artifact.
  * @param {object} input - `{ path, text, value, format, kind }`.
- * @returns {{ records: object[], diagnostics: object[] }} Candidate records
- *   (not yet frozen; the model validates and freezes them) and diagnostics.
+ * @returns {{ records: object[], diagnostics: object[], omitted?: number }}
+ *   Candidate records (not yet frozen; the model validates and freezes them),
+ *   diagnostics, and the number of artifact entries that were not read.
  *   Never throws on content; malformed/unsupported content produces
  *   diagnostics.
  */

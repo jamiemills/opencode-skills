@@ -84,7 +84,11 @@ export function renderStack(repoName, findings, context = DEFAULT_RENDER_CONTEXT
   if (findings.docker || findings.ci) {
     lines.push("### Infrastructure");
     lines.push("");
-    if (findings.docker) lines.push("- Docker support detected (Dockerfile / docker-compose.yml)");
+    if (findings.docker) {
+      lines.push(
+        "- Docker support detected (Dockerfile / docker-compose.yml / docker-compose.yaml / compose.yaml / compose.yml)",
+      );
+    }
     if (findings.ci) lines.push("- CI/CD detected (`.github/workflows/`)");
     lines.push("");
   }

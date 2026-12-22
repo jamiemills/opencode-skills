@@ -7,8 +7,10 @@ import {
   extractAssuranceArtifact,
   classifyAssurancePath,
 } from "../lib/scan/deep/assurance/parsers.mjs";
-import { scan, scanAssurance } from "../lib/scan/deep/assurance/scanner.mjs";
+import { fitToGate, scan, scanAssurance } from "../lib/scan/deep/assurance/scanner.mjs";
+import { assuranceProviderResult } from "../lib/scan/providers/assurance.mjs";
 import { assertFindingsPrivacy } from "../lib/scan/pipeline/run.mjs";
+import { renderStack } from "../lib/scan/render/stack.mjs";
 import { withFixture } from "./harness.mjs";
 
 const json = (value) => JSON.stringify(value);
@@ -89,10 +91,11 @@ test("G2-06: a large scan() result still passes the pipeline privacy gate", asyn
   await withFixture("rr-gate", files, async (root) => {
     const { findings } = await scan(root, { files: Object.keys(files) });
     gate(findings);
-    assert.equal(findings.summary.capped.pins, true);
-    assert.equal(findings.cappedTotal, true);
+    // 2000 pins are inside the declared 2048 cap, so none may be trimmed.
+    assert.equal(findings.summary.capped.pins, false);
+    assert.equal(findings.cappedTotal, false);
     assert.equal(findings.lock.length, 1);
-    assert.ok(findings.summary.pins > 1000);
+    assert.equal(findings.summary.pins, 2000);
   });
 });
 
@@ -345,5 +348,196 @@ test("G2-18: source files and prose are not licence files", () => {
     "vendor/x/Notice.txt",
   ]) {
     assert.equal(classifyAssurancePath(path)?.kind, "license", path);
+  }
+});
+
+const locks = (workspaces, each) =>
+  Object.fromEntries(
+    Array.from({ length: workspaces }, (_, i) => [
+      `s${i}/package-lock.json`,
+      npmLock(`p${i}`, each),
+    ]),
+  );
+const observed = (results) => results.flatMap((result) => result.observations);
+
+test("X-G2a-2: 2000 pins are all reported and accepted by the provider", async () => {
+  const files = locks(8, 250);
+  await withFixture("rr-2000", files, async (root) => {
+    const { findings } = await scan(root, { files: Object.keys(files) });
+    gate(findings);
+    assert.equal(findings.pin.length, 2000);
+    assert.equal(findings.searchSpace.complete, true);
+    const results = assuranceProviderResult(findings);
+    assert.equal(observed(results).filter((o) => o.category === "pin").length, 2000);
+  });
+});
+
+for (const [label, files, omitted] of [
+  ["across 8 lockfiles", locks(8, 300), 352],
+  ["in one lockfile", locks(1, 3000), 952],
+]) {
+  test(`X-G2a-2: pins over the cap ${label} leave the search space capped`, async () => {
+    await withFixture("rr-over", files, async (root) => {
+      const { findings } = await scan(root, { files: Object.keys(files) });
+      gate(findings);
+      assert.equal(findings.summary.pins, 2048);
+      assert.equal(findings.summary.capped.pins, true);
+      assert.equal(findings.summary.capped.files, false);
+      assert.equal(findings.searchSpace.capped, true);
+      assert.equal(findings.searchSpace.complete, false);
+      assert.equal(findings.searchSpace.omittedCount, omitted);
+      // More records than one provider result holds are split, not refused.
+      const results = assuranceProviderResult(findings);
+      assert.equal(results.length, 2);
+      assert.equal(observed(results).length, findings.summary.records);
+    });
+  });
+}
+
+test("X-G2a-2: SBOM components over the projection bound are counted as omitted", async () => {
+  await withFixture("rr-big-sbom", { "bom.json": sbom(4100) }, async (root) => {
+    const { model, searchSpace } = await scanAssurance({ root, files: ["bom.json"] });
+    assert.equal(searchSpace.capped, true);
+    assert.equal(searchSpace.omittedCount, 4);
+    assert.equal(model.searchSpace.omittedCount, 4);
+  });
+});
+
+test("X-G2a-2: trimming for the pipeline gate is disclosed in the search space", async () => {
+  const files = locks(1, 100);
+  await withFixture("rr-fit", files, async (root) => {
+    const { model } = await scanAssurance({ root, files: Object.keys(files) });
+    const fitted = fitToGate(model, 500);
+    assert.ok(fitted.pin.length < 100);
+    assert.equal(fitted.searchSpace.capped, true);
+    assert.equal(fitted.searchSpace.complete, false);
+    assert.equal(fitted.searchSpace.omittedCount, model.summary.records - fitted.summary.records);
+  });
+});
+
+test("W21/lockfile-notes: local yarn, npm, uv and poetry entries are not pins", () => {
+  const yarn = textExtract(
+    "yarn.lock",
+    [
+      '"p@portal:../p::locator=root%40workspace%3A.":',
+      "  version: 0.0.0-use.local",
+      '"l@link:../l":',
+      "  version: 0.0.0-use.local",
+      '"v@file:./vendor/v":',
+      "  version: 1.0.0",
+      '"r@../r":',
+      '  version "1.0.0"',
+      '"ok@npm:^1.0.0":',
+      "  version: 1.2.3",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(pinsOf(yarn.records), ["ok@1.2.3"]);
+  assert.deepEqual(yarn.diagnostics, []);
+  const npm = jsonExtract("package-lock.json", {
+    lockfileVersion: 3,
+    packages: {
+      "packages/a": { name: "a", version: "1.0.0" },
+      "node_modules/a": { resolved: "packages/a", link: true },
+      "packages/a/node_modules/ok": { version: "2.0.0" },
+    },
+  });
+  assert.deepEqual(pinsOf(npm.records), ["ok@2.0.0"]);
+  const uv = textExtract(
+    "uv.lock",
+    '[[package]]\nname = "me"\nversion = "0.1.0"\nsource = { editable = "." }\n\n[[package]]\nname = "ok"\nversion = "1.0.0"\n',
+  );
+  assert.deepEqual(pinsOf(uv.records), ["ok@1.0.0"]);
+  const poetry = textExtract(
+    "poetry.lock",
+    '[[package]]\nname = "me"\nversion = "0.1.0"\n\n[package.source]\ntype = "directory"\nurl = "../me"\n\n[[package]]\nname = "ok"\nversion = "1.0.0"\n',
+  );
+  assert.deepEqual(pinsOf(poetry.records), ["ok@1.0.0"]);
+});
+
+test("W21/lockfile-notes: pnpm-lock packages are parsed for lockfile 5, 6 and 9", () => {
+  const { records, diagnostics } = textExtract(
+    "pnpm-lock.yaml",
+    [
+      "lockfileVersion: '9.0'",
+      "",
+      "importers:",
+      "",
+      "  .:",
+      "    dependencies: {}",
+      "",
+      "packages:",
+      "",
+      "  '@babel/core@7.24.0':",
+      "    resolution: {integrity: sha512-x}",
+      "",
+      "  lodash@4.17.21: {}",
+      "",
+      "  /express@4.18.2(supports-color@8.1.1):",
+      "    dev: false",
+      "",
+      "  /debug/4.3.4:",
+      "    dev: false",
+      "",
+      "  /@types/node/20.1.0_typescript@5.0.0:",
+      "    dev: false",
+      "",
+      "  local@file:packages/local:",
+      "    resolution: {directory: packages/local, type: directory}",
+      "",
+      "  g@https://codeload.github.com/o/g/tar.gz/abc:",
+      "    version: 1.0.0",
+      "",
+      "snapshots:",
+      "",
+      "  other@9.9.9: {}",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(pinsOf(records), [
+    "%40babel/core@7.24.0",
+    "lodash@4.17.21",
+    "express@4.18.2",
+    "debug@4.3.4",
+    "%40types/node@20.1.0",
+  ]);
+  assert.deepEqual(
+    sourcesOf(records).map((s) => s.host),
+    ["codeload.github.com"],
+  );
+  assert.deepEqual(diagnostics, []);
+});
+
+test("W21/lockfile-notes: an unreadable pnpm packages section is reported as unsupported", () => {
+  for (const body of [
+    "packages:\n\n  not a package key\n",
+    "packages:\n    a@1.0.0:\n",
+    "packages: {a@1.0.0: {}}\n",
+  ]) {
+    const { diagnostics } = textExtract("pnpm-lock.yaml", `lockfileVersion: '9.0'\n${body}`);
+    assert.deepEqual(
+      diagnostics.map((d) => [d.status, d.reason]),
+      [["unsupported", "UNRECOGNIZED_ENTRY"]],
+      body,
+    );
+  }
+});
+
+test("W19/docker-render-text: the rendered text names every compose file", () => {
+  const text = renderStack("repo", {
+    runtime: "Node",
+    language: "JavaScript",
+    framework: "none",
+    packageManager: "npm",
+    docker: true,
+  });
+  for (const name of [
+    "Dockerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yaml",
+    "compose.yml",
+  ]) {
+    assert.ok(text.includes(name), name);
   }
 });
