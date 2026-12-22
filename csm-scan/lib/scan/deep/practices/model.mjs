@@ -919,7 +919,8 @@ const ENV_VALUE_FLAGS = new Set(["-u", "-C", "--unset", "--chdir"]);
 
 // The command segments of a shell line, each as its words. Quotes, backslash
 // escapes, backticks and `$(...)` keep a word together, so no part of a value
-// can be taken for a separate word.
+// can be taken for a separate word. A `(...)` group is entered like a list, and
+// comments are dropped.
 function shellSegments(line) {
   const segments = [[]];
   let word = "";
@@ -939,9 +940,14 @@ function shellSegments(line) {
     } else if (char === '"' || char === "'" || char === "`") {
       quote = char;
       word += char;
+    } else if (depth === 0 && (char === ")" || (char === "(" && word === ""))) {
+      endWord();
+      segments.push([]);
     } else if (char === "(" || char === ")") {
-      depth = Math.max(0, depth + (char === "(" ? 1 : -1));
+      depth += char === "(" ? 1 : -1;
       word += char;
+    } else if (depth === 0 && char === "#" && word === "") {
+      while (index + 1 < line.length && line[index + 1] !== "\n") index++;
     } else if (depth === 0 && ";&|\n".includes(char)) {
       endWord();
       segments.push([]);
@@ -956,10 +962,12 @@ function shellSegments(line) {
 }
 
 // The program a hook line runs, or null when it only sets variables. A word
-// outside the closed vocabulary may itself be a secret, so it is redacted.
+// outside the closed vocabulary may itself be a secret, so it is redacted, and
+// the result is always a single token.
 function hookProgram(line) {
   for (const words of shellSegments(line)) {
     let index = 0;
+    while (words[index] === "{" || words[index] === "}" || words[index] === "!") index++;
     while (ASSIGNMENT_WORD.test(words[index] ?? "")) index++;
     if (words[index] === "env") {
       for (index++; index < words.length; index++) {
@@ -969,7 +977,10 @@ function hookProgram(line) {
     }
     const program = words[index];
     if (program === undefined || SHELL_SETUP_WORDS.has(program)) continue;
-    return HOOK_PROGRAMS.has(program) ? program : projectCommand(program);
+    if (HOOK_PROGRAMS.has(program)) return program;
+    // A quoted or substituted word can project to several tokens.
+    const projected = projectCommand(program);
+    return /\s/.test(projected) ? "[redacted]" : projected;
   }
   return null;
 }

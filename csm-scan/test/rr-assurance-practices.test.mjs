@@ -61,6 +61,19 @@ const RUN_LINES = [
   [`export PW=hunter${MARK}`, []],
   [`sekrit${MARK} --now`, ["[redacted]"]],
   [`https://user:hunter${MARK}@host.example/x`, ["[redacted]"]],
+  // A group is entered, and no program name ever holds whitespace.
+  [`(cd web && npm test)`, ["npm"]],
+  [`( npm test )`, ["npm"]],
+  [`(npm test)`, ["npm"]],
+  [`(PW=hunter${MARK} npm test)`, ["npm"]],
+  [`(cd packages/a && npm run lint) && npm test`, ["npm"]],
+  [`{ PW=hunter${MARK} npm test; }`, ["npm"]],
+  [`! PW=hunter${MARK} jest`, ["jest"]],
+  [`$(npm bin)/eslint x`, ["[redacted]"]],
+  [`$(go env GOPATH)/bin/golangci-lint run`, ["[redacted]"]],
+  [`\`npm bin\`/eslint .`, ["[redacted]"]],
+  [`npm"x ${MARK}" test`, ["[redacted]"]],
+  [`# set up (don't skip)\nnpm test`, ["npm"]],
 ];
 
 for (const [shape, lefthook] of Object.entries(HOOK_SHAPES)) {
