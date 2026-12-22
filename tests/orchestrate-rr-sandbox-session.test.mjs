@@ -183,10 +183,13 @@ test("B-01b: a string port is ledgered as an integer and an invalid port is not 
   assert.equal(result.status, "completed", JSON.stringify(result));
   assert.deepEqual(forwarded, [443]);
   assert.deepEqual(
-    result.egress.records.map((record) => [record.decision, record.targetPort]),
-    [["allowed", 443]],
+    result.egress.records.map((record) => [record.decision, record.targetPort]).toSorted(),
+    [
+      ["allowed", 443],
+      ["denied", 65535],
+    ],
   );
-  assert.ok(result.egress.decisions.some((item) => item.reasonCode === "invalid-target-port"));
+  assert.ok(result.egress.decisions.some((item) => item.reasonCode === "invalid-target"));
 });
 
 test("B-17: the default sandbox result carries a receipt orchestrate() accepts", async (t) => {

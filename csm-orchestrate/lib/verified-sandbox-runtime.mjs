@@ -15,6 +15,8 @@ import {
 } from "./egress-network.mjs";
 import {
   EGRESS_ANCHOR_TRUST_DOMAINS,
+  EGRESS_ERROR_REASONS,
+  EGRESS_LIMIT_REASONS,
   EgressPolicyError,
   createEgressBroker,
   createEgressBrokerListener,
@@ -64,6 +66,11 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // declares. The default keeps a policy-less invocation under periodic
 // attestation rather than silently skipping it.
 export const DEFAULT_REATTESTATION_CADENCE_MS = 60_000;
+
+// How long mediated requests still in flight when the session ends may take
+// before they are aborted, and how long the host publisher may take.
+export const DEFAULT_EGRESS_DRAIN_MS = 5_000;
+export const DEFAULT_PUBLISH_TIMEOUT_MS = 60_000;
 
 export function resolveReattestationCadenceMs(policy, fallback = null) {
   const cadence = policy?.attestation?.cadenceMs;
@@ -248,7 +255,17 @@ export function defaultEgressPolicy() {
 // non-HTTP upstream still injects its own `forward`.
 export function createHttpForward({ timeoutMs = null, maxBytes = null } = {}) {
   const cap = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : null;
-  return function httpForward({ target = {}, method = "GET", headers = {}, body = null, signal }) {
+  return function httpForward({
+    target = {},
+    method = "GET",
+    headers = {},
+    body = null,
+    signal,
+    maxResponseBytes = null,
+  }) {
+    // The smaller of the factory cap and what this request's rule still allows.
+    const limits = [cap, maxResponseBytes].filter((n) => Number.isInteger(n) && n >= 0);
+    const limit = limits.length > 0 ? Math.min(...limits) : null;
     const scheme = String(target.scheme ?? "https").toLowerCase();
     const transport = scheme === "http" ? http : https;
     const host = target.host;
@@ -268,8 +285,12 @@ export function createHttpForward({ timeoutMs = null, maxBytes = null } = {}) {
         let total = 0;
         res.on("data", (chunk) => {
           total += chunk.length;
-          if (cap !== null && total > cap) {
-            fail(new Error("egress forward response exceeds maxBytes"));
+          if (limit !== null && total > limit) {
+            fail(
+              Object.assign(new Error("egress forward response exceeds maxBytes"), {
+                code: EGRESS_LIMIT_REASONS.maxBytes,
+              }),
+            );
             res.destroy();
             req.destroy();
             return;
@@ -286,8 +307,16 @@ export function createHttpForward({ timeoutMs = null, maxBytes = null } = {}) {
           });
         });
         res.on("error", fail);
+        res.on("close", () => fail(new Error("egress forward response ended early")));
       });
       req.on("error", fail);
+      // A protocol switch or a tunnel is never a response: without a listener
+      // the exchange would not settle and would go unrecorded.
+      for (const event of ["upgrade", "connect"])
+        req.on(event, (_res, socket) => {
+          fail(new Error(`egress forward refused an HTTP ${event} reply`));
+          socket.destroy();
+        });
       if (timeoutMs)
         req.setTimeout(timeoutMs, () => req.destroy(new Error("egress forward timeout")));
       if (body !== null && body !== undefined) req.write(body);
@@ -309,15 +338,6 @@ async function collectDropsWithRetry(provider, options, poll = null) {
     if (attempt < attempts - 1 && delayMs > 0) await delay(delayMs);
   }
   return last;
-}
-
-// The broker ledger needs an integer port, so a decimal-string port from the
-// worker is converted and anything else is refused before it can be forwarded.
-function normalizeEgressTarget(target) {
-  const raw = target?.port;
-  const port = typeof raw === "string" && /^[0-9]{1,5}$/.test(raw) ? Number(raw) : raw;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return { ...target, port };
 }
 
 const sessionError = (failureClass, code, message) => ({ class: failureClass, code, message });
@@ -414,13 +434,11 @@ export function createDefaultSandboxExecutor() {
           return null;
         }
         if (message?.type === "egress") {
-          const target = normalizeEgressTarget(message.target);
-          const handled = target
-            ? await listener.handle(
-                { target, headers: message.headers ?? {}, body: message.body ?? null },
-                meta,
-              )
-            : { decision: "denied", reasonCode: "invalid-target-port" };
+          // The broker types the target, so a refusal gets its ledger row too.
+          const handled = await listener.handle(
+            { target: message.target, headers: message.headers ?? {}, body: message.body ?? null },
+            meta,
+          );
           decisions.push({
             id: message.id ?? null,
             decision: handled.decision,
@@ -452,25 +470,108 @@ export function createDefaultSandboxExecutor() {
 // The sandbox worker has no host mount, so it cannot produce artifacts itself,
 // and refs it claims are not forwarded. A host-supplied `publishOutput` turns
 // its output into artifacts; orchestrate() still validates every ref it returns.
-async function publishSandboxResult(publishOutput, request, result) {
+async function publishSandboxResult(publishOutput, request, result, { signal, timeoutMs }) {
+  // Raced as well as signalled: a publisher that ignores the signal must not
+  // hold the run and its container open.
+  const expiry = AbortSignal.timeout(timeoutMs);
+  const stopped = signal ? AbortSignal.any([signal, expiry]) : expiry;
+  let onStop = null;
+  const stop = new Promise((_resolve, reject) => {
+    onStop = () => {
+      const why = expiry.aborted ? `did not settle within ${timeoutMs}ms` : "was aborted";
+      reject(new Error(`publishOutput ${why}`));
+    };
+    if (stopped.aborted) onStop();
+    else stopped.addEventListener("abort", onStop, { once: true });
+  });
+  stop.catch(() => undefined);
+  // AbortSignal.timeout does not keep the process alive by itself.
+  const hold = setInterval(() => {}, 1_000);
   try {
-    const published = await publishOutput({ request, output: result.output ?? null });
+    const publishing = stopped.aborted
+      ? stop
+      : publishOutput({ request, output: result.output ?? null, signal: stopped });
+    const published = await Promise.race([publishing, stop]);
     const { outputArtifactRefs = [], evidence = [] } = published ?? {};
     if (!published || !Array.isArray(outputArtifactRefs) || !Array.isArray(evidence))
       throw new TypeError("publishOutput must return outputArtifactRefs/evidence arrays");
     return { ...result, outputArtifactRefs, evidence };
   } catch (error) {
-    const { childReceipt: _unpublished, ...rest } = result;
-    return {
-      ...rest,
-      status: "failed",
-      failure: sessionError(
+    return failedSandboxResult(
+      result,
+      sessionError(
         "infrastructure",
         "sandbox-publication-failed",
         `sandbox output publication failed: ${String(error?.message ?? error)}`,
       ),
-    };
+    );
+  } finally {
+    clearInterval(hold);
+    stopped.removeEventListener("abort", onStop);
   }
+}
+
+// A failed result carries no receipt.
+function failedSandboxResult(result, failure) {
+  const { childReceipt: _withdrawn, ...rest } = result;
+  return { ...rest, status: "failed", failure };
+}
+
+async function settlesWithin(promise, ms) {
+  let timer = null;
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([promise.then(() => true), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Tracks the mediated requests of one invocation, so that each one has written
+// its ledger row before the ledger is read.
+function trackListener(listener) {
+  const inFlight = new Set();
+  const abortInFlight = new AbortController();
+  let closed = false;
+  let failure = null;
+  return {
+    get failure() {
+      return failure;
+    },
+    async handle(request, meta) {
+      // A listener that cannot be told to stop is not called after the close.
+      if (closed && listener.acceptsSignal !== true)
+        return { decision: "denied", reasonCode: EGRESS_ERROR_REASONS.sessionClosed };
+      const signal = closed ? AbortSignal.abort() : abortInFlight.signal;
+      const handled = (async () => listener.handle(request, meta, { signal }))();
+      inFlight.add(handled);
+      try {
+        return await handled;
+      } catch (error) {
+        failure ??= error;
+        throw error;
+      } finally {
+        inFlight.delete(handled);
+      }
+    },
+    // Refuses new requests, waits `boundMs` for those in flight, then aborts
+    // them. Throws if one still has not settled: its row may be missing.
+    async drain(boundMs, relayIdle = null) {
+      closed = true;
+      const idle = async () => {
+        await relayIdle?.();
+        while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+      };
+      if (await settlesWithin(idle(), boundMs)) return;
+      abortInFlight.abort();
+      if (await settlesWithin(idle(), boundMs)) return;
+      throw Object.assign(new Error("mediated egress requests did not settle after the session"), {
+        code: "egress-drain-incomplete",
+      });
+    },
+  };
 }
 
 // T003: the live runtime. `provider`/`egressEnforcer` may be injected (tests);
@@ -528,14 +629,16 @@ export function createLiveVerifiedSandboxRuntime({
         policyDigest: request.egressPolicyDigest ?? base.policyDigest ?? null,
         credentials: request.egressCredentials ?? base.credentials ?? {},
       });
-      const listener = createEgressBrokerListener({
-        broker,
-        forward:
-          forward ??
-          (() => {
-            throw new Error("egress forward transport is required");
-          }),
-      });
+      const listener = trackListener(
+        createEgressBrokerListener({
+          broker,
+          forward:
+            forward ??
+            (() => {
+              throw new Error("egress forward transport is required");
+            }),
+        }),
+      );
       const relayEnabled = request.egressRelay ?? base.egressRelay ?? false;
       if (!relayEnabled) return { broker, listener, ledger };
       const relayHost =
@@ -571,6 +674,8 @@ export function createLiveVerifiedSandboxRuntime({
       let ledger = null;
       let relay = null;
       let monitor = null;
+      let tracked = null;
+      const drainMs = base.egressDrainTimeoutMs ?? DEFAULT_EGRESS_DRAIN_MS;
       let result;
       let failure = null;
       // Drift aborts the executor, so a worker that could not be killed does not
@@ -584,6 +689,11 @@ export function createLiveVerifiedSandboxRuntime({
           listener = composed?.listener ?? null;
           ledger = composed?.ledger ?? null;
           relay = composed?.relay ?? null;
+          // The default composition is already tracked (its relay shares it); an
+          // injected one is wrapped here.
+          if (listener)
+            tracked = typeof listener.drain === "function" ? listener : trackListener(listener);
+          listener = tracked;
         }
         const baseEgress = request.egress ?? base.egress ?? null;
         const egressConfig =
@@ -635,10 +745,24 @@ export function createLiveVerifiedSandboxRuntime({
             signal: executorSignal,
           });
         } catch (error) {
+          // The rows are still written; the executor's error is the outcome.
+          await tracked?.drain(drainMs, relay?.idle).catch(() => undefined);
           throw reattestationFailure(monitor?.snapshots?.().at(-1) ?? null) ?? error;
         }
+        // A worker can report `done` with a mediated request still in flight.
+        await tracked?.drain(drainMs, relay?.idle);
         const drift = reattestationFailure(monitor?.snapshots?.().at(-1) ?? null);
         if (drift) throw drift;
+        // A request that failed (for example to be recorded) fails the run.
+        if (tracked?.failure && result?.status === "completed")
+          result = failedSandboxResult(
+            result,
+            sessionError(
+              "policy",
+              "sandbox-broker-error",
+              `mediation failed: ${String(tracked.failure?.message ?? tracked.failure)}`,
+            ),
+          );
         let dropCapture = null;
         if (broker && typeof activeProvider.collectDrops === "function")
           dropCapture = await collectDropsWithRetry(
@@ -706,7 +830,10 @@ export function createLiveVerifiedSandboxRuntime({
           };
         // Last, so that a run refused by any gate above publishes nothing.
         if (base.publishOutput && result?.status === "completed")
-          result = await publishSandboxResult(base.publishOutput, request, result);
+          result = await publishSandboxResult(base.publishOutput, request, result, {
+            signal: executorSignal,
+            timeoutMs: base.publishTimeoutMs ?? DEFAULT_PUBLISH_TIMEOUT_MS,
+          });
         return result;
       } catch (error) {
         failure = error;
@@ -836,6 +963,8 @@ export function createVerifiedSandboxRuntime(config = {}) {
     sandboxExecutor,
     workerSource: config.workerSource ?? null,
     publishOutput: config.publishOutput ?? null,
+    publishTimeoutMs: config.publishTimeoutMs ?? null,
+    egressDrainTimeoutMs: config.egressDrainTimeoutMs ?? null,
     credentials: config.credentials ?? {},
     policyDigest: config.policyDigest ?? digest(policy),
     ledgerFactory,

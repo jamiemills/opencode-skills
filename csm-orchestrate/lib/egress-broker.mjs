@@ -246,6 +246,8 @@ export const EGRESS_ERROR_REASONS = Object.freeze({
   queueOverflow: "queue-overflow",
   invalidTarget: "invalid-target",
   unauthorizedPeer: "unauthorized-peer",
+  // The sandbox session ended before the exchange did.
+  sessionClosed: "session-closed",
 });
 
 const MAX_RELAY_BUFFER_BYTES = 1_048_576;
@@ -976,7 +978,10 @@ export function createEgressBrokerListener({
   if (typeof forward !== "function")
     throw new EgressPolicyError("egress broker listener requires a forward function");
   return {
-    async handle(request = {}, meta = {}) {
+    // `handle` honours `signal`: once aborted nothing more is forwarded, and an
+    // exchange in flight ends at once. Either way it still writes its row.
+    acceptsSignal: true,
+    async handle(request = {}, meta = {}, { signal = null } = {}) {
       const rawTarget = request.target ?? request;
       const normalized = normalizeEgressTarget(rawTarget);
       const requested = request.headers ?? {};
@@ -1003,6 +1008,7 @@ export function createEgressBrokerListener({
       const maxBytes = finiteNonNegative(decided.limits?.maxBytes);
       if (maxBytes !== null && requestBytes > maxBytes)
         return deny(refuse(EGRESS_LIMIT_REASONS.maxBytes, decided));
+      if (signal?.aborted) return deny(refuse(EGRESS_ERROR_REASONS.sessionClosed, decided));
 
       const budgetMs = finiteNonNegative(decided.limits?.timeoutMs);
       const controller = new AbortController();
@@ -1020,6 +1026,18 @@ export function createEgressBrokerListener({
           }, budgetMs);
         });
       }
+      let onClose = null;
+      let closed = null;
+      if (signal) {
+        closed = new Promise((_resolve, reject) => {
+          onClose = () => {
+            controller.abort();
+            reject(new Error(EGRESS_ERROR_REASONS.sessionClosed));
+          };
+          signal.addEventListener("abort", onClose, { once: true });
+        });
+        closed.catch(() => undefined);
+      }
       const headers = outboundHeaders(requested, decided.injection, body, requestBytes);
       const startedAt = now();
       let upstream = null;
@@ -1032,15 +1050,22 @@ export function createEgressBrokerListener({
           maxResponseBytes: maxBytes === null ? null : maxBytes - requestBytes,
           signal: controller.signal,
         });
-        upstream = await (expired ? Promise.race([sent, expired]) : sent);
-      } catch {
-        if (!timedOut)
-          return deny(refuse(EGRESS_ERROR_REASONS.forwardError, decided), {
+        upstream = await Promise.race([sent, expired, closed].filter(Boolean));
+      } catch (error) {
+        if (!timedOut) {
+          // A transport that stops at its own response cap reports the limit.
+          let reason = EGRESS_ERROR_REASONS.forwardError;
+          if (signal?.aborted) reason = EGRESS_ERROR_REASONS.sessionClosed;
+          else if (error?.code === EGRESS_LIMIT_REASONS.maxBytes)
+            reason = EGRESS_LIMIT_REASONS.maxBytes;
+          return deny(refuse(reason, decided), {
             elapsedMs: Math.max(0, now() - startedAt),
-            error: EGRESS_ERROR_REASONS.forwardError,
+            error: reason,
           });
+        }
       } finally {
         if (timer) clearTimeout(timer);
+        if (onClose) signal.removeEventListener("abort", onClose);
       }
       const elapsedMs = Math.max(0, now() - startedAt);
       if (timedOut) return deny(refuse(EGRESS_LIMIT_REASONS.timeoutMs, decided), { elapsedMs });
@@ -1104,6 +1129,8 @@ export function createEgressBrokerRelayServer({
     throw new EgressPolicyError("egress relay server requires a listener with handle");
   const connections = new Set();
   const peers = [];
+  // Requests received and not yet answered, including those still queued.
+  const unanswered = new Set();
   let authLine = null;
   const server = net.createServer((socket) => {
     if (connections.size >= MAX_RELAY_CONNECTIONS) {
@@ -1216,6 +1243,9 @@ export function createEgressBrokerRelayServer({
           .finally(() => {
             pending -= 1;
           });
+        const answered = chain;
+        unanswered.add(answered);
+        void answered.finally(() => unanswered.delete(answered));
       }
     });
     socket.on("error", () => undefined);
@@ -1237,10 +1267,16 @@ export function createEgressBrokerRelayServer({
         meta,
         connections: peers,
         authToken,
+        idle: async () => {
+          while (unanswered.size > 0) await Promise.allSettled([...unanswered]);
+        },
+        // Open connections are dropped: `server.close` alone would wait for a
+        // peer that never hangs up.
         close: () =>
           new Promise((done) => {
             relayTokens.delete(tokenKey);
             server.close(() => done());
+            for (const socket of connections) socket.destroy();
           }),
       });
     });
