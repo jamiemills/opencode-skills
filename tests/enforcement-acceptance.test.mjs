@@ -825,20 +825,21 @@ async function approveNode({ phase, node, childRunId }) {
 async function runFailingOrchestrate() {
   const runId = "run-acceptance-failclosed";
   const host = failingHost();
-  const reviewArtifactRoot = await mkdtemp(join(tmpdir(), "csm-acceptance-review-"));
   const schemaRegistry = await loadSchemaRegistry();
-  return orchestrate({
-    approach: approachFor(runId),
-    runId,
-    host,
-    capabilities: await trustedCapabilities(),
-    signals: APPROACH_SIGNALS,
-    approvals: approveNode,
-    now: NOW,
-    cursorStore: memoryCursorStore(),
-    schemaRegistry,
-    artifactResolver: createArtifactResolver({ root: reviewArtifactRoot, schemaRegistry }),
-    childArtifactResolver: host.artifactResolver,
-    retryBackoffMs: 0,
-  });
+  return withTempDir("csm-acceptance-review-", async (reviewArtifactRoot) =>
+    orchestrate({
+      approach: approachFor(runId),
+      runId,
+      host,
+      capabilities: await trustedCapabilities(),
+      signals: APPROACH_SIGNALS,
+      approvals: approveNode,
+      now: NOW,
+      cursorStore: memoryCursorStore(),
+      schemaRegistry,
+      artifactResolver: createArtifactResolver({ root: reviewArtifactRoot, schemaRegistry }),
+      childArtifactResolver: host.artifactResolver,
+      retryBackoffMs: 0,
+    }),
+  );
 }
