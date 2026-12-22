@@ -75,6 +75,19 @@ effort elsewhere). A record whose line would be too large is **truncated with a
 `## logs/` class in `.agents/README.md`; runtime traces live at the repo-root
 `.agents/logs/` (kept out of version control by `.gitignore`, not cloned).
 
+Redaction is pattern-based and best effort: a safety net, not a licence to pass
+secrets to the trace log. It covers `name=value` and `name: value` assignments
+(including `pwd`), secret flags and their values (also as neighbouring array
+elements), `Authorization` and `Bearer` credentials, and `Cookie`/`Set-Cookie`
+headers and `cookies` fields, in plain text and in JSON-escaped text. It errs
+towards redacting too much: a value or header can take a harmless neighbouring
+line that is joined to it by an escaped newline. Shapes it is known not to catch
+include a YAML sequence or mapping that puts a flag or name and its value on
+separate lines, Ruby hash rockets, JSON encoded three or more times, a name
+that directly follows an unusual escape (`\u000a`, `%0A`, a colour code), a
+`--token \` line continuation, and a second secret after an unspaced `|` that
+follows a bare value. Callers must keep credentials out of trace fields.
+
 > **Legacy location — no loss, never auto-deleted.** Before this default moved
 > to the repo root, traces were written to
 > `<git-common-dir>/csm/logs/trace.jsonl`, and an earlier design wrote per-run
@@ -151,6 +164,13 @@ registry entries whose path no longer exists.
 A lane that has not started is refused with "has no landed work of its own
 (not started)". The stale-resource sweep run by `create` leaves temporary
 directories alone, and `prune` skips and `nuke` refusals are traced too.
+
+`nuke` refuses a worktree of the slug that is not on `wt/<slug>` (detached HEAD,
+a bisect, a stopped rebase, or another branch) and traces the refusal as
+`nuke-refuse`; `--force` removes it, unsaved work included. Deleting only a
+leftover branch is reported and traced as `nuke-branch`, not as a removed
+worktree. `create` puts the worktree in `--dir`, else in `--managed-root`, else
+in `~/csm-wt`.
 
 ## Enforcement
 
