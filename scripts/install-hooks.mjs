@@ -16,12 +16,18 @@ import { normalizeHookShim } from "./lib/hook-shim.mjs";
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const hooksDir = path.join(root, "scripts", "hooks");
 
-function run(cmd, args, opts = {}) {
-  return execFileSync(cmd, args, { cwd: root, stdio: "inherit", ...opts });
+// A pnpm-workspace.yaml in a parent directory (e.g. $HOME) would otherwise
+// capture these calls and install into that directory instead of this checkout.
+function pnpm(args) {
+  return execFileSync("pnpm", args, {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, NPM_CONFIG_WORKSPACE_DIR: root },
+  });
 }
 
 function uninstall() {
-  run("pnpm", ["exec", "lefthook", "uninstall"], { stdio: "inherit" });
+  pnpm(["exec", "lefthook", "uninstall"]);
   try {
     execFileSync("git", ["config", "--unset", "core.hooksPath"], { cwd: root });
   } catch {
@@ -36,11 +42,11 @@ if (process.argv.includes("--uninstall")) {
   process.exit(0);
 }
 
-run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]);
+pnpm(["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-workspace"]);
 
 execFileSync("git", ["config", "core.hooksPath", "scripts/hooks"], { cwd: root });
 
-run("pnpm", ["exec", "lefthook", "install", "--force"]);
+pnpm(["exec", "lefthook", "install", "--force"]);
 
 // L14: lefthook's generated shim embeds the local pnpm-store absolute path
 // (user home + version-pinned layout). Normalize the committed copy to the
@@ -70,7 +76,7 @@ const active = execFileSync("git", ["config", "core.hooksPath"], {
   cwd: root,
 }).trim();
 console.log(`install-hooks: core.hooksPath = ${active}`);
-run("pnpm", ["exec", "lefthook", "validate"]);
+pnpm(["exec", "lefthook", "validate"]);
 console.log(
   "install-hooks: lefthook pre-commit gate active (uninstall: node scripts/install-hooks.mjs --uninstall)",
 );

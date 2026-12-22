@@ -74,7 +74,8 @@ analyze: lint check ## analyzers: lint + conformance gate
 
 test-hooks: ## lefthook/pre-commit test suites (integration + hermetic shim normalization)
 	node --test scripts/hooks/test/pre-commit.test.mjs \
-	  scripts/hooks/test/hook-shim.test.mjs
+	  scripts/hooks/test/hook-shim.test.mjs \
+	  scripts/hooks/test/install-hooks.test.mjs
 
 test-policy: ## workflow/release/toolchain trigger-policy suites (CI gate guardrails)
 	node --test --test-concurrency=1 tests/workflow-trigger-policy.test.mjs \
