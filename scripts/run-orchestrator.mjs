@@ -190,19 +190,6 @@ async function loadVerifiedSandboxConfig(configPath) {
   return config;
 }
 
-// Why a sandbox run without a publisher failed, in the operator's terms. A ready
-// runtime (`invoke`) owns its publisher, so nothing is claimed about it.
-export function sandboxNoArtifactsHint(reason, config) {
-  if (reason !== "no-artifacts" || config?.enabled !== true) return null;
-  if (typeof config.invoke === "function" || typeof config.publishOutput === "function")
-    return null;
-  return (
-    "no-artifacts: the --verified-sandbox config has no publishOutput, and the sandbox produces " +
-    "no artifacts itself. Supply publishOutput({ request, output }) -> { outputArtifactRefs, " +
-    "evidence } from an .mjs config; a .json config cannot supply it."
-  );
-}
-
 // T009: optional Jev typed-decision opt-in. The layer is dormant by default:
 // with no --use-jev flag and no request/2 decision block, no provider registry
 // is consulted and no adapter is constructed. --use-jev forces live mode; a
@@ -1257,8 +1244,6 @@ async function realMode() {
     console.log("reason:", result.reason ?? "none");
     console.log("evidence:", evidenceDir);
     if (result.reason === "unhandled-exception") await reportCrash(telemetryEmitter);
-    const hint = sandboxNoArtifactsHint(result.reason, verifiedSandboxConfig);
-    if (hint) console.error(hint);
     return SUCCESSFUL_OUTCOMES.has(result.receipt.outcome.status) ? 0 : 1;
   } finally {
     await lease.release();

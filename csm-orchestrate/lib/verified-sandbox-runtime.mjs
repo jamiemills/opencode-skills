@@ -393,8 +393,10 @@ function sandboxChildReceipt(request, output) {
 // `{type:"egress", ...}` session path remains supported for callers that did
 // not enable the relay. A caller may inject `sandboxExecutor` for another
 // contract.
+const defaultExecutors = new WeakSet();
+
 export function createDefaultSandboxExecutor() {
-  return async function defaultSandboxExecutor({
+  const executor = async function defaultSandboxExecutor({
     request = {},
     worker = null,
     provider = null,
@@ -464,6 +466,27 @@ export function createDefaultSandboxExecutor() {
       egress: { decisions },
       ...(childReceipt ? { childReceipt } : {}),
     };
+  };
+  defaultExecutors.add(executor);
+  return executor;
+}
+
+// orchestrate() accepts no invocation without artifact refs, and the default
+// executor makes none: say what is missing instead of leaving the gate's generic
+// refusal. Other callers of invoke() (an executor adapter, which passes its
+// descriptor, or a caller with no invocation schema) take the raw output.
+function unpublishedSandboxResult(result) {
+  const { childReceipt: _withdrawn, ...rest } = result;
+  return {
+    ...rest,
+    status: "incomplete",
+    failure: sessionError(
+      "missing",
+      "no-artifacts",
+      "no child artifacts were supplied: the verified sandbox produces none itself. Supply " +
+        "publishOutput({ request, output, signal }) -> { outputArtifactRefs, evidence } from an " +
+        ".mjs config; a .json config cannot supply it.",
+    ),
   };
 }
 
@@ -661,7 +684,7 @@ export function createLiveVerifiedSandboxRuntime({
       return { broker, listener, ledger, relay };
     });
   return Object.freeze({
-    async invoke({ request = {}, emitEgress = null } = {}, { signal } = {}) {
+    async invoke({ request = {}, emitEgress = null, descriptor = null } = {}, { signal } = {}) {
       const sandboxExecutor = request.sandboxExecutor ?? base.sandboxExecutor ?? null;
       if (typeof sandboxExecutor !== "function")
         throw new TypeError("verified-sandbox invocation requires request.sandboxExecutor");
@@ -834,6 +857,13 @@ export function createLiveVerifiedSandboxRuntime({
             signal: executorSignal,
             timeoutMs: base.publishTimeoutMs ?? DEFAULT_PUBLISH_TIMEOUT_MS,
           });
+        else if (
+          result?.status === "completed" &&
+          defaultExecutors.has(sandboxExecutor) &&
+          !descriptor &&
+          request.schema?.startsWith("csm-orchestrate-invocation/")
+        )
+          result = unpublishedSandboxResult(result);
         return result;
       } catch (error) {
         failure = error;

@@ -271,16 +271,7 @@ test("X-C-1: the driver behaves the same through a symlinked checkout path", asy
   });
 });
 
-test("B-17: the driver says why a sandbox run without a publisher has no artifacts", async () => {
-  const { sandboxNoArtifactsHint } = await import("../scripts/run-orchestrator.mjs");
-  const config = { enabled: true, workerSource: "x" };
-  assert.match(sandboxNoArtifactsHint("no-artifacts", config), /publishOutput.*\.mjs.*\.json/s);
-  assert.equal(sandboxNoArtifactsHint("tests-failed", config), null);
-  assert.equal(sandboxNoArtifactsHint("no-artifacts", null), null);
-  assert.equal(
-    sandboxNoArtifactsHint("no-artifacts", { ...config, publishOutput: async () => ({}) }),
-    null,
-  );
+test("B-17: the driver usage states how a sandbox run gets its artifacts", async () => {
   const usage = await runDriver(repoRoot, []);
   assert.match(usage.stderr, /publishOutput.*\.mjs.*no-artifacts/);
 });

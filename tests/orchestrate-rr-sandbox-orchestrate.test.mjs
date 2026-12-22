@@ -261,4 +261,9 @@ test("B-17: without a host publisher the sandbox run is not accepted", async (t)
   assert.equal(result.outcome.accepted, false);
   // Not child-identity-mismatch: the run reaches artifact reconciliation.
   assert.equal(result.reason, "no-artifacts", events.join(","));
+  // The run says why, to API callers as well as to the driver.
+  assert.match(
+    JSON.stringify(result),
+    /publishOutput\(\{ request, output, signal \}\).*\.mjs config.*\.json config cannot supply it/,
+  );
 });
