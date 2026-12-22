@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertPathWithinRoot, createArtifactResolver } from "../lib/artifact-resolver/index.mjs";
 import { loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
+import {
+  DECLARED_DIGEST_SCHEMAS,
+  descriptorDigest,
+  digestBytes,
+} from "../lib/digest-taxonomy/index.mjs";
 import { digest } from "../lib/schema-runtime/index.mjs";
 
 const schemaRegistry = await loadSchemaRegistry();
@@ -157,4 +162,87 @@ test("rejects empty and mixed-owner JSONL while allowing an ownerless journal", 
   const result = await ownershipResolver().resolve("ownerless.jsonl");
   assert.equal(result.status, "resolved");
   assert.equal(result.owner, null);
+});
+
+// W04/browse-evidence-resolver: `digest` is browse evidence's own declared field.
+async function browseRoot(t, overrides = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "csm-resolver-browse-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.from("captured page");
+  await mkdir(join(root, "artifacts"));
+  await writeFile(join(root, "artifacts", "capture.txt"), bytes);
+  const body = {
+    schema: "csm-browse-evidence/1",
+    evidenceId: "evidence-capture-test",
+    runId: "run-native-browse",
+    owner: "csm-browse",
+    kind: "dom",
+    path: "artifacts/capture.txt",
+    digest: digestBytes(bytes),
+    bytes: bytes.length,
+    contentType: "text/plain",
+    capturedAt: "2026-08-31T00:00:00.000Z",
+    metadata: {},
+    binaryAcknowledged: false,
+    sourceDigest: digestBytes(Buffer.from("source")),
+    ...overrides,
+  };
+  const record = { ...body, descriptorDigest: descriptorDigest(body) };
+  const schemaRegistry = await loadSchemaRegistry();
+  const resolve = async (value = record) => {
+    await writeFile(join(root, "evidence.json"), JSON.stringify(value));
+    return createArtifactResolver({ root, schemaRegistry }).resolve("evidence.json", {
+      expectedOwner: "csm-browse",
+    });
+  };
+  return { root, record, resolve, schemaRegistry };
+}
+
+test("W04: schema-valid browse evidence resolves and its digest is verified", async (t) => {
+  const { record, resolve, schemaRegistry } = await browseRoot(t);
+  assert.ok(schemaRegistry.validate("csm-browse-evidence/1", record).valid);
+  const result = await resolve();
+  assert.equal(result.status, "resolved", `${result.code} ${result.message}`);
+  assert.equal(result.value.digest, record.digest);
+});
+
+test("W04: tampered browse evidence is refused", async (t) => {
+  const { root, record, resolve } = await browseRoot(t);
+  const other = digestBytes(Buffer.from("something else"));
+  assert.equal((await resolve({ ...record, digest: other })).code, "descriptor-digest-mismatch");
+  // Re-signed descriptors are still checked against the evidence bytes.
+  for (const change of [{ digest: other }, { bytes: record.bytes + 1 }]) {
+    const { descriptorDigest: _old, ...body } = { ...record, ...change };
+    const resigned = { ...body, descriptorDigest: descriptorDigest(body) };
+    assert.equal((await resolve(resigned)).code, "digest-mismatch");
+  }
+  await writeFile(join(root, "artifacts", "capture.txt"), "captured pagf");
+  assert.equal((await resolve()).code, "digest-mismatch");
+  await rm(join(root, "artifacts", "capture.txt"));
+  assert.equal((await resolve()).code, "missing");
+});
+
+test("W04: an undeclared top-level digest stays an ambiguous legacy digest", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "csm-resolver-undeclared-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { resolve: _unused, record } = await browseRoot(t);
+  await writeFile(
+    join(root, "artifact.json"),
+    JSON.stringify({ schema: "csm-artifact/1", digest: record.digest }),
+  );
+  const result = await createArtifactResolver({
+    root,
+    schemaRegistry: await loadSchemaRegistry(),
+  }).resolve("artifact.json");
+  assert.equal(result.code, "ambiguous-legacy-digest");
+});
+
+test("W04: the accepted digest field is declared by the record's registered schema", async () => {
+  const registry = await loadSchemaRegistry();
+  for (const id of DECLARED_DIGEST_SCHEMAS) {
+    const [name, revision] = id.split("/");
+    const { schemaPath } = registry.resolve(name, Number(revision));
+    const schema = JSON.parse(await readFile(new URL(`../${schemaPath}`, import.meta.url), "utf8"));
+    assert.ok(schema.properties.digest, id);
+  }
 });
