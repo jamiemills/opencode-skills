@@ -1,18 +1,39 @@
 "use strict";
 
 import { createHmac } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  truncateSync,
+} from "node:fs";
 import net from "node:net";
 import { posix } from "node:path";
 import { digest } from "../../lib/schema-runtime/index.mjs";
 
 function durableAppend(filePath, line) {
   appendFileSync(filePath, line, { mode: 0o600 });
+  syncFile(filePath);
+}
+
+function syncFile(filePath) {
   const fd = openSync(filePath, "r+");
   try {
     fsyncSync(fd);
   } finally {
     closeSync(fd);
+  }
+}
+
+function isCompleteJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -486,13 +507,16 @@ export function createEgressLedger({
   const records = [];
   // Durability: reload and re-verify an existing on-disk chain before appending.
   if (filePath && existsSync(filePath)) {
-    const lines = readFileSync(filePath, "utf8").split("\n");
-    // A trailing element without a newline is a torn write; drop it and let the
-    // remaining prefix re-verify. A malformed interior line is fail-closed.
+    const content = readFileSync(filePath);
+    const lines = content.toString("utf8").split("\n");
+    // A trailing element without a newline is a torn write. A partial record is
+    // cut from the file once the prefix has verified, so the next append cannot
+    // be concatenated onto it; a whole record that only lost its newline is
+    // kept and verified with the rest. A malformed interior line is fail-closed.
     const trailing = lines.pop();
-    if (trailing && trailing.trim().length > 0) {
-      // torn tail: recover the clean prefix
-    }
+    const unterminated = trailing.length > 0;
+    const wholeRecord = unterminated && isCompleteJson(trailing);
+    if (wholeRecord) lines.push(trailing);
     const loaded = [];
     for (const [index, line] of lines.entries()) {
       if (!line.trim()) continue;
@@ -526,6 +550,11 @@ export function createEgressLedger({
         throw new EgressPolicyError(
           "existing egress chain head does not match the external anchor",
         );
+    }
+    if (wholeRecord) durableAppend(filePath, "\n");
+    else if (unterminated) {
+      truncateSync(filePath, content.lastIndexOf("\n") + 1);
+      syncFile(filePath);
     }
     records.push(...loaded);
   }
