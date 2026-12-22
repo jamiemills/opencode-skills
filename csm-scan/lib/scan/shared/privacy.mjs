@@ -173,6 +173,120 @@ export function assertLegacyPrivacySafe(value) {
   return value;
 }
 
+// F-02: span redaction for the persisted NORMS.json artifact. Unlike the render
+// redactors it keeps ordinary text (labels, scoped names, long diagrams) and
+// replaces only secret, email, URL-credential and absolute-path spans.
+const global = (re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+
+const ABSOLUTE_PATH_SPANS = Object.freeze(
+  [POSIX_DOUBLE_SLASH, UNC_PATH, WINDOWS_ABSOLUTE, POSIX_ABSOLUTE].map((re) => [
+    global(re),
+    // The patterns consume the boundary character before the path; keep it.
+    (match) => `${/^[\s"'=(]/.test(match) ? match[0] : ""}[redacted]`,
+  ]),
+);
+
+const redacted = () => "[redacted]";
+
+const SECRET_SPANS = Object.freeze([
+  [
+    /-----BEGIN[ ](?:[A-Z]+ )?PRIVATE[ ]KEY-----[\s\S]*?(?:-----END[ ](?:[A-Z]+ )?PRIVATE[ ]KEY-----|$)/g,
+    redacted,
+  ],
+  // URL userinfo (password or bare token), then query and fragment.
+  [/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/?#"'<>\\]+@/gi, (_match, scheme) => scheme],
+  [/\b(https?:\/\/[^\s"'<>?#)\]`]+)[?#][^\s"'<>)\]`]*/gi, (_match, base) => base],
+  // `git@host:` is a transport user, not a person; `name@2x.png` is an asset.
+  [
+    /(?<![A-Za-z0-9._%+-])(?!git@[A-Za-z0-9.-]+:)[A-Za-z0-9._%+-]+@(?!\d+x\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+    redacted,
+  ],
+  [global(SECRET), redacted],
+  // Unanchored token shapes: file names glue `_suffix` onto a token.
+  [
+    /(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})/g,
+    redacted,
+  ],
+  // "Basic Auth URL" is covered by the userinfo rule; its `[^:]+` spans prose.
+  ...SECRET_TOKEN_FAMILIES.filter(({ name }) => name !== "Basic Auth URL").map(({ re }) => [
+    global(re),
+    redacted,
+  ]),
+]);
+
+const ARTIFACT_SPANS = Object.freeze([...SECRET_SPANS, ...ABSOLUTE_PATH_SPANS]);
+
+function replaceSpans(text, spans) {
+  let result = text;
+  for (const [pattern, replacement] of spans) result = result.replace(pattern, replacement);
+  return result;
+}
+
+function mapStrings(value, mapText, { dropKeys, mapKeys }) {
+  if (typeof value === "string") return mapText(value);
+  if (Array.isArray(value))
+    return value.map((entry) => mapStrings(entry, mapText, { dropKeys, mapKeys }));
+  if (value === null || typeof value !== "object") return value;
+  // Colliding redacted keys get a suffix in sorted-key order, so it is stable;
+  // the copy keeps the original key order, which renderers display.
+  const taken = new Set();
+  const names = new Map();
+  for (const key of Object.keys(value).toSorted(compareAscii)) {
+    const base = mapKeys ? mapText(key) : key;
+    let name = base;
+    for (let index = 2; taken.has(name); index += 1) name = `${base}-${index}`;
+    taken.add(name);
+    names.set(key, name);
+  }
+  return Object.fromEntries(
+    Object.keys(value)
+      .filter((key) => !dropKeys.has(key))
+      .map((key) => [
+        names.get(key),
+        // Internal `_` state is left alone when keys are preserved (renderers).
+        !mapKeys && key.startsWith("_")
+          ? value[key]
+          : mapStrings(value[key], mapText, { dropKeys, mapKeys }),
+      ]),
+  );
+}
+
+/** Copy of `value` with sensitive spans redacted from every string and key. */
+export function redactArtifactValue(value, { dropKeys = [] } = {}) {
+  return mapStrings(value, (text) => replaceSpans(text, ARTIFACT_SPANS), {
+    dropKeys: new Set(dropKeys),
+    mapKeys: true,
+  });
+}
+
+/** Copy of a legacy dimension model with absolute host paths redacted (F-05). */
+export function redactAbsolutePaths(value) {
+  return mapStrings(value, (text) => replaceSpans(text, ABSOLUTE_PATH_SPANS), {
+    dropKeys: new Set(),
+    mapKeys: false,
+  });
+}
+
+/** Verification pass: throws when any string or key still holds a sensitive span. */
+export function assertArtifactRedacted(value) {
+  const stack = [value];
+  const check = (text) => {
+    if (replaceSpans(text, ARTIFACT_SPANS) !== text)
+      fail("SENSITIVE_VALUE", "artifact still contains sensitive data");
+  };
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === "string") check(current);
+    else if (current !== null && typeof current === "object") {
+      for (const [key, child] of Object.entries(current)) {
+        check(key);
+        stack.push(child);
+      }
+    }
+  }
+  return value;
+}
+
 export function redactText(value) {
   if (typeof value !== "string" || value.length > PRIVACY_LIMITS.maxString) {
     fail("INVALID_TEXT", "text must be a bounded string");
