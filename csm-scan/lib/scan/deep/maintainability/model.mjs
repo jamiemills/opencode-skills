@@ -15,7 +15,7 @@
 //     markers, filename markers, and header comments) — never guessing.
 //   - Branch points are a disclosed lexical keyword-token approximation, never
 //     semantic branch counts and never a quality score.
-//   - Per-function cyclomatic complexity (`complexityRecords`) is a disclosed
+//   - Per-function branch complexity (`complexityRecords`, no base of 1) is a disclosed
 //     lexical count of branch-keyword tokens plus boolean operators inside each
 //     function scope, with a per-file min/median/p95/max distribution. It is
 //     an enrichment of the branch-complexity claim, never a semantic metric.
