@@ -12,5 +12,10 @@
   "engines": {
     "node": ">=22 <25"
   },
-  "packageManager": "pnpm@10.34.5"
+  "packageManager": "pnpm@10.34.5",
+  "pnpm": {
+    "overrides": {
+      "oxfmt>tinypool": "2.1.2"
+    }
+  }
 }
