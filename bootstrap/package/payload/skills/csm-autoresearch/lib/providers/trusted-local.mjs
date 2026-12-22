@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
+import { assertNoSymlinkComponents } from "../../../../lib/durable-json/index.mjs";
 import { cleanupWorkspace, createWorkspace, executeCandidate } from "../runtime/index.mjs";
 import { validateRequest, validateResponse } from "../protocol/index.mjs";
 
@@ -44,21 +45,23 @@ function safeRelative(value, label) {
     throw new TypeError(`${label} is outside the mutation boundary`);
   return value;
 }
+// Same symlink rule as durable-json: every user-controllable link is refused;
+// root-owned system links (macOS /tmp and /var) are tolerated.
 async function noSymlink(path, label, { mustExist = true } = {}) {
-  const absolute = resolve(path);
-  const parts = absolute.split(sep);
-  let current = parts[0] || sep;
-  for (const part of parts.slice(1)) {
-    current = resolve(current, part);
-    try {
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) throw new TypeError(`${label} symlink is not allowed`);
-    } catch (error) {
-      if (error.code === "ENOENT" && !mustExist) return absolute;
-      throw error;
-    }
+  let absolute;
+  try {
+    absolute = await assertNoSymlinkComponents(path, { allowMissingLeaf: !mustExist });
+  } catch (error) {
+    if (error.code === "symlink")
+      throw new TypeError(`${label} symlink is not allowed`, { cause: error });
+    throw error;
   }
-  return realpath(absolute);
+  try {
+    return await realpath(absolute);
+  } catch (error) {
+    if (error.code === "ENOENT" && !mustExist) return absolute;
+    throw error;
+  }
 }
 async function copyAllowlistedPath(source, destination, root, label, state) {
   const info = await lstat(source);
@@ -92,19 +95,25 @@ function declaredPath(path, allowlist, root) {
     return path === base || inside(base, path);
   });
 }
-async function validateImports(files, dependencyAllowlist, root) {
-  for (const file of files) {
-    const source = (await readFile(file)).toString("utf8");
-    for (const match of source.matchAll(IMPORT)) {
-      const specifier = match[1];
-      if (BUILTIN.has(specifier) || specifier.startsWith("node:")) continue;
-      if (!specifier.startsWith("."))
-        throw new TypeError(`undeclared workspace dependency: ${specifier}`);
-      const imported = resolve(file, "..", specifier);
-      if (!inside(root, imported) || !declaredPath(imported, dependencyAllowlist, root))
-        throw new TypeError(`undeclared workspace dependency: ${specifier}`);
-    }
+function checkImports(bytes, file, dependencyAllowlist, root) {
+  for (const match of bytes.toString("utf8").matchAll(IMPORT)) {
+    const specifier = match[1];
+    if (BUILTIN.has(specifier) || specifier.startsWith("node:")) continue;
+    if (!specifier.startsWith("."))
+      throw new TypeError(`undeclared workspace dependency: ${specifier}`);
+    const imported = resolve(file, "..", specifier);
+    if (!inside(root, imported) || !declaredPath(imported, dependencyAllowlist, root))
+      throw new TypeError(`undeclared workspace dependency: ${specifier}`);
   }
+}
+async function validateImports(files, dependencyAllowlist, root) {
+  for (const file of files) checkImports(await readFile(file), file, dependencyAllowlist, root);
+}
+// Re-read and re-hash at the moment of use: the file may have changed since it was pinned.
+async function pinnedBytes(path, expected, label) {
+  const bytes = await readFile(await noSymlink(path, label));
+  if (hash(bytes) !== expected) throw new TypeError(`${label} hash mismatch`);
+  return bytes;
 }
 async function regularFiles(path) {
   const info = await lstat(path);
@@ -168,7 +177,11 @@ async function createTrustedLocalProvider({
   environmentHash,
   limits,
   approval: approvalMetadata,
+  candidateSources = {},
+  scoreOutput,
 } = {}) {
+  if (scoreOutput !== undefined && typeof scoreOutput !== "function")
+    throw new TypeError("scoreOutput must be a function");
   if (
     !HASH.test(sourceHash ?? "") ||
     !HASH.test(evaluatorHash ?? "") ||
@@ -217,6 +230,20 @@ async function createTrustedLocalProvider({
     dependencies,
     root,
   );
+  // A candidate with its own pinned source runs it in place of the entry module,
+  // so its relative imports resolve exactly as the original's do.
+  const variants = new Map();
+  for (const [id, variant] of Object.entries(candidateSources)) {
+    if (!HASH.test(variant?.sourceHash ?? ""))
+      throw new TypeError(`invalid candidate source: ${id}`);
+    const path = await noSymlink(variant.sourcePath, "candidate source");
+    if (!inside(root, path))
+      throw new TypeError("candidate source is outside the trusted workspace");
+    safeRelative(relative(root, path), "candidate source path");
+    const bytes = await pinnedBytes(path, variant.sourceHash, "candidate source");
+    checkImports(bytes, source, dependencies, root);
+    variants.set(id, { path, sourceHash: variant.sourceHash });
+  }
   return Object.freeze({
     mode: "trusted-local",
     trust: "trusted-process-no-os-isolation",
@@ -228,7 +255,9 @@ async function createTrustedLocalProvider({
     envAllowlist: [...envAllowlist],
     async evaluate(request) {
       validateRequest(request);
-      if (request.candidate.sourceHash !== sourceHash)
+      const variant = variants.get(request.candidate.id);
+      const expectedHash = variant?.sourceHash ?? sourceHash;
+      if (request.candidate.sourceHash !== expectedHash)
         return response(
           request,
           "policy_violation",
@@ -291,6 +320,19 @@ async function createTrustedLocalProvider({
           );
         }
         const trialSource = resolve(trial, relative(root, source));
+        try {
+          const bytes = await pinnedBytes(variant?.path ?? source, expectedHash, "trusted source");
+          await writeFile(trialSource, bytes, { mode: 0o600 });
+        } catch (error) {
+          return response(
+            request,
+            "policy_violation",
+            [error.message],
+            evaluatorHash,
+            environmentHash,
+            limits,
+          );
+        }
         const result = await executeCandidate({
           command: process.execPath,
           args: [
@@ -318,7 +360,10 @@ async function createTrustedLocalProvider({
             limits,
           );
         try {
-          const metrics = JSON.parse(result.stdout);
+          const output = JSON.parse(result.stdout);
+          const metrics = scoreOutput
+            ? await scoreOutput(output, { input: request.input, candidate: request.candidate })
+            : output;
           if (
             !metrics ||
             typeof metrics !== "object" ||

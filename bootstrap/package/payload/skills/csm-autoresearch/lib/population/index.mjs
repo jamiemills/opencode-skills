@@ -1,5 +1,6 @@
 "use strict";
 
+import { posix } from "node:path";
 import { atomicWrite, readDurableJson } from "../../../../lib/durable-json/index.mjs";
 import { hash as stableHash } from "../ledger/index.mjs";
 
@@ -77,7 +78,14 @@ function retain(candidates, options = {}) {
   const objectives = options.objectives ?? [
     { name: options.metric?.name ?? "score", direction: options.metric?.direction ?? "maximize" },
   ];
-  const valid = candidates.map(normalize).filter((candidate) => candidate.hardGatesPassed);
+  // A candidate with no value for an objective cannot be ordered against the others.
+  const valid = candidates
+    .map(normalize)
+    .filter(
+      (candidate) =>
+        candidate.hardGatesPassed &&
+        objectives.every((objective) => Number.isFinite(candidate.metrics[objective.name])),
+    );
   const unique = [...new Map(valid.map((candidate) => [identity(candidate), candidate])).values()];
   const ordered = unique.toSorted((a, b) => deterministicOrder(a, b, objectives));
   const front = paretoFront(unique, objectives).toSorted((a, b) =>
@@ -110,7 +118,11 @@ class PopulationArchive {
     return this.snapshot();
   }
   add(candidate) {
-    return this.recompute([...this.records, candidate]);
+    // Retention prunes records; lineage keeps every ancestor ever added.
+    const history = [...this.lineageRecords, structuredClone(candidate)];
+    this.records = retain([...this.records, candidate], this.options);
+    this.lineageRecords = history;
+    return this.snapshot();
   }
   snapshot() {
     return this.records.map((candidate) => structuredClone(candidate));
@@ -223,22 +235,43 @@ function migrate(archive, islands = [], options = {}) {
   });
 }
 
+// Compared case-insensitively: on a case-insensitive filesystem "Policy" is "policy".
+function comparablePath(path) {
+  return posix.normalize(String(path).replaceAll("\\", "/")).replace(/\/+$/, "").toLowerCase();
+}
+
 function protectedPathRefusal(candidate, protectedPaths = []) {
-  const changed = candidate.changedPaths ?? candidate.paths ?? [];
-  const forbidden = changed.filter((path) =>
-    protectedPaths.some(
-      (protectedPath) => path === protectedPath || path.startsWith(`${protectedPath}/`),
-    ),
-  );
+  const changed = [...(candidate.changedPaths ?? []), ...(candidate.paths ?? [])];
+  const guarded = protectedPaths.map(comparablePath);
+  const forbidden = changed.filter((value) => {
+    const path = comparablePath(value);
+    // An absolute or escaping path cannot be shown to miss a protected one.
+    if (guarded.length && (path.startsWith("/") || path === ".." || path.startsWith("../")))
+      return true;
+    return guarded.some((entry) => entry === "." || path === entry || path.startsWith(`${entry}/`));
+  });
   if (forbidden.length)
     throw new Error(`protected paths cannot be promoted: ${forbidden.join(", ")}`);
+}
+
+// identity() falls back to a hash of the id, which says nothing about what was reviewed.
+function contentIdentity(candidate) {
+  const value = candidate.contentHash ?? candidate.patchHash;
+  return typeof value === "string" && value && value !== hash(candidate.id) ? value : null;
 }
 
 async function promote({ candidate, approval, protectedPaths = [], read, apply, validate } = {}) {
   const selected = normalize(candidate);
   if (!selected.hardGatesPassed) throw new Error("candidate failed hard gates");
-  if (approval?.approved !== true || approval.candidateId !== selected.id)
-    throw new Error("human approval is required for promotion");
+  if (
+    approval?.approved !== true ||
+    approval.candidateId !== selected.id ||
+    contentIdentity(candidate) === null ||
+    approval.contentHash !== contentIdentity(candidate)
+  )
+    throw new Error(
+      "human approval of this candidate id and its own contentHash or patchHash is required for promotion",
+    );
   protectedPathRefusal(selected, protectedPaths);
   if (typeof apply !== "function" || typeof read !== "function")
     throw new TypeError("read and apply are required");

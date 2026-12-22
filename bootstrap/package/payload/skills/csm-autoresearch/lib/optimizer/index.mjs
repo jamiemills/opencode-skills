@@ -1,7 +1,11 @@
 "use strict";
 
+import { lstat } from "node:fs/promises";
+import { posix } from "node:path";
+import { performance } from "node:perf_hooks";
 import {
   artifactPaths,
+  locateArtifactPaths,
   AppendOnlyLedger,
   atomicJson,
   evidenceHash,
@@ -69,6 +73,12 @@ function validateContract(contract) {
     !Number.isInteger(contract.budget.maxProposals)
   )
     throw new TypeError("invalid contract budget");
+  const { timeoutMs, maxCost } = contract.budget;
+  if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && timeoutMs > 0))
+    throw new TypeError("invalid contract budget timeoutMs");
+  // Evaluators report no cost, so a declared cost ceiling could only be ignored.
+  if (maxCost !== undefined)
+    throw new TypeError("contract budget maxCost cannot be enforced; remove it");
   validatePolicy(contract.policy);
   if (
     typeof contract.runId !== "string" ||
@@ -106,6 +116,29 @@ function evaluateHardGates(result, gates = [], context = {}) {
     if (!passed) failed.push(gate.id);
   }
   return { passed: failed.length === 0, failed };
+}
+
+function containedPath(value) {
+  if (typeof value !== "string" || value.length === 0) return null;
+  const path = posix.normalize(value.replaceAll("\\", "/")).replace(/\/+$/, "");
+  return path.startsWith("/") || path === ".." || path.startsWith("../") ? null : path;
+}
+
+// Checks what a candidate declares about its own change. A candidate that
+// declares nothing is bounded by the provider, not here.
+function outsideMutationBoundary(candidate, mutation) {
+  if (!mutation) return false;
+  const allowed = (mutation.allowedPaths ?? []).map(containedPath).filter(Boolean);
+  const changed = [...(candidate.changedPaths ?? []), ...(candidate.paths ?? [])];
+  const escapes = changed.some((value) => {
+    const path = containedPath(value);
+    return !path || !allowed.some((base) => path === base || path.startsWith(`${base}/`));
+  });
+  const bytes = Math.max(
+    candidate.changedBytes ?? 0,
+    typeof candidate.diff === "string" ? Buffer.byteLength(candidate.diff) : 0,
+  );
+  return escapes || (mutation.maxChangedBytes !== undefined && bytes > mutation.maxChangedBytes);
 }
 
 async function establishBaseline({
@@ -147,7 +180,8 @@ async function optimize(options) {
     throw new Error("execution policy mismatch");
   const policy = contractPolicy;
   if (typeof evaluate !== "function") throw new TypeError("evaluate is required");
-  const paths = artifactPaths(ledgerRoot, contract.runId, now.toISOString().slice(0, 10));
+  const date = now.toISOString().slice(0, 10);
+  let paths = artifactPaths(ledgerRoot, contract.runId, date);
   const provenance = {
     contractHash: options.contractHash ?? hash(contract),
     evaluatorHash: options.evaluatorHash ?? hash("deterministic-evaluator"),
@@ -155,8 +189,18 @@ async function optimize(options) {
     policyHash: contractPolicyHash,
   };
   for (const [name, value] of Object.entries(provenance)) evidenceHash(value, name);
-  const ledger = new AppendOnlyLedger(paths.ledger, { runId: contract.runId, provenance });
-  const lease = await ledger.acquireRunLease();
+  let ledger;
+  let lease;
+  for (;;) {
+    ledger = new AppendOnlyLedger(paths.ledger, { runId: contract.runId, provenance });
+    lease = await ledger.acquireRunLease();
+    // The run may have started on an earlier date. Look once our lock is visible,
+    // and move to the earlier run's lock if there is one.
+    const located = await locateArtifactPaths(ledgerRoot, contract.runId, date);
+    if (located.ledger === paths.ledger) break;
+    await ledger.releaseRunLease(lease);
+    paths = located;
+  }
   try {
     const previous = await ledger.open();
     const terminalStatuses = new Set([
@@ -175,7 +219,18 @@ async function optimize(options) {
     }
     if (existingReport?.runId !== undefined && existingReport.runId !== contract.runId)
       throw new Error("refusing report collision with another run");
-    if (terminalStatuses.has(existingReport?.status)) {
+    // The manifest is written before the report, so the report commits the run.
+    // A report without a manifest was never committed and is rebuilt.
+    const committed =
+      terminalStatuses.has(existingReport?.status) &&
+      (await lstat(paths.manifest).then(
+        () => true,
+        (error) => {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        },
+      ));
+    if (committed) {
       const persisted = await validateProducerArtifacts({
         ledgerPath: paths.ledger,
         reportPath: paths.report,
@@ -238,23 +293,13 @@ async function optimize(options) {
         const existing = await readDurableJson(paths.report);
         if (existing.runId !== contract.runId)
           throw new Error("refusing report collision with another run");
-        if (
-          [
-            "stopped",
-            "completed",
-            "blocked",
-            "approval_pending",
-            "promoted",
-            "rolled_back",
-          ].includes(existing.status)
-        )
-          reportPersisted = false;
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
       }
+      if (committed) reportPersisted = false;
       if (reportPersisted) {
-        await atomicJson(paths.report, report);
         await atomicJson(paths.manifest, manifest);
+        await atomicJson(paths.report, report);
         await validateProducerArtifacts({
           ledgerPath: paths.ledger,
           reportPath: paths.report,
@@ -264,30 +309,62 @@ async function optimize(options) {
       }
       return { report, manifest, paths, incumbent, reportPersisted };
     };
-    const blockedReport = async (result, trials = [], baselineMetrics = {}) => {
+    const decisions = previous.filter((record) =>
+      ["decision", "quarantine"].includes(record.event),
+    );
+    const trials = [];
+    const failedGateIds = [];
+    const addTrial = (trial, failed, diagnostics = []) => {
+      trials.push({ ...trial, diagnostics: [...failed, ...diagnostics] });
+      failedGateIds.push(...failed);
+    };
+    for (const record of decisions)
+      addTrial(
+        {
+          candidateId: record.candidateId,
+          status: record.payload?.status ?? "quarantine",
+          decision: record.decision,
+          metrics: record.payload?.metrics,
+        },
+        record.payload?.gates?.failed ??
+          (record.event === "quarantine" ? ["anomaly_or_invalid_metrics"] : []),
+        record.payload?.diagnostics,
+      );
+    const blockedReport = async (result, candidateId) => {
       const status = result?.status ?? "blocked";
       const diagnostics = result?.diagnostics ?? ["terminal blocked evaluation"];
       await ledger.append("blocked", {
+        ...(candidateId === undefined ? {} : { candidateId }),
         decision: "blocked",
         payload: { status, diagnostics, terminal: true },
       });
-      return persist(
+      const measured = baselineRecord?.payload?.metrics ?? baselineMetrics;
+      return await persist(
         redact({
           format: "csm-autoresearch-report/1",
           runId: contract.runId,
           status: "blocked",
           mode: policy.mode,
           sourceMode: contract.source.mode,
-          baseline: { metrics: baselineMetrics, status: "ok" },
-          trials: [...trials, { candidateId: "blocked", status, decision: "blocked", diagnostics }],
-          gates: { hardPassed: false, failed: diagnostics },
+          // report/1 fixes baseline.status to "ok", so a baseline that never ran is
+          // marked in the failed gates instead.
+          baseline: { metrics: measured ?? {}, status: "ok" },
+          trials:
+            candidateId === undefined
+              ? trials
+              : [...trials, { candidateId, status, decision: "blocked", diagnostics }],
+          gates: {
+            hardPassed: false,
+            failed: [...(measured ? [] : ["baseline_not_run"]), ...failedGateIds, ...diagnostics],
+          },
           artifactRefs: [paths.ledger, paths.manifest].map((path) => path.replace(/^\//, "")),
         }),
         null,
       );
     };
+    let baselineMetrics;
     if (previousBlocked)
-      return blockedReport(previousBlocked.payload, [], baselineRecord?.payload?.metrics ?? {});
+      return await blockedReport(previousBlocked.payload, previousBlocked.candidateId);
     const baseline = baselineRecord
       ? {
           ...(options.baseline ?? { id: baselineRecord.candidateId }),
@@ -299,26 +376,17 @@ async function optimize(options) {
         }
       : await establishBaseline({ evaluate, ledger, baseline: options.baseline });
     if (TERMINAL_BLOCKED.has(baseline.result?.status))
-      return blockedReport(baseline.result, [], baseline.result.metrics ?? {});
+      return await blockedReport(baseline.result, baseline.id);
+    baselineMetrics = baseline.result.metrics;
     const candidateById = new Map([
       [(options.baseline ?? baseline).id, options.baseline ?? baseline],
       ...candidates.map((candidate) => [candidate.id, candidate]),
     ]);
-    const decisions = previous.filter((record) =>
-      ["decision", "quarantine"].includes(record.event),
-    );
-    const trials = decisions.map((record) => ({
-      candidateId: record.candidateId,
-      status: record.payload?.status ?? "quarantine",
-      decision: record.decision,
-      metrics: record.payload?.metrics,
-      diagnostics:
-        record.payload?.gates?.failed ??
-        (record.event === "quarantine" ? ["anomaly_or_invalid_metrics"] : []),
-    }));
     const lastKeep = decisions
       .toReversed()
       .find((record) => record.event === "decision" && record.decision === "keep");
+    // The incumbent holds its training result: challengers are compared on the
+    // same partition, and a resumed run rebuilds exactly what it had.
     let incumbent = lastKeep
       ? {
           ...(candidateById.get(lastKeep.candidateId) ?? {
@@ -332,55 +400,87 @@ async function optimize(options) {
           },
         }
       : baseline;
+    if (Object.values(incumbent.result.metrics).some((value) => typeof value !== "number"))
+      throw new Error("recorded incumbent metrics are not numeric; refusing to resume");
     const maxTrials = contract.budget.maxTrials;
+    const timeBudget = contract.budget.timeoutMs ?? Infinity;
     const margin = options.margin ?? policy.margin ?? 0;
-    const seen = new Set(
-      previous
-        .filter((record) =>
-          ["proposal", "evaluation", "decision", "quarantine"].includes(record.event),
-        )
-        .map((record) => record.candidateId),
-    );
+    const recordedIds = (events) =>
+      new Set(previous.filter((record) => events.includes(record.event)).map((r) => r.candidateId));
+    const decided = recordedIds(["decision", "quarantine"]);
+    const proposed = recordedIds(["proposal"]);
     const priorStop = previous.toReversed().find((record) => record.event === "stopped");
-    let status = priorStop?.payload?.status ?? "stopped";
-    let stopReason = priorStop?.payload?.reason ?? "trial_budget";
-    let proposals = previous.filter((record) => record.event === "proposal").length;
-    const pendingCandidates = priorStop?.payload?.status === "completed" ? [] : candidates;
-    for (const candidate of pendingCandidates) {
-      if (seen.has(candidate.id)) {
-        await ledger.append("screen", {
+    const reached =
+      priorStop?.payload?.status === "completed" || (policy.mode === "target" && Boolean(lastKeep));
+    let status = reached ? "completed" : "stopped";
+    let limit;
+    let spent = 0;
+    let proposals = proposed.size;
+    for (const candidate of reached ? [] : candidates) {
+      const exclude = (excluded, extra = {}) =>
+        ledger.append("screen", {
           candidateId: candidate.id,
           parentId: candidate.parentId ?? null,
           decision: "reject",
-          payload: { excluded: "already_recorded", resumed: true },
+          payload: { excluded, ...extra },
         });
+      if (decided.has(candidate.id)) {
+        await exclude("already_recorded", { resumed: previous.length > 0 });
         continue;
       }
-      if (proposals >= contract.budget.maxProposals) {
-        await ledger.append("screen", {
-          candidateId: candidate.id,
-          parentId: candidate.parentId ?? null,
-          decision: "reject",
-          payload: { excluded: "proposal_budget" },
-        });
+      // Proposed but never decided (crash or thrown validator): evaluate again
+      // without spending a second proposal.
+      const interrupted = proposed.has(candidate.id);
+      const exhausted =
+        !interrupted && proposals >= contract.budget.maxProposals
+          ? "proposal_budget"
+          : trials.length >= maxTrials
+            ? "trial_budget"
+            : spent >= timeBudget
+              ? "time_budget"
+              : undefined;
+      if (exhausted) {
+        limit = exhausted;
+        await exclude(exhausted);
         continue;
       }
-      if (trials.length >= maxTrials) {
-        await ledger.append("screen", {
-          candidateId: candidate.id,
-          parentId: candidate.parentId ?? null,
-          decision: "reject",
-          payload: { excluded: "trial_budget" },
-        });
-        continue;
-      }
-      proposals++;
       const parentId = candidate.parentId ?? incumbent.id;
-      await ledger.append("proposal", {
-        candidateId: candidate.id,
-        parentId,
-        payload: { trial: trials.length + 1 },
-      });
+      if (!interrupted) {
+        proposals++;
+        proposed.add(candidate.id);
+        await ledger.append("proposal", {
+          candidateId: candidate.id,
+          parentId,
+          payload: { trial: trials.length + 1 },
+        });
+      }
+      const decide = async (event, decision, payload, failed, extra = {}) => {
+        await ledger.append(event, { candidateId: candidate.id, parentId, decision, payload });
+        decided.add(candidate.id);
+        addTrial(
+          { candidateId: candidate.id, status: payload.status, decision, ...extra },
+          failed,
+          payload.diagnostics,
+        );
+      };
+      if (outsideMutationBoundary(candidate, contract.mutation)) {
+        const failed = ["mutation_boundary"];
+        await decide(
+          "decision",
+          "reject",
+          { status: "policy_violation", gates: { passed: false, failed } },
+          failed,
+        );
+        continue;
+      }
+      const timed = async (call) => {
+        const started = performance.now();
+        try {
+          return await call();
+        } finally {
+          spent += performance.now() - started;
+        }
+      };
       let result;
       let attempts = 0;
       while (attempts <= retryLimit) {
@@ -391,35 +491,27 @@ async function optimize(options) {
           payload: { attempt: attempts, partition: "training" },
         });
         try {
-          result = await evaluate(candidate, {
-            partition: "training",
-            attempt: attempts,
-            parentId,
-          });
+          result = await timed(() =>
+            evaluate(candidate, { partition: "training", attempt: attempts, parentId }),
+          );
         } catch (error) {
           result = { status: "failed", valid: false, diagnostics: [String(error.message)] };
         }
         if (result?.status === "ok" || attempts > retryLimit) break;
       }
-      if (TERMINAL_BLOCKED.has(result?.status))
-        return blockedReport(result, trials, baseline.result.metrics ?? {});
+      if (TERMINAL_BLOCKED.has(result?.status)) return await blockedReport(result, candidate.id);
+      const diagnostics = result?.diagnostics?.length ? result.diagnostics : undefined;
       const anomalous =
         !result ||
         !finiteMetrics(result.metrics) ||
         ["timed_out", "resource_exhausted", "protocol_error"].includes(result.status);
       if (anomalous) {
-        await ledger.append("quarantine", {
-          candidateId: candidate.id,
-          parentId,
-          decision: "quarantine",
-          payload: { status: result?.status ?? "anomaly", attempts },
-        });
-        trials.push({
-          candidateId: candidate.id,
-          status: result?.status ?? "anomaly",
-          decision: "quarantine",
-          diagnostics: ["anomaly_or_invalid_metrics"],
-        });
+        await decide(
+          "quarantine",
+          "quarantine",
+          { status: result?.status ?? "anomaly", attempts, diagnostics },
+          ["anomaly_or_invalid_metrics"],
+        );
         continue;
       }
       const visibleGates = (policy.hardGates ?? []).filter(
@@ -433,9 +525,11 @@ async function optimize(options) {
       if (gates.passed && (needsHeldOut || options.validate)) {
         if (typeof options.validate !== "function")
           throw new Error("hidden validation is required");
-        heldOut = await options.validate(candidate, { partition: "held-out", parentId });
+        heldOut = await timed(() =>
+          options.validate(candidate, { partition: "held-out", parentId }),
+        );
         if (TERMINAL_BLOCKED.has(heldOut?.status))
-          return blockedReport(heldOut, trials, baseline.result.metrics ?? {});
+          return await blockedReport(heldOut, candidate.id);
         await ledger.append("validation", {
           candidateId: candidate.id,
           parentId,
@@ -453,44 +547,59 @@ async function optimize(options) {
         (!heldOut ||
           (heldOut.status === "ok" && heldOut.valid === true && finiteMetrics(heldOut.metrics)));
       const value = result.metrics[metric.name];
+      const meetsTarget = policy.mode === "target" && targetPassed(value, policy.target);
+      // A target reached only on the training partition has not been reached.
+      const heldOutMissed =
+        meetsTarget && heldOut && !targetPassed(heldOut.metrics?.[metric.name], policy.target);
       const wins =
         allGates &&
         (policy.mode === "target"
-          ? targetPassed(value, policy.target)
+          ? meetsTarget && !heldOutMissed
           : better(value, incumbent.result.metrics[metric.name], metric.direction, margin));
       const decision = wins ? "keep" : "reject";
-      if (wins) incumbent = { ...candidate, result: heldOut ?? result };
+      if (wins) incumbent = { ...candidate, result };
       const failedGates = [...gates.failed, ...hiddenGates.failed];
-      await ledger.append("decision", {
-        candidateId: candidate.id,
-        parentId,
+      await decide(
+        "decision",
         decision,
-        payload: {
+        {
           status: result.status,
           metrics: result.metrics,
           heldOut: heldOut
             ? { status: heldOut.status, valid: heldOut.valid, metrics: heldOut.metrics }
             : undefined,
           gates: { passed: allGates, failed: failedGates },
+          diagnostics: heldOutMissed
+            ? [...(diagnostics ?? []), "held-out target not met"]
+            : diagnostics,
           attempts,
           runHash: hash({ candidate, result }),
           trialHash: hash({ candidate, result, parentId }),
           parentHash: hash(parentId),
         },
-      });
-      trials.push({
-        candidateId: candidate.id,
-        status: result.status,
-        decision,
-        metrics: result.metrics,
-        diagnostics: failedGates,
-      });
+        failedGates,
+        { metrics: result.metrics },
+      );
       if (policy.mode === "target" && wins) {
         status = "completed";
-        stopReason = "target_reached";
         break;
       }
     }
+    // Anything proposed and still undecided must stay visible in the report.
+    for (const candidateId of proposed) {
+      if (decided.has(candidateId)) continue;
+      const failed = ["proposed_but_never_decided"];
+      await ledger.append("quarantine", {
+        candidateId,
+        decision: "quarantine",
+        payload: { status: "interrupted", gates: { passed: false, failed } },
+      });
+      addTrial({ candidateId, status: "interrupted", decision: "quarantine" }, failed);
+    }
+    const stopReason =
+      status === "completed"
+        ? "target_reached"
+        : (limit ?? (trials.length >= maxTrials ? "trial_budget" : "candidates_exhausted"));
     await ledger.append("stopped", {
       decision: "pending",
       payload: { reason: stopReason, status, trials: trials.length },
@@ -503,14 +612,11 @@ async function optimize(options) {
       sourceMode: contract.source.mode,
       baseline: { metrics: baseline.result.metrics, status: "ok" },
       trials,
-      gates: {
-        hardPassed: trials.every((trial) => trial.decision !== "quarantine"),
-        failed: trials.flatMap((trial) => trial.diagnostics ?? []),
-      },
+      gates: { hardPassed: failedGateIds.length === 0, failed: failedGateIds },
       artifactRefs: [paths.ledger, paths.manifest].map((path) => path.replace(/^\//, "")),
     });
     validateReport(report, contract.runId);
-    return persist(report, incumbent);
+    return await persist(report, incumbent);
   } finally {
     await ledger.releaseRunLease(lease);
   }

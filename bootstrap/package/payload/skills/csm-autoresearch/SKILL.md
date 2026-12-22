@@ -26,7 +26,11 @@ The milestone row has no per-milestone progress bars. Use `✓` complete, `▶` 
 Run a bounded generate-evaluate-select loop over one declared mutation surface.
 The CSM owns orchestration, proposals, selection, approval, and durable
 artifacts. A separate evaluator owns candidate execution, metrics, hard gates,
-resource limits, and status. Candidates never own their score or evaluator.
+resource limits, and status. Candidates never own their evaluator. A candidate
+owns no score only when the host supplies `scoreOutput` to the generated or
+trusted-local provider: its return value is then output that the host scores.
+Without it, and always for registered callables, the return value is read as the
+metrics, so treat those metrics as candidate-reported.
 
 ## Interface
 
@@ -34,7 +38,8 @@ resource limits, and status. Candidates never own their score or evaluator.
   deterministic evaluator policy, datasets, and a bounded trial budget.
 - Produces: bounded JSONL evaluator exchanges, append-only ledger at
   `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-ledger.jsonl`, and an atomic report
-  at `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json`, validated by
+  at `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json` (the date is the
+  day the run started; a resume keeps it), validated by
   `csm-autoresearch-report/1` (`schemas/report.schema.json`).
 - Hands off: a rejected, quarantined, or approval-ready artifact set; protected
   promotion remains a separate human decision.
@@ -55,7 +60,9 @@ The three source modes are intentionally different:
 - `trusted-local`: a user-declared local source snapshot; execute only from an
   explicit source/dependency/mutation allowlist, reject undeclared workspace
   imports and symlinks, enforce the snapshot byte cap during copying, and keep
-  evaluator or policy files outside the candidate boundary.
+  evaluator or policy files outside the candidate boundary. A candidate with its
+  own entry module is declared in `candidateSources` (id to path and hash);
+  otherwise it runs the declared source.
 - `generated`: hostile candidate source; remain blocked unless a verified
   sandbox provider and explicit generated-mode gate are present. Never fall back
   to an ordinary subprocess.
@@ -88,6 +95,11 @@ The three source modes are intentionally different:
 ### 1. INTAKE
 
 Require the run contract, target, metric, mutation boundary, validation partition, and bounded budget.
+`budget.timeoutMs` is the time available for trials: no new trial starts once it
+is spent, and each evaluation is bounded by the execution limits.
+`budget.maxCost` is refused because no evaluator reports cost. The mutation
+boundary is checked against the `changedPaths`, `paths`, `changedBytes` and
+`diff` that a candidate declares.
 
 ### 2. BASELINE
 
