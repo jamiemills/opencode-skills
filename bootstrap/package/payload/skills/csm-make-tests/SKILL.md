@@ -35,7 +35,7 @@ Turn a repository into a fully tested one: audit what exists, capture what the c
 
 ## Durable Artifact Identity
 
-Each generation or maintenance invocation uses one immutable validated `run-id`, supplied by the caller or generated once at INTAKE as `yyyymmddthhmmssz-<12 lowercase hex>`; accepted IDs match `^[a-z0-9][a-z0-9-]{7,63}$`. It is recorded in both durable artifacts and binds the target git root, normalized repository slug, artifact type, and run ID. Date, slug, or the existence of any prior ledger alone never proves ownership.
+Each generation or maintenance invocation uses one immutable validated `run-id`, supplied by the caller or generated once at INTAKE as `yyyymmddthhmmssz-<12 lowercase hex>`; accepted IDs match `^[a-z0-9][a-z0-9-]{7,63}$`. It is recorded in all three durable artifacts and binds the target git root, normalized repository slug, artifact type, and run ID. Date, slug, or the existence of any prior ledger alone never proves ownership.
 
 The run-owned paths are `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl`, `.agents/tests/<date>-<repo-slug>-<run-id>-verification.json`, and `.agents/tests/<date>-<repo-slug>-<run-id>-test-package.json`. MAINTAIN resumes only from those exact paths when their embedded root, slug, artifact type, run ID, and cursor match and the run is nonterminal. A terminal `OUTPUT` artifact is immutable; replacement, deletion, renaming, and a mutable `latest` alias are refused. A same-day duplicate slug starts only under a new run ID and cannot reuse the prior run's paths. Legacy date/slug Markdown artifacts remain read-only history and are not silently migrated.
 

@@ -61,6 +61,13 @@ approach, an explicitly injected executor, capability metadata, and edge-bound a
 - Checkpoint storage must implement durable `saveCursor`/`loadCursor`; in-memory
   state is not treated as recovery evidence. Retries use the route's declared
   idempotency and recovery policy.
+- The `csm-browse` adapter resolves browser evidence with the real artifact
+  resolver, so the host's `capture` and `readLog` bindings must return a
+  descriptor whose `path` and `digest` are those of a JSON artifact wrapper
+  (`csm-artifact/1`) under the resolver root, with `sourceDigest` naming the
+  digest of the raw file. A raw-file descriptor is refused with
+  `invalid-artifact` (see `docs/dynamic-worker-runtime.md`, "Reconciling child
+  artifacts").
 
 ## Node/Run Completion Evaluation
 

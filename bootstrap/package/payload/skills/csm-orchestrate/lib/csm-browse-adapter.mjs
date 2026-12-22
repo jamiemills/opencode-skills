@@ -225,6 +225,13 @@ async function runCdpOperation(
   throw policyError("binding-required", `${input.operation} requires an injected evidence binding`);
 }
 
+const BINDING_CONTRACT =
+  "the capture and readLog binding must return a descriptor whose path and digest are those of a csm-artifact/1 JSON artifact wrapper under the resolver root, with sourceDigest naming the raw file's digest";
+
+// The `capture` and `readLog` bindings return a csm-browse-evidence/1
+// descriptor. Its `path` and `digest` are those of a JSON artifact wrapper
+// (csm-artifact/1) under the resolver root, not of the raw file; the wrapper's
+// and the descriptor's `sourceDigest` name the raw file's digest.
 export function createCsmBrowseAdapter({
   ensureSession,
   cleanupSession,
@@ -309,7 +316,7 @@ export function createCsmBrowseAdapter({
           if (resolved?.status !== "resolved" || resolved.fileDigest !== native.digest)
             throw policyError(
               "invalid-artifact",
-              `browser evidence was not resolver-validated: ${resolved?.code ?? "digest-mismatch"}${resolved?.errors ? ` ${JSON.stringify(resolved.errors)}` : ""}`,
+              `browser evidence was not resolver-validated: ${resolved?.code ?? "digest-mismatch"}${resolved?.errors ? ` ${JSON.stringify(resolved.errors)}` : ""}; ${BINDING_CONTRACT}`,
             );
           const translatedEvidence = translateEvidence(
             native,
