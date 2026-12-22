@@ -67,8 +67,14 @@ function readRepoState(root) {
   };
 }
 
+// Canonical spelling: git reports real paths, and on macOS os.tmpdir() is
+// behind a symlink (/var -> /private/var).
+function tempDir(prefix) {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
 function makeRepo() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wt-cleanup-repo-"));
+  const root = tempDir("wt-cleanup-repo-");
   git(root, ["init", "-b", "main"]);
   git(root, ["config", "user.email", "t@test"]);
   git(root, ["config", "user.name", "test"]);
@@ -79,7 +85,7 @@ function makeRepo() {
 }
 
 function makeManagedRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "wt-cleanup-managed-"));
+  return tempDir("wt-cleanup-managed-");
 }
 
 // A clean managed worktree whose wt/<slug> branch has been ff-merged into main.
@@ -93,7 +99,7 @@ function makeMergedWorktree(root, managedRoot, slug) {
 }
 
 function makeAllowlistedTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "csm-cleanup-"));
+  return fs.mkdtempSync("/tmp/csm-cleanup-");
 }
 
 test("registry register/unregister/list deduplicate by absolute path and are idempotent", () => {
@@ -118,11 +124,11 @@ test("registry register/unregister/list deduplicate by absolute path and are ide
 test("cleanup dry-run removes nothing but reports eligible targets", () => {
   const root = makeRepo();
   const managedRoot = makeManagedRoot();
-  const tempDir = makeAllowlistedTempDir();
+  const allowedDir = makeAllowlistedTempDir();
   try {
     const { dir, branch } = makeMergedWorktree(root, managedRoot, "drygo");
     register({ kind: "worktree", path: dir, branch }, root);
-    register({ kind: "tempdir", path: tempDir }, root);
+    register({ kind: "tempdir", path: allowedDir }, root);
 
     const result = cleanup(root, { apply: false, managedRoot });
     assert.equal(result.removed.length, 2, "both targets reported eligible");
@@ -131,11 +137,11 @@ test("cleanup dry-run removes nothing but reports eligible targets", () => {
       "dry-run marks planned",
     );
     assert.ok(fs.existsSync(dir), "dry-run left the worktree");
-    assert.ok(fs.existsSync(tempDir), "dry-run left the temp dir");
+    assert.ok(fs.existsSync(allowedDir), "dry-run left the temp dir");
     assert.equal(listRegistry(root).length, 2, "dry-run leaves the registry intact");
   } finally {
     fs.rmSync(managedRoot, { recursive: true, force: true });
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(allowedDir, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -143,23 +149,23 @@ test("cleanup dry-run removes nothing but reports eligible targets", () => {
 test("cleanup --apply removes an eligible managed worktree and an allowlisted temp dir", async () => {
   const root = makeRepo();
   const managedRoot = makeManagedRoot();
-  const tempDir = makeAllowlistedTempDir();
+  const allowedDir = makeAllowlistedTempDir();
   try {
     const { dir, branch } = makeMergedWorktree(root, managedRoot, "applygo");
     register({ kind: "worktree", path: dir, branch }, root);
-    register({ kind: "tempdir", path: tempDir }, root);
+    register({ kind: "tempdir", path: allowedDir }, root);
 
     const result = cleanup(root, { apply: true, managedRoot });
     await flushTraces();
     assert.equal(result.removed.length, 2);
     assert.equal(result.refused.length, 0);
     assert.ok(!fs.existsSync(dir), "managed worktree removed");
-    assert.ok(!fs.existsSync(tempDir), "allowlisted temp dir removed");
+    assert.ok(!fs.existsSync(allowedDir), "allowlisted temp dir removed");
     assert.deepEqual(listRegistry(root), [], "registry entries cleared after removal");
     assert.ok(git(root, ["worktree", "list"]).includes(root), "main checkout intact after cleanup");
   } finally {
     fs.rmSync(managedRoot, { recursive: true, force: true });
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(allowedDir, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -167,8 +173,8 @@ test("cleanup --apply removes an eligible managed worktree and an allowlisted te
 test("cleanup refuses foreign, non-allowlisted, and non-wt targets and leaves them in place", async () => {
   const root = makeRepo();
   const managedRoot = makeManagedRoot();
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "wt-cleanup-outside-"));
-  const notAllowed = fs.mkdtempSync(path.join(os.tmpdir(), "not-allowlisted-"));
+  const outsideDir = tempDir("wt-cleanup-outside-");
+  const notAllowed = tempDir("not-allowlisted-");
   try {
     // Worktree registered outside the managed root -> refused before any git work.
     register({ kind: "worktree", path: outsideDir, branch: "wt/foreign" }, root);
@@ -203,7 +209,7 @@ test("cleanup tolerates a registry path that no longer exists and clears its ent
   const managedRoot = makeManagedRoot();
   try {
     const ghostWorktree = path.join(managedRoot, "ghost");
-    const ghostTemp = path.join(os.tmpdir(), `csm-ghost-${process.pid}-${Date.now()}`);
+    const ghostTemp = `/tmp/csm-ghost-${process.pid}-${Date.now()}`;
     register({ kind: "worktree", path: ghostWorktree, branch: "wt/ghost" }, root);
     register({ kind: "tempdir", path: ghostTemp }, root);
 
@@ -286,7 +292,7 @@ test("cleanup refuses a detached-HEAD registration and leaves it in place", asyn
 test("a cleanup refusal writes a trace entry", async () => {
   const root = makeRepo();
   const managedRoot = makeManagedRoot();
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "wt-cleanup-outside-"));
+  const outsideDir = tempDir("wt-cleanup-outside-");
   // Isolate the config layers the trace writer resolves so the host's real
   // config can never redirect the refusal trace away from the default log.
   const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "wt-cleanup-config-"));
@@ -324,7 +330,7 @@ test("cleanup dry-run leaves a missing-path registry entry intact", () => {
   const managedRoot = makeManagedRoot();
   try {
     const ghostWorktree = path.join(managedRoot, "ghost");
-    const ghostTemp = path.join(os.tmpdir(), `csm-ghost-${process.pid}-${Date.now()}`);
+    const ghostTemp = `/tmp/csm-ghost-${process.pid}-${Date.now()}`;
     register({ kind: "worktree", path: ghostWorktree, branch: "wt/ghost" }, root);
     register({ kind: "tempdir", path: ghostTemp }, root);
 
@@ -358,7 +364,7 @@ test("path/allowlist helpers are segment-safe", () => {
 test("create auto-sweep removes eligible leftovers and preserves every refusal", async () => {
   const root = makeRepo();
   const managedRoot = makeManagedRoot();
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "wt-sweep-outside-"));
+  const outsideDir = tempDir("wt-sweep-outside-");
   try {
     // Eligible: clean, merged managed worktree.
     const merged = makeMergedWorktree(root, managedRoot, "sweepok");
@@ -531,7 +537,7 @@ test("check-checkout-hygiene reports leftovers warn-only and --strict opts in", 
 test("regression guards still refuse main, dirty, unmerged, non-wt, and outside-root targets", async () => {
   const root = makeRepo();
   const managedRoot = makeManagedRoot();
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "wt-guard-outside-"));
+  const outsideDir = tempDir("wt-guard-outside-");
   try {
     // Main checkout refusal.
     register({ kind: "worktree", path: root, branch: "wt/main" }, root);
@@ -577,6 +583,101 @@ test("regression guards still refuse main, dirty, unmerged, non-wt, and outside-
   } finally {
     fs.rmSync(managedRoot, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- repo-review remediation regressions ------------------------------------
+
+test("J-05b: a symlinked managed root and canonical temp spellings are recognised", () => {
+  const root = makeRepo();
+  const real = tempDir("wt-cleanup-managed-");
+  const link = `${real}-link`;
+  fs.symlinkSync(real, link);
+  const tmpReal = fs.realpathSync("/tmp");
+  try {
+    const { dir, branch } = makeMergedWorktree(root, link, "linked");
+    register({ kind: "worktree", path: path.join(link, "linked"), branch }, root);
+    const result = cleanup(root, { apply: true, managedRoot: link });
+    assert.equal(result.removed.length, 1, JSON.stringify(result.refused));
+    assert.ok(!fs.existsSync(dir));
+    assert.equal(isAllowlistedTempDir(path.join(tmpReal, "csm-x")), true);
+    assert.equal(isAllowlistedTempDir(path.join(tmpReal, "other")), false);
+    assert.equal(isAllowlistedTempDir(path.join(os.homedir(), "csm-x")), false);
+  } finally {
+    fs.rmSync(link, { force: true });
+    fs.rmSync(real, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("D-20a: an intermediate symlink cannot carry a temp removal outside the allowlist", () => {
+  const root = makeRepo();
+  const run = makeAllowlistedTempDir();
+  const victim = tempDir("victim-");
+  try {
+    fs.mkdirSync(path.join(victim, "precious"));
+    fs.symlinkSync(victim, path.join(run, "link"));
+    register({ kind: "tempdir", path: path.join(run, "link", "precious") }, root);
+    const result = cleanup(root, { apply: true, managedRoot: run });
+    assert.ok(fs.existsSync(path.join(victim, "precious")), "victim untouched");
+    assert.match(result.refused[0]?.reason ?? "", /temp allowlist/);
+  } finally {
+    fs.rmSync(run, { recursive: true, force: true });
+    fs.rmSync(victim, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("J-13a: cleanup refuses a temp dir that contains the current process directory", () => {
+  const root = makeRepo();
+  const temp = makeAllowlistedTempDir();
+  const original = process.cwd();
+  try {
+    fs.mkdirSync(path.join(temp, "inner"));
+    register({ kind: "tempdir", path: temp }, root);
+    process.chdir(path.join(temp, "inner"));
+    for (const apply of [false, true]) {
+      const result = cleanup(root, { apply });
+      assert.equal(result.removed.length, 0);
+      assert.match(result.refused[0]?.reason ?? "", /current process directory/);
+    }
+    assert.ok(fs.existsSync(temp));
+  } finally {
+    process.chdir(original);
+    fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("J-13a: a dirty merged worktree is never listed as removable, even in a dry run", () => {
+  const root = makeRepo();
+  const managedRoot = makeManagedRoot();
+  try {
+    const { dir, branch } = makeMergedWorktree(root, managedRoot, "dirtydry");
+    fs.writeFileSync(path.join(dir, "dirty.txt"), "x");
+    register({ kind: "worktree", path: dir, branch }, root);
+    const result = cleanup(root, { apply: false, managedRoot });
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.refused[0]?.reason, "worktree is dirty");
+  } finally {
+    fs.rmSync(managedRoot, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("D-20a: the create-time sweep leaves registered temp dirs to explicit cleanup", () => {
+  const root = makeRepo();
+  const managedRoot = makeManagedRoot();
+  const live = makeAllowlistedTempDir(); // may belong to a running process
+  try {
+    register({ kind: "tempdir", path: live }, root);
+    assert.equal(sweepStaleResources(root, { managedRoot }).removed.length, 0);
+    assert.ok(fs.existsSync(live));
+    assert.equal(cleanup(root, { apply: true, managedRoot }).removed.length, 1);
+  } finally {
+    fs.rmSync(live, { recursive: true, force: true });
+    fs.rmSync(managedRoot, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

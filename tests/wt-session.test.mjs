@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import * as wt from "../scripts/wt-session.mjs";
 import {
   createWorktree,
   pruneWorktrees,
@@ -24,8 +26,14 @@ function git(root, args) {
   }).trim();
 }
 
+// Canonical spelling: git reports real paths, and on macOS os.tmpdir() is
+// behind a symlink (/var -> /private/var).
+function tempDir(prefix) {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
 function makeRepo() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wt-test-"));
+  const root = tempDir("wt-test-");
   git(root, ["init", "-b", "main"]);
   git(root, ["config", "user.email", "t@test"]);
   git(root, ["config", "user.name", "test"]);
@@ -37,7 +45,7 @@ function makeRepo() {
 
 test("createWorktree adds a worktree on wt/<slug> and listWorktrees shows it", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-base-"));
+  const base = tempDir("wt-base-");
   try {
     const { dir, branch } = createWorktree(root, "goal-one", base);
     assert.equal(branch, "wt/goal-one");
@@ -52,7 +60,7 @@ test("createWorktree adds a worktree on wt/<slug> and listWorktrees shows it", (
 
 test("createWorktree refuses a duplicate slug", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-base-"));
+  const base = tempDir("wt-base-");
   try {
     createWorktree(root, "dup", base);
     assert.throws(() => createWorktree(root, "dup", base), /already exists/);
@@ -64,7 +72,7 @@ test("createWorktree refuses a duplicate slug", () => {
 
 test("createWorktree allows a slug that only shares a path prefix", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-base-"));
+  const base = tempDir("wt-base-");
   try {
     createWorktree(root, "goal", base);
     const { dir, branch } = createWorktree(root, "goal-extra", base);
@@ -78,7 +86,7 @@ test("createWorktree allows a slug that only shares a path prefix", () => {
 
 test("mergeWorktree rebases and fast-forwards main; refuses non-main checkout", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-base-"));
+  const base = tempDir("wt-base-");
   try {
     const { dir } = createWorktree(root, "goal-two", base);
     fs.writeFileSync(path.join(dir, "feature.txt"), "work");
@@ -96,7 +104,7 @@ test("mergeWorktree rebases and fast-forwards main; refuses non-main checkout", 
 
 test("removeWorktree refuses dirty and committed-unmerged, then removes cleanly after merge; an empty branch nukes safely", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-base-"));
+  const base = tempDir("wt-base-");
   try {
     const { dir } = createWorktree(root, "goal-three", base);
     fs.writeFileSync(path.join(dir, "feature.txt"), "work");
@@ -193,7 +201,7 @@ test("removeWorktree deletes the branch and tolerates a branch without worktree"
 
 test("pruneWorktrees reaps detached and foreign registrations, spares managed ones", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-prune-base-"));
+  const base = tempDir("wt-prune-base-");
   try {
     // Managed wt/<slug> worktree: must survive.
     const managed = createWorktree(root, "keeper", base);
@@ -300,7 +308,7 @@ function assertNoPackWrites(root) {
 
 test("mergeWorktree guard aborts when both main and wt touch synthetic guard paths; no tree mutation", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-guard-base-"));
+  const base = tempDir("wt-guard-base-");
   try {
     const { dir } = createWorktree(root, "both-sides", base);
     // main advances past the fork point touching a guard path...
@@ -346,7 +354,7 @@ test("mergeWorktree guard aborts when both main and wt touch synthetic guard pat
 
 test("mergeWorktree lets one-side-touched guard paths merge (wt-only and main-only)", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-guard-base-"));
+  const base = tempDir("wt-guard-base-");
   try {
     // wt-only touches a guard path -> passes, and the file lands in main.
     const a = createWorktree(root, "wt-guard", base);
@@ -374,7 +382,7 @@ test("mergeWorktree lets one-side-touched guard paths merge (wt-only and main-on
 
 test("post-merge verification is gated on skill-source merges and never writes in a synthetic repo", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-guard-base-"));
+  const base = tempDir("wt-guard-base-");
   try {
     // Non-skill-source merge: no verification attempt at all.
     const plain = createWorktree(root, "plain", base);
@@ -415,7 +423,7 @@ test("post-merge verification is gated on skill-source merges and never writes i
 
 test("post-merge verification skips loudly on a dirty main checkout and leaves it untouched", () => {
   const root = makeRepo();
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "wt-guard-base-"));
+  const base = tempDir("wt-guard-base-");
   try {
     const { dir } = createWorktree(root, "dirty-main", base);
     commitFile(dir, "csm-a/SKILL.md", "wt skill\n", "wt touches csm-a");
@@ -446,3 +454,323 @@ test("post-merge verification skips loudly on a dirty main checkout and leaves i
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// --- repo-review remediation regressions ------------------------------------
+
+const WT_SESSION = fileURLToPath(new URL("../scripts/wt-session.mjs", import.meta.url));
+
+// Every CLI run is pinned to a throwaway repo and managed root, with the host's
+// trace configuration isolated.
+function cli(root, managedRoot, args, { env = {}, cwd = root } = {}) {
+  const childEnv = { ...process.env, XDG_CONFIG_HOME: path.join(managedRoot, ".xdg") };
+  delete childEnv.CSM_TRACE_LOG;
+  return spawnSync(
+    process.execPath,
+    [WT_SESSION, ...args, "--root", root, "--managed-root", managedRoot],
+    { cwd, encoding: "utf8", env: { ...childEnv, ...env } },
+  );
+}
+
+function withRepo(fn) {
+  return async () => {
+    const root = makeRepo();
+    const base = tempDir("wt-safety-base-");
+    try {
+      await fn(root, base);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+}
+
+const create = (root, base, slug) => cli(root, base, ["create", slug, "--dir", base, "--no-setup"]);
+
+function traceText(root) {
+  const file = path.join(root, ".agents", "logs", "trace.jsonl");
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
+test(
+  "D-01: create never sweeps a sibling worktree that has not started work",
+  withRepo((root, base) => {
+    assert.equal(create(root, base, "alpha").status, 0);
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), "ignored.log\n");
+    fs.writeFileSync(path.join(base, "alpha", "ignored.log"), "keep me");
+    assert.equal(create(root, base, "beta").status, 0);
+    assert.ok(fs.existsSync(path.join(base, "alpha", "ignored.log")), "alpha survives");
+
+    // Still unstarted after being brought up to date, by hand or by merge.
+    commitFile(root, "main.txt", "m", "main moves");
+    git(path.join(base, "alpha"), ["rebase", "main"]);
+    mergeWorktree(root, "beta");
+    assert.equal(create(root, base, "gamma").status, 0);
+    assert.ok(fs.existsSync(path.join(base, "alpha")), "rebased, unstarted alpha survives");
+    assert.ok(fs.existsSync(path.join(base, "beta")), "merged-while-empty beta survives");
+
+    // A commit that was thrown away again is not landed work either.
+    const gamma = path.join(base, "gamma");
+    commitFile(gamma, "g.txt", "g", "g");
+    git(gamma, ["reset", "-q", "--hard", "HEAD~1"]);
+    assert.equal(create(root, base, "delta").status, 0);
+    assert.ok(fs.existsSync(gamma), "reset worktree survives");
+
+    const report = wt.detectLeftovers(root, { managedRoot: base });
+    assert.ok(report.worktrees.every((w) => w.landed === false));
+  }),
+);
+
+test(
+  "D-01: create still sweeps work that landed, including by a manual merge",
+  withRepo((root, base) => {
+    assert.equal(create(root, base, "tool").status, 0);
+    assert.equal(create(root, base, "hand").status, 0);
+    commitFile(path.join(base, "tool"), "t.txt", "t", "t");
+    commitFile(root, "main.txt", "m", "main moves");
+    mergeWorktree(root, "tool"); // rebases, so the original commit is replayed
+    commitFile(path.join(base, "hand"), "h.txt", "h", "h");
+    git(root, ["merge", "-q", "--no-edit", "wt/hand"]);
+    assert.equal(create(root, base, "next").status, 0);
+    assert.ok(!fs.existsSync(path.join(base, "tool")), "tool-merged worktree swept");
+    assert.ok(!fs.existsSync(path.join(base, "hand")), "hand-merged worktree swept");
+  }),
+);
+
+test(
+  "D-01: cleanup never removes the worktree it is run from",
+  withRepo((root, base) => {
+    assert.equal(create(root, base, "here").status, 0);
+    const here = path.join(base, "here");
+    commitFile(here, "h.txt", "h", "h");
+    mergeWorktree(root, "here");
+    const run = cli(root, base, ["cleanup", "--apply"], { cwd: here });
+    assert.match(run.stdout, /refused worktree .*current process directory/);
+    assert.ok(fs.existsSync(here));
+  }),
+);
+
+// Set up a reconcile merge of f.txt, running `hook` (shell) after the ff merge.
+function reconcileFixture(root, base, hook) {
+  commitFile(root, "f.txt", "one\ntwo\nthree\n", "f");
+  commitFile(root, "g.txt", "g\n", "g");
+  const { dir } = createWorktree(root, "rec", base);
+  commitFile(dir, "f.txt", "ONE\ntwo\nthree\n", "wt edits f");
+  fs.writeFileSync(path.join(root, "f.txt"), "one\ntwo\nTHREE-foreign\n");
+  const hookFile = path.join(root, ".git", "hooks", "post-merge");
+  fs.writeFileSync(hookFile, `#!/bin/sh\n${hook}\n`, { mode: 0o755 });
+}
+
+test(
+  "D-02: a refused stash re-apply leaves concurrently saved edits alone",
+  withRepo((root, base) => {
+    reconcileFixture(root, base, "echo NEW-UNSAVED-WORK > f.txt");
+    const run = cli(root, base, ["merge", "rec", "--reconcile"]);
+    assert.equal(fs.readFileSync(path.join(root, "f.txt"), "utf8"), "NEW-UNSAVED-WORK\n");
+    assert.match(git(root, ["stash", "list"]), /wt-session reconcile rec/);
+    assert.notEqual(run.status, 0, "D-09: an unrestored stash is not a success");
+    assert.match(traceText(root), /"outcome":"merged-stash-not-restored"/);
+  }),
+);
+
+test(
+  "D-02/D-09: a conflicting re-apply keeps the stash, cleans its paths, exits non-zero",
+  withRepo((root, base) => {
+    reconcileFixture(root, base, ":");
+    fs.writeFileSync(path.join(root, "f.txt"), "foreign\ntwo\nthree\n");
+    const run = cli(root, base, ["merge", "rec", "--reconcile"]);
+    assert.notEqual(run.status, 0);
+    assert.equal(git(root, ["status", "--porcelain", "--untracked-files=no"]), "");
+    assert.match(git(root, ["stash", "show", "-p", "stash@{0}"]), /\+foreign/);
+  }),
+);
+
+test(
+  "D-03: restore applies its own stash, not whatever is on top",
+  withRepo((root, base) => {
+    reconcileFixture(
+      root,
+      base,
+      "echo OTHER-SESSION > g.txt && git stash push -q -m other -- g.txt",
+    );
+    const run = cli(root, base, ["merge", "rec", "--reconcile"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(path.join(root, "f.txt"), "utf8"), "ONE\ntwo\nTHREE-foreign\n");
+    assert.equal(fs.readFileSync(path.join(root, "g.txt"), "utf8"), "g\n");
+    const stashes = git(root, ["stash", "list"]).split("\n");
+    assert.equal(stashes.length, 1);
+    assert.match(stashes[0], /other$/);
+  }),
+);
+
+test(
+  "D-04: prune keeps a managed worktree that is mid-rebase, even with --force",
+  withRepo((root, base) => {
+    const { dir } = createWorktree(root, "mid", base);
+    commitFile(dir, "a.txt", "a", "a");
+    commitFile(dir, "b.txt", "b", "b");
+    execFileSync("git", ["-C", dir, "rebase", "-i", "HEAD~2"], {
+      env: { ...process.env, GIT_SEQUENCE_EDITOR: "perl -pi -e 's/^pick/edit/ if $. == 1'" },
+      stdio: "ignore",
+    });
+    for (const force of [false, true]) {
+      const result = pruneWorktrees(root, { force });
+      assert.ok(fs.existsSync(dir), `mid-rebase worktree kept (force=${force})`);
+      assert.match(result.skipped[0]?.reason ?? "", /in progress/);
+    }
+  }),
+);
+
+test(
+  "D-04: prune keeps a detached HEAD whose commits nothing else references",
+  withRepo((root, base) => {
+    const dir = path.join(base, "holder");
+    git(root, ["worktree", "add", "--detach", dir, "HEAD"]);
+    commitFile(dir, "only-here.txt", "x", "unreferenced");
+    pruneWorktrees(root);
+    assert.ok(fs.existsSync(dir));
+    pruneWorktrees(root, { force: true });
+    assert.ok(!fs.existsSync(dir), "--force is still the explicit way out");
+  }),
+);
+
+test(
+  "D-05: prune does not treat a failing git status as clean",
+  withRepo((root, base) => {
+    const dir = path.join(base, "foreign");
+    git(root, ["worktree", "add", "-b", "side", dir]);
+    fs.writeFileSync(path.join(dir, "precious.txt"), "p");
+    fs.writeFileSync(path.join(root, ".git", "worktrees", "foreign", "index"), "corrupt");
+    const result = pruneWorktrees(root);
+    assert.ok(fs.existsSync(path.join(dir, "precious.txt")));
+    assert.match(result.skipped[0]?.reason ?? "", /status unavailable/);
+  }),
+);
+
+test(
+  "D-19: prune from a linked worktree never targets the main checkout",
+  withRepo((root, base) => {
+    const { dir } = createWorktree(root, "linked", base);
+    const result = pruneWorktrees(dir);
+    assert.deepEqual(result, { removed: [], skipped: [] });
+    assert.ok(fs.existsSync(path.join(root, "seed.txt")));
+  }),
+);
+
+test(
+  "D-19: untracked directories and non-ASCII names are caught before the rebase",
+  withRepo((root, base) => {
+    for (const [slug, rel] of [
+      ["dirs", "newdir/file.txt"],
+      ["utf", "caf\u00e9 notes.txt"],
+    ]) {
+      const { dir } = createWorktree(root, slug, base);
+      commitFile(dir, rel, "wt", slug);
+      commitFile(root, `main-${slug}.txt`, "m", "main moves");
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), "mine");
+      const tip = git(root, ["rev-parse", `wt/${slug}`]);
+      for (const reconcile of [false, true])
+        assert.throws(
+          () => mergeWorktree(root, slug, { reconcile }),
+          /would (update|be overwritten)/,
+        );
+      assert.equal(git(root, ["rev-parse", `wt/${slug}`]), tip, "branch not rebased");
+      assert.equal(fs.readFileSync(path.join(root, rel), "utf8"), "mine");
+    }
+  }),
+);
+
+test(
+  "D-09: failed post-merge verification exits non-zero and is not pushed",
+  withRepo((root, base) => {
+    commitFile(root, "bootstrap/package/x", "x", "payload");
+    commitFile(root, "csm-a/SKILL.md", "a\n", "skill");
+    commitFile(
+      root,
+      "scripts/pack-bootstrap.mjs",
+      "export function verifyPayloadParity() {}\n",
+      "p",
+    );
+    commitFile(root, "scripts/check-suite.mjs", "process.exit(1);\n", "c");
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), ".agents/\n");
+    const remote = path.join(base, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    git(root, ["remote", "add", "origin", remote]);
+    git(root, ["push", "-q", "origin", "main"]);
+    const before = git(remote, ["rev-parse", "main"]);
+    const { dir } = createWorktree(root, "bad", base);
+    commitFile(dir, "csm-a/SKILL.md", "b\n", "change skill");
+    const run = cli(root, base, ["merge", "bad", "--push"]);
+    assert.notEqual(run.status, 0);
+    assert.equal(git(remote, ["rev-parse", "main"]), before, "unverified main not pushed");
+    assert.match(traceText(root), /"outcome":"merged-unverified"/);
+  }),
+);
+
+test(
+  "D-10: prune removals, prune skips and nuke refusals are traced",
+  withRepo((root, base) => {
+    git(root, ["worktree", "add", "-b", "side", path.join(base, "clean")]);
+    git(root, ["worktree", "add", "-b", "side2", path.join(base, "dirty")]);
+    fs.writeFileSync(path.join(base, "dirty", "d.txt"), "d");
+    cli(root, base, ["prune"]);
+    createWorktree(root, "keep", base);
+    fs.writeFileSync(path.join(base, "keep", "d.txt"), "d");
+    assert.notEqual(cli(root, base, ["nuke", "keep"]).status, 0);
+    const log = traceText(root);
+    assert.match(log, /"action":"prune-remove"/);
+    assert.match(log, /"action":"prune-skip"/);
+    assert.match(log, /"action":"nuke-refuse"/);
+  }),
+);
+
+test(
+  "D-10: an unwritable trace log is reported, not swallowed",
+  withRepo((root, base) => {
+    createWorktree(root, "t", base);
+    const run = cli(root, base, ["nuke", "t"], { env: { CSM_TRACE_LOG: base } });
+    assert.match(run.stderr, /trace not written/);
+  }),
+);
+
+test(
+  "D-10: a failed push after a merge is still traced",
+  withRepo((root, base) => {
+    git(root, ["remote", "add", "origin", path.join(base, "nowhere.git")]);
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), ".agents/\n");
+    const { dir } = createWorktree(root, "p", base);
+    commitFile(dir, "p.txt", "p", "p");
+    git(root, ["update-ref", "refs/remotes/origin/main", "main"]);
+    const run = cli(root, base, ["merge", "p", "--push"]);
+    assert.notEqual(run.status, 0);
+    assert.match(traceText(root), /"outcome":"merged-push-failed"/);
+  }),
+);
+
+test(
+  "D-11: nuke refuses, rather than claims pruned, when git status fails",
+  withRepo((root, base) => {
+    const { dir } = createWorktree(root, "corrupt", base);
+    fs.writeFileSync(path.join(dir, "precious.txt"), "p");
+    fs.writeFileSync(path.join(root, ".git", "worktrees", "corrupt", "index"), "corrupt");
+    assert.throws(() => removeWorktree(root, "corrupt"), /status is unavailable/);
+    assert.ok(fs.existsSync(path.join(dir, "precious.txt")));
+  }),
+);
+
+test(
+  "L-05b: setup installs ignore any parent pnpm workspace",
+  withRepo((root) => {
+    fs.writeFileSync(path.join(root, "package.json"), "{}");
+    fs.mkdirSync(path.join(root, "csm-browse"));
+    fs.writeFileSync(path.join(root, "csm-browse", "package.json"), "{}");
+    const calls = [];
+    wt.setupWorktree(root, { exec: (cmd, args, options) => calls.push({ args, options }) });
+    const installs = calls.filter((c) => c.args.includes("install"));
+    assert.equal(installs.length, 2);
+    for (const c of installs) assert.ok(c.args.includes("--ignore-workspace"), c.args.join(" "));
+    // install-hooks.mjs runs its own pnpm install, which no flag here reaches:
+    // the pinned workspace dir is inherited through its environment.
+    for (const c of calls) assert.equal(c.options.env.NPM_CONFIG_WORKSPACE_DIR, c.options.cwd);
+  }),
+);

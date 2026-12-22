@@ -12,7 +12,8 @@
 //       Creates the worktree and installs locked root/skill tooling by default.
 //       Use --no-setup for a Git-only worktree. Before creating, it auto-sweeps
 //       stale managed resources with the same fail-closed policy as `cleanup`
-//       (never --force; refusals are reported, never guessed).
+//       (never --force; refusals are reported, never guessed). A worktree is
+//       stale only once work committed on its branch has landed in main.
 //   node scripts/wt-session.mjs list [--root <repo>]
 //   node scripts/wt-session.mjs merge <goal-slug> [--push] [--reconcile] [--root <repo>]
 //       Merges only when the main checkout has no uncommitted changes to the
@@ -20,6 +21,8 @@
 //       explicit --reconcile opt-in instead stashes tracked foreign edits to a
 //       named stash, merges, and restores them after the check-only post-merge
 //       verification; untracked collisions always refuse (never auto-stashed).
+//       Exits non-zero when the merge happened but verification failed, the
+//       stash could not be re-applied, or a requested push did not happen.
 //   node scripts/wt-session.mjs nuke <goal-slug> [--force] [--root <repo>]
 //   node scripts/wt-session.mjs prune [--force] [--root <repo>]
 //   node scripts/wt-session.mjs cleanup [--apply] [--root <repo>]
@@ -33,14 +36,18 @@
 //
 // `cleanup` is registry-driven and DRY-RUN by default: with no `--apply` it
 // deletes nothing and prints what it would remove. It removes only a registered
-// managed worktree under the managed root (branch ^wt/, clean, merged into
-// main) and a registered temp dir under /tmp/csm-* or /tmp/opencode/csm-*;
+// managed worktree under the managed root (branch ^wt/, clean, not the current
+// directory, its own work merged into main) and a registered temp dir under
+// /tmp/csm-* or /tmp/opencode/csm-*;
 // everything else is refused and skipped. See scripts/lib/temp-registry.mjs.
 //
 // `prune` reaps worktree registrations the helper does not manage: detached
 // HEAD checkouts (e.g. safety holders left by history rewrites), foreign
 // branches, and registrations whose directory is already gone. Managed
-// wt/<slug> worktrees and the main checkout are never touched.
+// wt/<slug> worktrees, the main checkout and any worktree with a rebase, merge
+// or bisect in progress are never touched; --force is needed for a dirty or
+// unreadable worktree, unreferenced detached commits, or a detached worktree
+// under the managed root.
 //
 // `--root` overrides the repo (default: the git top-level of the cwd), so
 // tests can point the helper at a throwaway repository.
@@ -51,6 +58,7 @@ import process from "node:process";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import {
+  canonicalPath,
   list as listRegistry,
   register as registerTemp,
   unregister as unregisterTemp,
@@ -120,7 +128,9 @@ function appendSessionTrace(root, action, target, justification, outcome) {
     // tracing must never break worktree/cleanup operations
     return null;
   }
-  const guarded = promise.catch(() => {});
+  const guarded = promise.catch((err) => {
+    console.error(`wt-session: warning: trace not written (${action} ${target}): ${err.message}`);
+  });
   pendingTraces.add(guarded);
   guarded.finally(() => pendingTraces.delete(guarded));
   return guarded;
@@ -155,6 +165,46 @@ function gitOk(repoRoot, args) {
     return true;
   } catch {
     return false;
+  }
+}
+
+function samePath(a, b) {
+  return canonicalPath(a) === canonicalPath(b);
+}
+
+function isDirAtOrUnder(target, parent) {
+  return samePath(target, parent) || isDirUnder(target, parent);
+}
+
+// Porcelain status of a worktree, or null when it cannot be trusted: git failed,
+// or answered for some enclosing repository instead. Never read null as clean.
+function worktreeStatus(dir) {
+  try {
+    if (!samePath(git(dir, ["rev-parse", "--show-toplevel"]), dir)) return null;
+    return git(dir, ["status", "--porcelain", "--untracked-files=normal"]);
+  } catch {
+    return null;
+  }
+}
+
+const IN_PROGRESS_MARKERS = [
+  ["rebase-merge", "rebase"],
+  ["rebase-apply", "rebase"],
+  ["BISECT_LOG", "bisect"],
+  ["MERGE_HEAD", "merge"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"],
+];
+
+// The unfinished git operation in a worktree, "" for none, null when unknown.
+function operationInProgress(dir) {
+  try {
+    if (!samePath(git(dir, ["rev-parse", "--show-toplevel"]), dir)) return null;
+    const gitDir = git(dir, ["rev-parse", "--absolute-git-dir"]);
+    const hit = IN_PROGRESS_MARKERS.find(([marker]) => fs.existsSync(path.join(gitDir, marker)));
+    return hit ? hit[1] : "";
+  } catch {
+    return null;
   }
 }
 
@@ -214,39 +264,40 @@ export function createWorktree(root, slug, base) {
       `branch ${branch} already exists — pick another goal slug or merge/nuke it first`,
     );
   }
-  const dir = path.join(base, slug);
-  if (
-    gitOk(root, ["worktree", "list", "--porcelain"]) &&
-    git(root, ["worktree", "list", "--porcelain"])
-      .split("\n")
-      .some((line) => line === `worktree ${dir}`)
-  ) {
+  const dir = canonicalPath(path.join(base, slug));
+  if (worktreeRecords(root).some((r) => samePath(r.dir, dir))) {
     throw new Error(`worktree ${dir} already exists`);
   }
   git(root, ["worktree", "add", dir, "-b", branch]);
   return { dir, branch };
 }
 
-function setupWorktree(dir) {
+// The default managed root is under $HOME, so a pnpm-workspace.yaml in any
+// parent would make pnpm install into (or purge) that parent. Pin the workspace
+// to the directory being set up: the flag covers our installs, the environment
+// variable also covers the pnpm runs inside install-hooks.mjs.
+export function setupWorktree(dir, { exec = execFileSync } = {}) {
   const env = { ...process.env, CI: process.env.CI || "true" };
   const node22 = path.join(dir, "scripts", "with-node22.mjs");
   const run = (cwd, args) =>
-    execFileSync(process.execPath, [node22, "--exec", "pnpm", ...args], {
+    exec(process.execPath, [node22, "--exec", ...args], {
       cwd,
-      env,
+      env: { ...env, NPM_CONFIG_WORKSPACE_DIR: cwd },
       stdio: "inherit",
     });
+  const install = [
+    "pnpm",
+    "install",
+    "--frozen-lockfile",
+    "--ignore-scripts",
+    "--ignore-workspace",
+  ];
   if (!fs.existsSync(path.join(dir, "package.json")))
     return { root: false, browse: false, hooks: false };
-  run(dir, ["install", "--frozen-lockfile", "--ignore-scripts"]);
+  run(dir, install);
   const browse = fs.existsSync(path.join(dir, "csm-browse", "package.json"));
-  if (browse)
-    run(path.join(dir, "csm-browse"), ["install", "--frozen-lockfile", "--ignore-scripts"]);
-  execFileSync(process.execPath, [node22, "--exec", "node", "scripts/install-hooks.mjs"], {
-    cwd: dir,
-    env,
-    stdio: "inherit",
-  });
+  if (browse) run(path.join(dir, "csm-browse"), install);
+  run(dir, ["node", "scripts/install-hooks.mjs"]);
   return { root: true, browse, hooks: true };
 }
 
@@ -303,8 +354,7 @@ function hasSkillSourceStructure(root) {
 // reported loudly and leaves the tree untouched. Returns { verified } for
 // observability/callers; skips report verified:false with a reason.
 function verifyMergedMain(root) {
-  const status = gitOk(root, ["status", "--porcelain"]) ? git(root, ["status", "--porcelain"]) : "";
-  if (status !== "") {
+  if (worktreeStatus(root) !== "") {
     console.error(
       "post-merge verification skipped: main checkout is dirty (R7) — commit or stash before merging the next worktree; tree left untouched",
     );
@@ -362,84 +412,147 @@ function verifyMergedMain(root) {
 // `--reconcile` is the explicit opt-in to the non-destructive stash pattern for
 // tracked foreign edits only (untracked collisions always refuse). The S6 guard
 // still runs before this, and the post-merge verification is unchanged.
-function parsePorcelainPaths(porcelain, { onlyUntracked = false } = {}) {
-  const paths = new Set();
-  for (const line of porcelain.split("\n")) {
-    if (line.trim() === "") continue;
-    const code = line.slice(0, 2);
-    if (onlyUntracked !== (code === "??")) continue;
-    let p = line.slice(3);
-    const arrow = p.indexOf(" -> ");
-    if (arrow !== -1) p = p.slice(arrow + 4);
-    if (p.startsWith('"') && p.endsWith('"')) {
-      try {
-        p = JSON.parse(p);
-      } catch {
-        p = p.slice(1, -1);
-      }
+// NUL-separated output: no quoting of spaces or non-ASCII names, and untracked
+// directories are listed file by file.
+function dirtyPaths(root) {
+  const fields = gitRaw(root, ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0");
+  const tracked = new Set();
+  const untracked = new Set();
+  const renamed = new Set();
+  for (let i = 0; i < fields.length; i += 1) {
+    if (fields[i] === "") continue;
+    const code = fields[i].slice(0, 2);
+    const p = fields[i].slice(3).replace(/\/$/, "");
+    (code === "??" ? untracked : tracked).add(p);
+    if (/[RC]/.test(code)) {
+      const from = fields[++i];
+      if (code.includes("R")) tracked.add(from);
+      renamed.add(p).add(from);
     }
-    paths.add(p);
   }
-  return paths;
+  return { tracked, untracked, renamed };
 }
 
 function mainUpdatePaths(root, branch) {
-  return new Set(
-    git(root, ["diff", "--name-only", "--no-renames", "main", branch])
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean),
-  );
+  return gitRaw(root, ["diff", "--name-only", "--no-renames", "-z", "main", branch])
+    .split("\0")
+    .filter(Boolean);
+}
+
+// Same path, or one is a directory containing the other (file/directory clash).
+function pathsOverlap(a, b) {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
 // Refuse, or (with `reconcile`) stash the tracked foreign edits, when the main
 // checkout has uncommitted changes to paths the merge would update. Returns the
-// named stash message when a reconcile stash was created, else null.
+// created stash (identified by commit id, never by stack position), else null.
 function guardDirtyMain(root, slug, branch, { reconcile = false } = {}) {
   const updatePaths = mainUpdatePaths(root, branch);
-  if (updatePaths.size === 0) return null;
-  const porcelain = gitRaw(root, ["status", "--porcelain"]);
-  const trackedDirty = parsePorcelainPaths(porcelain);
-  const untrackedDirty = parsePorcelainPaths(porcelain, { onlyUntracked: true });
-  const conflicts = [...trackedDirty, ...untrackedDirty].filter((p) => updatePaths.has(p));
+  if (updatePaths.length === 0) return null;
+  const { tracked, untracked, renamed } = dirtyPaths(root);
+  const collides = (p) => updatePaths.some((u) => pathsOverlap(p, u));
+  const trackedConflicts = [...tracked].filter(collides);
+  const untrackedConflicts = [...untracked].filter(collides);
+  const conflicts = [...trackedConflicts, ...untrackedConflicts];
   if (conflicts.length === 0) return null;
-  const untracked = conflicts.filter((p) => untrackedDirty.has(p));
-  const trackedConflicts = conflicts.filter((p) => !untrackedDirty.has(p));
   if (!reconcile)
     throw new Error(
       `main checkout is dirty for paths this merge would update (${conflicts.join(", ")}) — ` +
         `commit or stash them, then retry; or re-run with --reconcile to stash tracked foreign edits to a named stash and restore them after the merge`,
     );
-  if (untracked.length > 0)
+  if (untrackedConflicts.length > 0)
     throw new Error(
-      `--reconcile refusing: untracked path(s) in main would be overwritten (${untracked.join(", ")}) — move them aside first (untracked files are never auto-stashed)`,
+      `--reconcile refusing: untracked path(s) in main would be overwritten (${untrackedConflicts.join(", ")}) — move them aside first (untracked files are never auto-stashed)`,
+    );
+  if (trackedConflicts.some((p) => renamed.has(p)))
+    throw new Error(
+      `--reconcile refusing: a staged rename in main would be overwritten (${trackedConflicts.join(", ")}) — commit or unstage it first`,
     );
   const stashMsg = `wt-session reconcile ${slug} ${new Date().toISOString()}`;
   git(root, ["stash", "push", "-m", stashMsg, "--", ...trackedConflicts]);
+  const stash = stashList(root).find((e) => e.subject.endsWith(stashMsg));
+  if (!stash) return null;
   console.error(
-    `reconcile: stashed foreign tracked edits to "${stashMsg}" (${trackedConflicts.join(", ")}); re-applied after the merge (a conflicting re-apply preserves the named stash)`,
+    `reconcile: stashed foreign tracked edits to "${stashMsg}" (${trackedConflicts.join(", ")}); re-applied after the merge (a failed re-apply preserves the named stash)`,
   );
-  return { stashMsg, paths: trackedConflicts };
+  return { stashMsg, sha: stash.sha, paths: trackedConflicts };
 }
 
-// Best-effort, non-destructive restore of a reconcile stash after the merge.
-// A clean pop drops the stash; a conflicting pop leaves the named stash intact
-// (git keeps it) and we reset ONLY the conflicting paths back to the merged
-// state so the tree is clean and the operator can `git stash pop` manually.
-function restoreReconcileStash(root, reconcileStash) {
-  if (!reconcileStash) return;
+// The stash stack is shared by every worktree: other sessions push onto it.
+function stashList(root) {
+  return git(root, ["stash", "list", "--format=%H%x09%gd%x09%gs"])
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, ref, ...subject] = line.split("\t");
+      return { sha, ref, subject: subject.join("\t") };
+    });
+}
+
+// `stash drop` only accepts a stack position; if another push moved ours between
+// the lookup and the drop, put the wrongly dropped entry straight back.
+function dropStash(root, sha) {
+  const entry = stashList(root).find((e) => e.sha === sha);
+  if (!entry) return;
+  const dropped = /\(([0-9a-f]{40,})\)/.exec(git(root, ["stash", "drop", entry.ref]))?.[1];
+  if (dropped && dropped !== sha)
+    git(root, ["stash", "store", "-m", "restored by wt-session", dropped]);
+}
+
+// Re-apply a reconcile stash after the merge. It is dropped only after a clean
+// apply. A refused apply (the files changed again meanwhile) touches nothing. A
+// conflicting apply resets the stashed paths, which it had required to be clean,
+// back to the merged state; the stash keeps the foreign edits.
+function restoreReconcileStash(root, stash) {
+  if (!stash) return true;
   try {
-    git(root, ["stash", "pop"]);
-    console.log(`reconcile: restored foreign edits from "${reconcileStash.stashMsg}"`);
+    git(root, ["stash", "apply", stash.sha]);
   } catch {
-    try {
-      git(root, ["checkout", "-f", "HEAD", "--", ...reconcileStash.paths]);
-    } catch {
-      /* best effort — the named stash is preserved either way */
+    const conflicted = git(root, ["diff", "--name-only", "--diff-filter=U", "--", ...stash.paths]);
+    if (conflicted !== "") {
+      for (const p of stash.paths) {
+        try {
+          git(root, ["checkout", "HEAD", "--", p]);
+        } catch {
+          // deleted by the merge: drop the conflicted copy (it is in the stash)
+          gitOk(root, ["rm", "-f", "-q", "--", p]);
+        }
+      }
     }
     console.error(
-      `reconcile: could not re-apply foreign edits from "${reconcileStash.stashMsg}" (conflict) — the named stash is preserved; resolve with: git stash pop`,
+      `reconcile: could not re-apply foreign edits from "${stash.stashMsg}" (${conflicted !== "" ? "conflict" : "files changed since they were stashed; left untouched"}) — the named stash is preserved; resolve with: git stash apply ${stash.sha}`,
     );
+    return false;
+  }
+  dropStash(root, stash.sha);
+  console.log(`reconcile: restored foreign edits from "${stash.stashMsg}"`);
+  return true;
+}
+
+// Records that a branch's own commits reached main: a rebase replays them under
+// new ids, which the branch reflog alone would not recognise.
+function landedKey(branch) {
+  return `branch.${branch}.csmLanded`;
+}
+
+// True only when work committed on this branch is now in main. Being an ancestor
+// of main is not enough: a worktree that has not started yet is one too, even
+// after being rebased onto a newer main. Without evidence, the answer is no.
+function hasLandedWork(root, branch) {
+  if (!isBranchMergedIntoMain(root, branch)) return false;
+  const ref = `refs/heads/${branch}`;
+  try {
+    const tip = git(root, ["rev-parse", ref]);
+    if (gitOk(root, ["config", "--get", landedKey(branch)]))
+      if (git(root, ["config", "--get", landedKey(branch)]) === tip) return true;
+    return git(root, ["log", "-g", "--format=%H%x09%gs", ref])
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .filter(([, subject]) => /^(commit|cherry-pick|revert|am)\b/.test(subject ?? ""))
+      .some(([sha]) => gitOk(root, ["merge-base", "--is-ancestor", sha, tip]));
+  } catch {
+    return false;
   }
 }
 
@@ -474,6 +587,7 @@ export function mergeWorktree(root, slug, { push = false, reconcile = false } = 
       console.error(`fetch origin failed (${err.message}) — continuing with local base`);
     }
   }
+  if (push && !hasRemote) throw new Error("no origin remote — cannot push");
   const base = hasRemote ? "origin/main" : "main";
   // S6 guard — AFTER base resolution and BEFORE the rebase (which would mutate
   // the wt history): when both main and wt/<slug> changed skill-source or
@@ -491,7 +605,10 @@ export function mergeWorktree(root, slug, { push = false, reconcile = false } = 
   // T010 clean-main precondition — BEFORE the rebase (zero mutation on refusal):
   // refuse a merge whose updated paths collide with uncommitted main edits, or
   // stash those tracked edits behind the explicit --reconcile opt-in.
-  let reconcileStash = guardDirtyMain(root, slug, branch, { reconcile });
+  const reconcileStash = guardDirtyMain(root, slug, branch, { reconcile });
+  const hasOwnCommits = git(root, ["rev-list", "--count", `main..${branch}`]) !== "0";
+  let verification = null;
+  let restored = true;
   try {
     try {
       git(wt, ["rebase", base]);
@@ -509,28 +626,34 @@ export function mergeWorktree(root, slug, { push = false, reconcile = false } = 
     const preMergeMain = git(root, ["rev-parse", "refs/heads/main"]);
     git(root, ["merge", "--ff-only", branch]);
     const postMergeMain = git(root, ["rev-parse", "refs/heads/main"]);
+    if (hasOwnCommits)
+      git(root, ["config", landedKey(branch), git(root, ["rev-parse", `refs/heads/${branch}`])]);
     // S6 post-merge step: skill-source/generated merges get a CHECK-ONLY
     // verification in the main checkout (never a repairing pack write — R7).
     if (
       postMergeMain !== preMergeMain &&
       gitDiffDirty(root, preMergeMain, postMergeMain, S6_GUARD_PATHS)
     )
-      verifyMergedMain(root);
-  } catch (err) {
-    // Never strand a reconcile stash on a failed rebase/merge: put the foreign
-    // edits back before propagating the error.
-    restoreReconcileStash(root, reconcileStash);
-    reconcileStash = null;
-    throw err;
+      verification = verifyMergedMain(root);
+  } finally {
+    // After the check-only verification (which needs a clean tree), and also on
+    // a failed rebase/merge: never strand a reconcile stash.
+    restored = restoreReconcileStash(root, reconcileStash);
   }
-  // T010: restore any stashed foreign tracked edits AFTER the check-only
-  // verification (so it still ran against a clean tree), never losing them.
-  restoreReconcileStash(root, reconcileStash);
-  if (push) {
-    if (!hasRemote) throw new Error("no origin remote — cannot push");
-    git(root, ["push", "origin", "main"]);
+  // Only "not a skills checkout" means there was nothing to verify.
+  const unverified = verification?.verified === false && verification.reason !== "no-structure";
+  let pushed = false;
+  let pushError = null;
+  if (push && unverified) pushError = `not pushed: main is unverified (${verification.reason})`;
+  else if (push) {
+    try {
+      git(root, ["push", "origin", "main"]);
+      pushed = true;
+    } catch (err) {
+      pushError = `push failed: ${String(err.stderr || err.message).trim()}`;
+    }
   }
-  return { dir: wt, branch, pushed: push && hasRemote };
+  return { dir: wt, branch, pushed, pushError, verification, restored };
 }
 
 // --- T008: safe branch reaping ---------------------------------------------
@@ -595,12 +718,9 @@ export function removeWorktree(root, slug, { force = false } = {}) {
     }
     throw new Error(`no worktree for ${slug} found`);
   }
-  if (path.resolve(entry.dir) === path.resolve(root))
+  if (samePath(entry.dir, root) || samePath(entry.dir, worktreeRecords(root)[0].dir))
     throw new Error("refusing to remove the main checkout");
-  let status = "";
-  if (gitOk(root, ["-C", entry.dir, "status", "--porcelain"])) {
-    status = git(root, ["-C", entry.dir, "status", "--porcelain"]);
-  } else {
+  if (!fs.existsSync(entry.dir)) {
     // Registration exists but the directory is gone (pruned manually):
     // clean up the stale registration so `worktree remove` can proceed, then
     // reap a merged, unchecked-out branch if one survives.
@@ -614,7 +734,12 @@ export function removeWorktree(root, slug, { force = false } = {}) {
       branchDeleted = deleteBranch(root, branch, { force });
     return { dir: entry.dir, branch, pruned: true, branchDeleted };
   }
-  if (status !== "" && !force)
+  const status = worktreeStatus(entry.dir);
+  if (status === null && !force)
+    throw new Error(
+      `worktree ${entry.dir} exists but its git status is unavailable — repair it or pass --force`,
+    );
+  if (status && !force)
     throw new Error(`worktree ${entry.dir} has uncommitted changes — commit/stash or pass --force`);
   // Fully merged (ancestor-of-main) guard. The helper always merges ff-only, so
   // a merged branch is an ancestor of main; a branch with commits main lacks is
@@ -639,58 +764,68 @@ export function removeWorktree(root, slug, { force = false } = {}) {
 // F8-12: reap foreign/stale worktree registrations. The Aug-20 history purge
 // left a detached-HEAD safety worktree (/tmp/head-check) registered forever:
 // prune never fires while its directory exists, and nuke cannot match it
-// (detached = no branch). Policy: main checkout and managed wt/<slug>
-// worktrees are untouchable here; everything else is removed when clean,
-// with --force for dirty ones, plus one `worktree prune` pass for
-// registrations whose directory is already gone.
-export function pruneWorktrees(root, { force = false } = {}) {
-  const lines = git(root, ["worktree", "list", "--porcelain"]).split("\n");
-  const entries = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].startsWith("worktree ")) {
-      entries.push({ dir: lines[i].slice("worktree ".length), branch: null, detached: false });
-    } else if (lines[i].startsWith("branch ")) {
-      entries[entries.length - 1].branch = lines[i].slice("branch ".length);
-    } else if (lines[i].startsWith("detached")) {
-      entries[entries.length - 1].detached = true;
-    }
-  }
+// (detached = no branch). Policy: main checkout, managed wt/<slug> worktrees
+// and unfinished git operations are untouchable here; anything else is removed
+// when clean, --force covering what could lose work, plus one `worktree prune`
+// pass for registrations whose directory is already gone.
+export function pruneWorktrees(root, { force = false, managedRoot = MANAGED_WORKTREE_ROOT } = {}) {
+  const records = worktreeRecords(root);
   const removed = [];
   const skipped = [];
-  for (const entry of entries) {
-    if (path.resolve(entry.dir) === path.resolve(root)) continue;
-    let exists = true;
-    try {
-      fs.statSync(entry.dir);
-    } catch {
-      exists = false;
-    }
-    if (!exists) {
+  const note = (entry, action, detail, outcome) =>
+    appendSessionTrace(root, action, entry.dir, detail, outcome);
+  const skip = (entry, reason) => {
+    skipped.push({ dir: entry.dir, branch: entry.branch, reason });
+    note(entry, "prune-skip", reason, "skipped");
+  };
+  // records[0] is the main checkout, which `root` need not be.
+  for (const entry of records.slice(1)) {
+    if (samePath(entry.dir, root)) continue;
+    if (!fs.existsSync(entry.dir)) {
       // A registration whose directory is gone is stale no matter whose it
       // was — clear it (the branch, if any, survives for nuke-style cleanup).
       removed.push({ dir: entry.dir, branch: entry.branch, kind: "missing" });
+      note(entry, "prune-remove", "registration without a directory", "pruned");
       continue;
     }
-    if (path.resolve(entry.dir) !== path.resolve(root)) {
-      const managed =
-        !entry.detached &&
-        typeof entry.branch === "string" &&
-        entry.branch.startsWith("refs/heads/wt/");
-      if (managed) continue;
-    }
-    const status = gitOk(root, ["-C", entry.dir, "status", "--porcelain"])
-      ? git(root, ["-C", entry.dir, "status", "--porcelain"])
-      : "";
-    if (status !== "" && !force) {
-      skipped.push({ dir: entry.dir, branch: entry.branch, reason: "dirty — rerun with --force" });
+    if (!entry.detached && entry.branch?.startsWith("refs/heads/wt/")) continue;
+    const operation = operationInProgress(entry.dir);
+    if (operation) {
+      // A managed worktree looks detached while it is mid-rebase or mid-bisect.
+      skip(entry, `${operation} in progress — finish or abort it first`);
       continue;
     }
-    git(root, ["worktree", "remove", "--force", entry.dir]);
-    removed.push({
-      dir: entry.dir,
-      branch: entry.branch,
-      kind: entry.detached ? "detached" : "foreign",
-    });
+    if (isDirAtOrUnder(process.cwd(), entry.dir)) {
+      skip(entry, "current process directory");
+      continue;
+    }
+    const status = worktreeStatus(entry.dir);
+    if (!force) {
+      let reason = null;
+      if (status === null) reason = "status unavailable — repair it or rerun with --force";
+      else if (status !== "") reason = "dirty — rerun with --force";
+      else if (entry.detached && isDirUnder(entry.dir, managedRoot))
+        reason = "detached worktree under the managed root — rerun with --force";
+      else if (
+        entry.detached &&
+        git(entry.dir, ["for-each-ref", "--count=1", "--contains", "HEAD"]) === ""
+      )
+        reason = "detached HEAD holds commits no ref reaches — rerun with --force";
+      if (reason) {
+        skip(entry, reason);
+        continue;
+      }
+    }
+    try {
+      // Without --force git re-checks cleanliness itself.
+      git(root, ["worktree", "remove", ...(status === "" ? [] : ["--force"]), entry.dir]);
+    } catch (err) {
+      skip(entry, `git worktree remove failed: ${String(err.stderr || err.message).trim()}`);
+      continue;
+    }
+    const kind = entry.detached ? "detached" : "foreign";
+    removed.push({ dir: entry.dir, branch: entry.branch, kind });
+    note(entry, "prune-remove", `${kind} worktree`, "removed");
   }
   // One prune pass clears every registration whose directory is gone.
   git(root, ["worktree", "prune", "-v"]);
@@ -701,8 +836,8 @@ export function pruneWorktrees(root, { force = false } = {}) {
 // Cleanup is DRY-RUN by default and removes only two classes of resource:
 //   1. a registry "worktree" entry whose absolute path resolves strictly under
 //      MANAGED_WORKTREE_ROOT, whose branch matches ^wt/, that git still lists
-//      as that exact non-detached worktree, that is clean, and whose branch is
-//      an ancestor of main;
+//      as that exact non-detached worktree, that is clean, that is not the
+//      current process directory, and whose own work is merged into main;
 //   2. a registry "tempdir" entry whose path resolves under the allowlist
 //      (/tmp/csm-… or /tmp/opencode/csm-…) and that is not the current process
 //      directory (or an ancestor of it).
@@ -714,14 +849,31 @@ const TEMP_DIR_ALLOWLIST = ["/tmp/csm-", "/tmp/opencode/csm-"];
 // Strict directory containment: equal paths and path-prefix collisions
 // (/root/a vs /root/ab) are NOT "under".
 export function isDirUnder(target, parent) {
-  const t = path.resolve(target);
-  const p = path.resolve(parent);
+  const t = canonicalPath(target);
+  const p = canonicalPath(parent);
   return t !== p && t.startsWith(p + path.sep);
 }
 
+// Where removing `target` would really act: parents resolved, a final symlink
+// kept as itself (removing it removes only the link).
+function removalPath(target) {
+  const abs = path.resolve(target);
+  return path.join(canonicalPath(path.dirname(abs)), path.basename(abs));
+}
+
+function hasPrefix(value, prefixes) {
+  return prefixes.some((prefix) => value.startsWith(prefix) && value.length > prefix.length);
+}
+
+// Both the spelling and the place it resolves to must be allowlisted. Only /tmp
+// itself may be a symlink (macOS: /private/tmp).
 export function isAllowlistedTempDir(target) {
-  const t = path.resolve(target);
-  return TEMP_DIR_ALLOWLIST.some((prefix) => t.startsWith(prefix) && t.length > prefix.length);
+  const tmp = canonicalPath("/tmp");
+  const canonical = TEMP_DIR_ALLOWLIST.map((prefix) => tmp + prefix.slice("/tmp".length));
+  return (
+    hasPrefix(path.resolve(target), [...TEMP_DIR_ALLOWLIST, ...canonical]) &&
+    hasPrefix(removalPath(target), canonical)
+  );
 }
 
 function worktreeRecords(root) {
@@ -739,10 +891,14 @@ function worktreeRecords(root) {
   return records;
 }
 
-export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_ROOT } = {}) {
+export function cleanup(
+  root,
+  { apply = false, managedRoot = MANAGED_WORKTREE_ROOT, tempDirs = true } = {},
+) {
   const mainRoot = path.resolve(root);
   const mRoot = path.resolve(managedRoot);
   const ownDir = process.cwd();
+  const holdsOwnDir = (target) => isDirAtOrUnder(ownDir, target);
   const removed = [];
   const refused = [];
   const tolerated = [];
@@ -772,7 +928,7 @@ export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_RO
     const target = path.resolve(entry.path);
 
     if (entry.kind === "worktree") {
-      if (target === mainRoot) {
+      if (samePath(target, mainRoot)) {
         refuse(entry, target, "main checkout");
         continue;
       }
@@ -788,7 +944,7 @@ export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_RO
         clear(entry, target, "already-missing");
         continue;
       }
-      const record = worktreeRecords(root).find((r) => path.resolve(r.dir) === target);
+      const record = worktreeRecords(root).find((r) => samePath(r.dir, target));
       if (!record) {
         refuse(entry, target, "not a registered git worktree (foreign/detached)");
         continue;
@@ -797,16 +953,25 @@ export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_RO
         refuse(entry, target, "git worktree branch is detached or foreign");
         continue;
       }
-      if (!gitOk(root, ["-C", target, "status", "--porcelain"])) {
+      if (holdsOwnDir(target)) {
+        refuse(entry, target, "current process directory");
+        continue;
+      }
+      const status = worktreeStatus(target);
+      if (status === null) {
         refuse(entry, target, "worktree status unavailable");
         continue;
       }
-      if (git(root, ["-C", target, "status", "--porcelain"]) !== "") {
+      if (status !== "") {
         refuse(entry, target, "worktree is dirty");
         continue;
       }
-      if (!gitOk(root, ["merge-base", "--is-ancestor", entry.branch, "main"])) {
+      if (!isBranchMergedIntoMain(root, entry.branch)) {
         refuse(entry, target, `branch ${entry.branch} is not merged into main`);
+        continue;
+      }
+      if (!hasLandedWork(root, entry.branch)) {
+        refuse(entry, target, `branch ${entry.branch} has no landed work of its own (not started)`);
         continue;
       }
       if (!apply) {
@@ -832,11 +997,12 @@ export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_RO
     }
 
     // kind === "tempdir"
+    if (!tempDirs) continue;
     if (!isAllowlistedTempDir(target)) {
       refuse(entry, target, "not under temp allowlist (/tmp/csm-* or /tmp/opencode/csm-*)");
       continue;
     }
-    if (target === ownDir || isDirUnder(ownDir, target)) {
+    if (holdsOwnDir(target)) {
       refuse(entry, target, "current process directory");
       continue;
     }
@@ -849,7 +1015,7 @@ export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_RO
       continue;
     }
     try {
-      fs.rmSync(target, { recursive: true, force: true });
+      fs.rmSync(removalPath(target), { recursive: true, force: true });
     } catch (err) {
       refuse(entry, target, `fs.rm failed: ${String(err.message).split("\n")[0]}`);
       continue;
@@ -862,11 +1028,12 @@ export function cleanup(root, { apply = false, managedRoot = MANAGED_WORKTREE_RO
   return { apply, removed, refused, tolerated };
 }
 
-// T008: `create` auto-sweeps stale managed resources before allocating a new
-// worktree. This is EXACTLY `cleanup --apply` (never --force): the same
-// fail-closed policy, registry-driven, so every existing refusal is preserved.
+// T008: `create` auto-sweeps stale managed worktrees before allocating a new
+// one: `cleanup --apply` (never --force), so every refusal is preserved. Temp
+// dirs are left to an explicit `cleanup`: a registered one may be in use by a
+// process that is still running.
 export function sweepStaleResources(root, { managedRoot = MANAGED_WORKTREE_ROOT } = {}) {
-  return cleanup(root, { apply: true, managedRoot });
+  return cleanup(root, { apply: true, managedRoot, tempDirs: false });
 }
 
 // T008: READ-ONLY leftover check. Reports, and never deletes:
@@ -878,11 +1045,6 @@ export function sweepStaleResources(root, { managedRoot = MANAGED_WORKTREE_ROOT 
 export function detectLeftovers(root, { managedRoot = MANAGED_WORKTREE_ROOT } = {}) {
   const mRoot = path.resolve(managedRoot);
   const mainRoot = path.resolve(root);
-  const cwd = path.resolve(process.cwd());
-  const containsCwd = (dir) => {
-    const resolved = path.resolve(dir);
-    return cwd === resolved || cwd.startsWith(resolved + path.sep);
-  };
   const worktrees = [];
   const checkedOut = new Set();
   for (const record of worktreeRecords(root)) {
@@ -896,10 +1058,12 @@ export function detectLeftovers(root, { managedRoot = MANAGED_WORKTREE_ROOT } = 
     if (record.detached) continue;
     if (typeof record.branch !== "string" || !record.branch.startsWith("refs/heads/wt/")) continue;
     if (!isDirUnder(record.dir, mRoot)) continue;
-    if (containsCwd(record.dir)) continue;
+    if (isDirAtOrUnder(process.cwd(), record.dir)) continue;
+    const branch = record.branch.slice("refs/heads/".length);
     worktrees.push({
       path: path.resolve(record.dir),
-      branch: record.branch.slice("refs/heads/".length),
+      branch,
+      landed: hasLandedWork(root, branch),
     });
   }
   const branches = [];
@@ -915,7 +1079,7 @@ export function detectLeftovers(root, { managedRoot = MANAGED_WORKTREE_ROOT } = 
   for (const branch of refs) {
     if (checkedOut.has(branch)) continue;
     if (!isBranchMergedIntoMain(root, branch)) continue;
-    branches.push({ branch, merged: true });
+    branches.push({ branch, merged: true, landed: hasLandedWork(root, branch) });
   }
   return { root: mainRoot, managedRoot: mRoot, worktrees, branches };
 }
@@ -929,8 +1093,13 @@ export function formatLeftovers(report) {
     `WARN leftover check: ${worktrees.length} managed worktree(s) and ${branches.length} merged branch(es) remain`,
   ];
   for (const w of worktrees)
-    lines.push(`  leftover worktree: ${w.path} (${w.branch}) (may be active)`);
-  for (const b of branches) lines.push(`  leftover merged branch: ${b.branch}`);
+    lines.push(
+      `  leftover worktree: ${w.path} (${w.branch}) (may be active${w.landed ? "" : "; no landed work, so cleanup keeps it"})`,
+    );
+  for (const b of branches)
+    lines.push(
+      `  leftover merged branch: ${b.branch}${b.landed ? "" : " (no commits of its own)"}`,
+    );
   lines.push(
     "leftover check: read-only — nothing was deleted; reap with `wt-session nuke`/`cleanup --apply`",
   );
@@ -978,10 +1147,18 @@ async function main() {
       console.log(listWorktrees(root));
     } else if (args.action === "merge") {
       if (!args.slug) throw new Error("usage: wt-session merge <goal-slug> [--push] [--reconcile]");
-      const { dir, branch, pushed } = mergeWorktree(root, args.slug, {
+      const result = mergeWorktree(root, args.slug, {
         push: args.push,
         reconcile: args.reconcile,
       });
+      const { dir, branch, pushed, pushError, verification, restored } = result;
+      const failedCheck =
+        verification?.verified === false && ["parity", "check-suite"].includes(verification.reason);
+      let outcome = "merged";
+      if (!restored) outcome = "merged-stash-not-restored";
+      else if (verification?.verified === false && verification.reason !== "no-structure")
+        outcome = "merged-unverified";
+      else if (pushError) outcome = "merged-push-failed";
       // F3.1: merging must NOT unregister the worktree — it still exists on
       // disk. Keeping the registry entry lets `cleanup` reap the merged-but-
       // present worktree and preserves interruption safety.
@@ -989,14 +1166,16 @@ async function main() {
         root,
         "merge-worktree",
         dir || branch,
-        `merge ${branch} into main`,
-        "merged",
+        `merge ${branch} into main${pushError ? ` (${pushError})` : ""}`,
+        outcome,
       );
       console.log(`merged ${branch} into main (ff-only)`);
       if (pushed) console.log("pushed origin main");
+      if (pushError) process.stderr.write(`wt-session: ${pushError}\n`);
+      if (!restored || failedCheck || pushError) process.exitCode = 1;
       console.log(`cleanup: node scripts/wt-session.mjs nuke ${args.slug}`);
     } else if (args.action === "prune") {
-      const result = pruneWorktrees(root, { force: args.force });
+      const result = pruneWorktrees(root, { force: args.force, managedRoot });
       for (const r of result.removed)
         console.log(
           r.kind === "missing"
@@ -1008,9 +1187,14 @@ async function main() {
         console.log("nothing to prune");
     } else if (args.action === "nuke") {
       if (!args.slug) throw new Error("usage: wt-session nuke <goal-slug> [--force]");
-      const { dir, branch, pruned, branchDeleted } = removeWorktree(root, args.slug, {
-        force: args.force,
-      });
+      let nuked;
+      try {
+        nuked = removeWorktree(root, args.slug, { force: args.force });
+      } catch (err) {
+        appendSessionTrace(root, "nuke-refuse", `wt/${args.slug}`, err.message, "refused");
+        throw err;
+      }
+      const { dir, branch, pruned, branchDeleted } = nuked;
       unregisterTemp(dir || path.join(worktreeBase(root, args.dir), args.slug), root);
       appendSessionTrace(
         root,
