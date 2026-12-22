@@ -344,3 +344,28 @@ jobs:
   });
   assert.equal(github(f).workflows[0].releasePipeline.skipExisting, false);
 });
+
+test("X-G2b-3: a long run of spaces after a word is scanned in linear time", async () => {
+  const gap = " ".repeat(200_000);
+  const started = performance.now();
+  const f = await scanFiles({
+    ".github/workflows/a.yml": `on: push
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo${gap}y
+      - name: n
+        foo${gap}
+      - "run"${gap}: |
+          uses: evil/x@v1
+      - uses: a/b@v1
+`,
+  });
+  const elapsed = performance.now() - started;
+  assert.deepEqual(
+    github(f).workflows[0].pins.map((pin) => pin.action),
+    ["a/b"],
+  );
+  assert.ok(elapsed < 20_000, `scan took ${Math.round(elapsed)} ms`);
+});

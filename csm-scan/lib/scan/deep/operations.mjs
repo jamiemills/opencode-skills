@@ -577,8 +577,10 @@ function extractJobs(content) {
 
 // A line that opens a block scalar: `key: |`, `- >2-`, or the indicator alone.
 // The groups are the list dashes and the key, which give the parent's column.
+// Only a quoted key takes `[ \t]*` before its colon: an unquoted one already
+// absorbs those spaces, and matching them twice is quadratic.
 const BLOCK_HEADER_RE =
-  /^([ \t]*(?:-[ \t]+)*)((?:"(?:[^"\\]|\\.)*"|'[^']*'|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*)[ \t]*:[ \t]+)?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$/;
+  /^([ \t]*(?:-[ \t]+)*)((?:(?:"(?:[^"\\]|\\.)*"|'[^']*')[ \t]*|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*):[ \t]+)?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$/;
 
 // The YAML without the bodies of block scalars, whose text is data, not keys.
 function withoutBlockScalars(content) {
