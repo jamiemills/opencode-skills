@@ -69,11 +69,11 @@ function failure(status, failureClass, code, message) {
 // Failures returned before the host was ever called. The mark lives outside the
 // object so that it never reaches a persisted record.
 const notDispatched = new WeakSet();
-function preDispatchFailure(...args) {
-  const result = failure(...args);
+export function markNotDispatched(result) {
   notDispatched.add(result);
   return result;
 }
+const preDispatchFailure = (...args) => markNotDispatched(failure(...args));
 export const wasNotDispatched = (result) => notDispatched.has(result);
 
 function omitUndefined(value) {
@@ -87,7 +87,7 @@ function omitUndefined(value) {
   return value;
 }
 
-const requestDigest = (request) =>
+export const requestDigest = (request) =>
   digest(
     omitUndefined(
       Object.fromEntries(

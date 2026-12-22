@@ -1010,8 +1010,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/index.mjs",
-        "sha256": "1c83334e436ad10f4da7d416e989d8f7696e0ddbb1e8786cc9abec2813caf485",
-        "bytes": 92028,
+        "sha256": "b5d0ec7db33a9290d2132657a87126fcba9ae8aebd55fcee5eaf5436f0e47012",
+        "bytes": 95368,
         "mode": "0644"
       },
       {
@@ -1022,8 +1022,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/invocation.mjs",
-        "sha256": "cae320debf391fbd4bfabd7ef5e5b72e5d926c382d9ba3dce198c7b8a754963d",
-        "bytes": 30716,
+        "sha256": "a8308a1f888bd27ed5f4914c563426e3baf1c92ce6eecf6283325085363e1fd0",
+        "bytes": 30770,
         "mode": "0644"
       },
       {
@@ -1046,8 +1046,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/progress.mjs",
-        "sha256": "6b38026c1a76dc9c43f301bee0309525a0641a8f0b1a3890b931e20887b4415a",
-        "bytes": 17249,
+        "sha256": "4db12a197c1f14639488e7f881c76c11a63822bcf371708064a9201e7129f0d4",
+        "bytes": 18074,
         "mode": "0644"
       },
       {
@@ -1088,8 +1088,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/skill-executor-adapter.mjs",
-        "sha256": "9c9399a0e43f8c863fd3e1ac717694937c3edcf305f91b366d574c80cc7252a7",
-        "bytes": 13875,
+        "sha256": "be0c03b88a496e99b0069ec59e6858bc7e95b757e05a4f9d5b85b99a56355063",
+        "bytes": 14170,
         "mode": "0644"
       },
       {
@@ -1142,8 +1142,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/worker-state.mjs",
-        "sha256": "312cf9f2342ba298238af9962c2f92714eea72dc9235d07e6832771aa0173518",
-        "bytes": 6408,
+        "sha256": "3878b94895f090f05804f36130d45bd470ab9943980340435198c5696e63e41c",
+        "bytes": 6388,
         "mode": "0644"
       },
       {
