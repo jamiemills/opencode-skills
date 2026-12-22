@@ -426,18 +426,44 @@ function redactProse(value) {
 
 // Credential headers quoted in prose. redactPairs stops at the first space, so
 // on its own it removes only the scheme word and leaves the credential behind.
+// Group 1 is a quote around the whole header, group 3 the separator (with the
+// closing quote of a quoted or JSON-escaped name), group 4 the rest of the line.
 const AUTHORIZATION_RE =
-  /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:digest\s[^\r\n]*|(?:(?:bearer|basic|token|apikey)\s+)?[^\s"',;]+)/gi;
+  /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\s*[:=]\s*)([^\r\n]*)/gi;
 const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*:\s*)[^\r\n"'=]*=[^\r\n"']*/gi;
 const SCHEME_CREDENTIAL_RE = /\b(bearer|basic)(\s+)([A-Za-z0-9._~+/-]{8,}=*)/gi;
 // Distinguishes a credential from the next English word ("basic authentication").
 const CREDENTIAL_SHAPE_RE = /[0-9_~+/=]|[a-z][A-Z]|\.[A-Za-z]/;
 
+// Any scheme can carry a credential, so the whole header value is removed: to
+// the closing quote when the value or header is visibly quoted, otherwise to the
+// end of the line. A quote that may open a parameter (`response="`) or that has
+// more text glued to it does not prove where the value ends.
+function redactHeaderValue(whole, outer, name, separator, rest) {
+  const opening = /^\\*["'`]/.exec(rest)?.[0] ?? "";
+  const quote = opening || (/^\\*["'`]/.test(separator) ? "" : outer);
+  let tail = "";
+  if (quote) {
+    let end = rest.indexOf(quote, opening.length);
+    // An escaped quote belongs to the value.
+    while (end > 0 && rest[end - 1] === "\\") end = rest.indexOf(quote, end + quote.length);
+    if (
+      end >= 0 &&
+      !/=\s*$/.test(rest.slice(opening.length, end)) &&
+      /^(?:$|[\s,;}\])>&|])/.test(rest.slice(end + quote.length))
+    ) {
+      // The rest of the line may hold another Authorization header.
+      tail = rest.slice(end).replace(AUTHORIZATION_RE, redactHeaderValue);
+    }
+  }
+  return `${outer}${name}${separator}${opening}[REDACTED]${tail}`;
+}
+
 function redactAuthSchemes(value) {
   // A string that is nothing but a scheme and a value is a credential.
   const bare = /^\s*(bearer|basic)\s+[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(value);
   return value
-    .replace(AUTHORIZATION_RE, "$1[REDACTED]")
+    .replace(AUTHORIZATION_RE, redactHeaderValue)
     .replace(COOKIE_HEADER_RE, "$1[REDACTED]")
     .replace(SCHEME_CREDENTIAL_RE, (whole, scheme, space, credential) =>
       bare || CREDENTIAL_SHAPE_RE.test(credential) ? `${scheme}${space}[REDACTED]` : whole,

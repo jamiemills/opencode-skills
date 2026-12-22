@@ -34,6 +34,50 @@ test("H-08 a console argument that is a bare credential is redacted", () => {
   }
 });
 
+// Any scheme, not just the well-known ones: the whole header value goes.
+const anyScheme = [
+  `Authorization: Negotiate ${secret}`,
+  `Authorization: NTLM ${secret}`,
+  `Authorization: DPoP ${secret}`,
+  `Authorization: Custom ${secret}`,
+  `Authorization: GoogleLogin auth=${secret}`,
+  `Authorization: AWS4-HMAC-SHA256 Credential=${secret}/2026/x, SignedHeaders=host, Signature=${secret}`,
+  `Authorization: Bearer "${secret}"`,
+  `Proxy-Authorization: Custom '${secret}'`,
+  `headers {Authorization: Custom ${secret}}`,
+  `x {"authorization":"Custom ${secret}"} y`,
+  `x {"authorization":"Custom \\"${secret}\\""} y`,
+  `log body={\\"Authorization\\":\\"Custom ${secret}\\"}`,
+  `curl -H 'Authorization: Negotiate ${secret}' http://h.invalid`,
+  `curl -H 'Authorization: Token token="${secret}"' http://h.invalid`,
+  `curl -H "Authorization: Digest username="u", response="${secret}"" http://h.invalid`,
+  `curl -H "Authorization: Custom "${secret}"" http://h.invalid`,
+  `{"authorization": "Custom abc== ${secret}`,
+];
+
+test("H-08 no Authorization scheme leaves its credential behind", () => {
+  for (const line of anyScheme) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked: ${out}`);
+    assert.match(out, /REDACTED/);
+  }
+});
+
+test("H-08 a quoted Authorization value ends at its closing quote", () => {
+  assert.equal(
+    redactTelemetry(`curl -H 'Authorization: Negotiate ${secret}' http://h.invalid/p`),
+    "curl -H 'Authorization: [REDACTED]' http://h.invalid/p",
+  );
+  assert.equal(
+    redactTelemetry(`x {"authorization":"Custom ${secret}","accept":"text/html"} y`),
+    'x {"authorization":"[REDACTED]","accept":"text/html"} y',
+  );
+  assert.equal(
+    redactTelemetry(`Authorization: NTLM ${secret}\nAccept: text/html`).includes("text/html"),
+    true,
+  );
+});
+
 test("H-08 ordinary prose is left alone", () => {
   for (const line of ["Basic authentication is required", "the bearer presented nothing"]) {
     assert.equal(redactTelemetry(line), line);
