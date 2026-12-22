@@ -35,6 +35,20 @@ function store(t, options = {}) {
 const everything = (root) => readdirSync(root, { recursive: true }).toSorted();
 const files = (root) => everything(root).filter((path) => statSync(join(root, path)).isFile());
 
+test("X-XREQ1-5: an unusable ttlMs is refused before anything is written", async (t) => {
+  const { root, exports } = store(t);
+  for (const ttlMs of [Number.NaN, Infinity, -Infinity, "1000", null, 8.64e15, 3e14]) {
+    await assert.rejects(
+      () => exports.put(request({ ttlMs })),
+      { code: "invalid-ttl", message: /ttlMs/ },
+      String(ttlMs),
+    );
+    assert.deepEqual(everything(root), [], String(ttlMs));
+  }
+  const stored = await exports.put(request({ ttlMs: -1 }));
+  assert.ok(Date.parse(stored.expiresAt) <= Date.now(), "a past expiry is still valid");
+});
+
 test("X-C-3: a failed metadata write reports its own error and leaves nothing", async (t) => {
   const { root, exports } = store(t);
   // The schema id is read once more while the metadata is serialised.
