@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import test from "node:test";
+import * as registry from "../scripts/lib/temp-registry.mjs";
 import {
   entryId,
   list as listRegistry,
@@ -280,6 +281,42 @@ test("same-path register/unregister race never produces a torn JSON entry", asyn
     }
   } finally {
     fs.rmSync(worker.dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("D-12: an entry under a symlinked parent survives removal of its target", () => {
+  const root = makeRepo();
+  const real = fs.mkdtempSync(path.join(os.tmpdir(), "temp-registry-real-"));
+  const link = `${real}-link`;
+  fs.symlinkSync(real, link);
+  try {
+    const target = path.join(link, "gone");
+    fs.mkdirSync(target);
+    register({ kind: "tempdir", path: target }, root);
+    fs.rmSync(target, { recursive: true });
+    assert.equal(listRegistry(root).length, 1, "removed target is still listed");
+    assert.equal(unregister(target, root), true);
+    assert.deepEqual(jsonFiles(root), []);
+  } finally {
+    fs.rmSync(link, { force: true });
+    fs.rmSync(real, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("D-20a: makeSessionTempDir creates a registered, canonical /tmp/csm- dir", () => {
+  const root = makeRepo();
+  let dir;
+  try {
+    dir = registry.makeSessionTempDir("pack", { root, runId: "r1" });
+    assert.ok(dir.startsWith(path.join(fs.realpathSync("/tmp"), "csm-pack-")));
+    assert.equal(fs.realpathSync(dir), dir);
+    const [entry] = listRegistry(root);
+    assert.deepEqual([entry.kind, entry.path, entry.runId], ["tempdir", dir, "r1"]);
+    assert.throws(() => registry.makeSessionTempDir("../x", { root }), /label/);
+  } finally {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

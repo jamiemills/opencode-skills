@@ -8,7 +8,7 @@
 // is same-directory tmp + rename (atomic on local POSIX; EXDEV is impossible),
 // so a concurrent reader never observes a torn entry.
 //
-// File name: `<sha256hex(normalized real path)>.json` (full digest, never
+// File name: `<sha256hex(canonical path)>.json` (full digest, never
 // truncated). Entry shape: { kind: "worktree" | "tempdir", path (absolute),
 // branch?, runId, ts (UTC ISO, ends with Z) }. Entries are deduplicated by
 // resolved path — re-registering a path overwrites its single file in place.
@@ -53,20 +53,30 @@ export function registryDir(root = process.cwd()) {
   return path.join(repoStateDir(defaultRoot(root)), REGISTRY_DIRNAME);
 }
 
-// A stable id for a target path: the full SHA-256 of its normalized *real*
-// path. Symlinked spellings of one directory collapse to one entry. A path that
-// does not exist yet (a ghost registration) falls back to its absolute form.
-function normalizePath(target) {
+// The real path of the deepest existing ancestor plus the remainder, so a path
+// spells the same before and after it is removed (on macOS /tmp is a symlink).
+export function canonicalPath(target) {
   const abs = path.resolve(target);
   try {
     return fs.realpathSync(abs);
   } catch {
-    return abs;
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
   }
 }
 
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 export function entryId(target) {
-  return createHash("sha256").update(normalizePath(target)).digest("hex");
+  return sha256(canonicalPath(target));
+}
+
+// The canonical id first, then the as-spelled id that entries registered for a
+// not-yet-existing path used to be filed under.
+function entryIds(target) {
+  return [...new Set([entryId(target), sha256(path.resolve(target))])];
 }
 
 function randomToken() {
@@ -211,14 +221,27 @@ export function register(entry, root = process.cwd()) {
 export function unregister(target, root = process.cwd()) {
   if (typeof target !== "string" || target.length === 0) return false;
   migrateOnce(root);
-  const file = path.join(registryDir(root), `${entryId(target)}.json`);
-  try {
-    fs.unlinkSync(file);
-    return true;
-  } catch (err) {
-    if (err.code === "ENOENT") return false;
-    throw err;
+  let removed = false;
+  for (const id of entryIds(target)) {
+    try {
+      fs.unlinkSync(path.join(registryDir(root), `${id}.json`));
+      removed = true;
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
   }
+  return removed;
+}
+
+// Create a temp dir inside the `cleanup` allowlist and register it, so a run
+// that dies before removing it leaves something `wt-session cleanup` can reap.
+// Returns the canonical path.
+export function makeSessionTempDir(label, { root = process.cwd(), runId } = {}) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(label))
+    throw new Error("temp dir label must be lowercase letters, digits and hyphens");
+  const dir = fs.realpathSync(fs.mkdtempSync(`/tmp/csm-${label}-`));
+  register({ kind: "tempdir", path: dir, runId }, root);
+  return dir;
 }
 
 // List the live entries. Only `*.json` files are considered (`*.tmp` writes and
@@ -251,7 +274,7 @@ export function list(root = process.cwd()) {
       continue;
     }
     if (!isValidEntry(parsed)) continue;
-    if (entryId(parsed.path) !== id) continue;
+    if (!entryIds(parsed.path).includes(id)) continue;
     entries.push({ ...parsed });
   }
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
