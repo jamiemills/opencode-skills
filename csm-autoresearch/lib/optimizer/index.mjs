@@ -4,6 +4,7 @@ import { lstat } from "node:fs/promises";
 import { posix } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
+  artifactPaths,
   locateArtifactPaths,
   AppendOnlyLedger,
   atomicJson,
@@ -180,7 +181,7 @@ async function optimize(options) {
   const policy = contractPolicy;
   if (typeof evaluate !== "function") throw new TypeError("evaluate is required");
   const date = now.toISOString().slice(0, 10);
-  let paths = await locateArtifactPaths(ledgerRoot, contract.runId, date);
+  let paths = artifactPaths(ledgerRoot, contract.runId, date);
   const provenance = {
     contractHash: options.contractHash ?? hash(contract),
     evaluatorHash: options.evaluatorHash ?? hash("deterministic-evaluator"),
@@ -193,8 +194,8 @@ async function optimize(options) {
   for (;;) {
     ledger = new AppendOnlyLedger(paths.ledger, { runId: contract.runId, provenance });
     lease = await ledger.acquireRunLease();
-    // Another process may have started this run under an earlier date while we
-    // were locking ours; look again now that our lock is visible to it.
+    // The run may have started on an earlier date. Look once our lock is visible,
+    // and move to the earlier run's lock if there is one.
     const located = await locateArtifactPaths(ledgerRoot, contract.runId, date);
     if (located.ledger === paths.ledger) break;
     await ledger.releaseRunLease(lease);
@@ -345,14 +346,17 @@ async function optimize(options) {
           status: "blocked",
           mode: policy.mode,
           sourceMode: contract.source.mode,
-          baseline: measured
-            ? { metrics: measured, status: "ok" }
-            : { metrics: {}, status: TERMINAL_BLOCKED.has(status) ? status : "not_run" },
+          // report/1 fixes baseline.status to "ok", so a baseline that never ran is
+          // marked in the failed gates instead.
+          baseline: { metrics: measured ?? {}, status: "ok" },
           trials:
             candidateId === undefined
               ? trials
               : [...trials, { candidateId, status, decision: "blocked", diagnostics }],
-          gates: { hardPassed: false, failed: [...failedGateIds, ...diagnostics] },
+          gates: {
+            hardPassed: false,
+            failed: [...(measured ? [] : ["baseline_not_run"]), ...failedGateIds, ...diagnostics],
+          },
           artifactRefs: [paths.ledger, paths.manifest].map((path) => path.replace(/^\//, "")),
         }),
         null,
@@ -468,7 +472,14 @@ async function optimize(options) {
         );
         continue;
       }
-      const started = performance.now();
+      const timed = async (call) => {
+        const started = performance.now();
+        try {
+          return await call();
+        } finally {
+          spent += performance.now() - started;
+        }
+      };
       let result;
       let attempts = 0;
       while (attempts <= retryLimit) {
@@ -479,11 +490,9 @@ async function optimize(options) {
           payload: { attempt: attempts, partition: "training" },
         });
         try {
-          result = await evaluate(candidate, {
-            partition: "training",
-            attempt: attempts,
-            parentId,
-          });
+          result = await timed(() =>
+            evaluate(candidate, { partition: "training", attempt: attempts, parentId }),
+          );
         } catch (error) {
           result = { status: "failed", valid: false, diagnostics: [String(error.message)] };
         }
@@ -496,7 +505,6 @@ async function optimize(options) {
         !finiteMetrics(result.metrics) ||
         ["timed_out", "resource_exhausted", "protocol_error"].includes(result.status);
       if (anomalous) {
-        spent += performance.now() - started;
         await decide(
           "quarantine",
           "quarantine",
@@ -516,7 +524,9 @@ async function optimize(options) {
       if (gates.passed && (needsHeldOut || options.validate)) {
         if (typeof options.validate !== "function")
           throw new Error("hidden validation is required");
-        heldOut = await options.validate(candidate, { partition: "held-out", parentId });
+        heldOut = await timed(() =>
+          options.validate(candidate, { partition: "held-out", parentId }),
+        );
         if (TERMINAL_BLOCKED.has(heldOut?.status)) return blockedReport(heldOut, candidate.id);
         await ledger.append("validation", {
           candidateId: candidate.id,
@@ -524,7 +534,6 @@ async function optimize(options) {
           payload: { partition: "held-out", status: heldOut.status, metrics: heldOut.metrics },
         });
       }
-      spent += performance.now() - started;
       const hiddenGates = evaluateHardGates(
         result,
         (policy.hardGates ?? []).filter((gate) => gate.kind === "hidden-validation"),

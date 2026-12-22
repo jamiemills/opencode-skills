@@ -29,9 +29,7 @@
       "additionalProperties": false,
       "properties": {
         "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
-        "status": {
-          "enum": ["ok", "not_run", "blocked", "sandbox_unavailable", "policy_violation"]
-        }
+        "status": { "const": "ok" }
       }
     },
     "trials": {

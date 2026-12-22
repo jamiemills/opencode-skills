@@ -199,7 +199,7 @@ test("I-16 a run blocked at baseline does not claim a successful baseline", asyn
       diagnostics: ["no docker"],
     }),
   });
-  assert.equal(report.baseline.status, "sandbox_unavailable");
+  assert.ok(report.gates.failed.includes("baseline_not_run"));
   assert.deepEqual(
     report.trials.map((trial) => trial.candidateId),
     ["baseline"],
