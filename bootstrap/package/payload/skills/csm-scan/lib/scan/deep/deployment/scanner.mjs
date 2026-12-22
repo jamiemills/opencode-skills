@@ -17,6 +17,7 @@
 // node:child_process / node:process / node:vm / node:module.
 
 import {
+  compareAscii,
   deepFreeze,
   normalizeEvidencePath,
   normalizeSearchSpace,
@@ -97,6 +98,19 @@ function deploymentSearchSpace(artifacts, read) {
   });
 }
 
+// Which candidates survive the artifact cap: explicit requests, then manifests
+// recognised by file name, then other files in deployment directories, then
+// whatever else sits under a `templates/` directory.
+function capRank(path, requested) {
+  if (requested.has(path)) return 0;
+  const directories = path.split("/");
+  const base = directories.pop();
+  if (/^(?:dockerfile|(?:docker-)?compose)(?:\.|$)|\.(?:dockerfile|tf|tf\.json)$/i.test(base))
+    return 1;
+  if (/^(?:serverless|values)\.ya?ml$|^Chart\.(?:yaml|lock)$/.test(base)) return 1;
+  return directories.includes("templates") ? 3 : 2;
+}
+
 /**
  * Scan deployment artifacts and build a repository-level topology.
  *
@@ -120,6 +134,7 @@ export async function scanDeploymentTopology({
   }
   const paths = new Map();
   for (const candidate of discoverDeploymentArtifacts(files)) paths.set(candidate, true);
+  const requested = new Set();
   for (const entry of requests) {
     let normalized;
     try {
@@ -128,14 +143,14 @@ export async function scanDeploymentTopology({
       throw new DeploymentModelError("INVALID_PATH", "deployment request path is not normalized");
     }
     paths.set(normalized, true);
+    requested.add(normalized);
   }
-  const sorted = [...paths.keys()].toSorted();
-  if (sorted.length > options.maxArtifacts) {
-    throw new DeploymentModelError(
-      "ARTIFACT_LIMIT",
-      "deployment artifact count exceeds the declared cap",
-    );
-  }
+  const ranked = [...paths.keys()].toSorted(
+    (left, right) =>
+      capRank(left, requested) - capRank(right, requested) || compareAscii(left, right),
+  );
+  const sorted = ranked.slice(0, options.maxArtifacts).toSorted();
+  const omitted = ranked.slice(options.maxArtifacts).toSorted();
   const artifactRequests = sorted.map((path) => ({
     path,
     format: "text",
@@ -172,8 +187,23 @@ export async function scanDeploymentTopology({
       }
     }
   }
-  const topology = mergeTopology(artifacts, options);
-  const searchSpace = deploymentSearchSpace(artifacts, read.searchSpace);
+  // Over the cap the dimension is kept and the omission disclosed: one capped
+  // diagnostic, the omitted count, and `artifacts` in the capped kinds.
+  if (omitted.length > 0) {
+    artifacts.push(artifactFailure(omitted[0], "capped", "ARTIFACT_LIMIT"));
+  }
+  let topology = mergeTopology(artifacts, options);
+  if (omitted.length > 0) {
+    topology = {
+      ...topology,
+      capped: true,
+      cappedKinds: [...topology.cappedKinds, "artifacts"].toSorted(compareAscii),
+    };
+  }
+  const searchSpace = deploymentSearchSpace(artifacts, {
+    ...read.searchSpace,
+    omittedCount: read.searchSpace.omittedCount + omitted.length,
+  });
   // The topology IS the pipeline's `findings` payload, so the search space is
   // embedded in it: partially-unsupported scans (mixed supported/unsupported
   // manifests) must reach the claim grader as incomplete, never as a fully
