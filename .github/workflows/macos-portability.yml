@@ -7,11 +7,20 @@ name: macOS portability smoke
 #
 # Runners: GitHub-hosted by default. The self-hosted Mac ([self-hosted, macOS,
 # ARM64]) instead, for one run started by hand with runner = mac
-# (gh workflow run macos-portability.yml -f runner=mac), or for every push while
-# the repository variable CI_RUNNER is mac (gh variable set CI_RUNNER --body mac;
-# gh variable delete CI_RUNNER to go back). This repository is public, so the Mac
-# only ever runs what the repository owner pushed or started: a pull request, and
-# a push by anyone else (Dependabot included), stays on a GitHub-hosted runner.
+# (gh workflow run macos-portability.yml -f runner=mac), or for the repository
+# owner's pushes while the repository variable CI_RUNNER is mac
+# (gh variable set CI_RUNNER --body mac; gh variable delete CI_RUNNER to go back).
+#
+# This repository is public. With this file unmodified, the runs-on expression
+# below sends a pull request, and a push or manual run by anyone but the
+# repository owner (Dependabot included), to a GitHub-hosted runner. It cannot
+# stop a pull request, or a branch pushed by someone with write access, that
+# changes this file or adds a workflow naming the Mac: the run then follows the
+# changed files, not this expression. The controls are outside this file:
+# GitHub's approval requirement for workflow runs from outside contributors, as
+# far as the repository's setting reaches (read the workflow changes before
+# approving a run), and keeping the self-hosted runner stopped or unregistered
+# when it is not needed.
 
 on:
   push:

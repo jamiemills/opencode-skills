@@ -129,9 +129,18 @@ test("J-05c: an informational macOS workflow runs the portability smoke subset",
   assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
   const job = jobBlock(workflow, "macos-portability");
   assert.ok(job, "macos-portability.yml must define the macos-portability job");
-  // GitHub-hosted unless the Mac is asked for, and the Mac only for what the
-  // repository owner pushed or started: this repository is public, so neither a
-  // pull request nor anyone else's push may reach it.
+  // GitHub-hosted unless the Mac is asked for. With the workflow unmodified,
+  // pull requests and other people's pushes stay GitHub-hosted; the workflow
+  // header says what the expression cannot stop, and what does.
+  const header = workflow.slice(0, workflow.search(/^on:$/m)).replace(/\n# ?/g, " ");
+  assert.doesNotMatch(header, /only ever runs/);
+  for (const words of [
+    /With this file unmodified/,
+    /cannot stop a pull request[^.]*write access[^.]*adds a workflow/,
+    /approval requirement[^.]*outside contributors/,
+    /runner stopped or unregistered/,
+  ])
+    assert.match(header, words);
   assert.match(
     workflow,
     /^ {2}workflow_dispatch:\n {4}inputs:\n {6}runner:\n(?: {8}.*\n)*? {8}options: \[github, mac\]\n {8}default: github\n/m,
