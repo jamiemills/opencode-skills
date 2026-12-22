@@ -14,8 +14,8 @@
 //    verdict -- carries the enforcement weight (see
 //    docs/enforcement-evaluator-spike.md).
 
-import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export const REVIEW_FINDINGS_SCHEMA = "csm-review-findings/1";
 export const REVIEW_FINDINGS_SCHEMA_V2 = "csm-review-findings/2";
@@ -50,7 +50,15 @@ export const EVALUATOR_CONTRACT = Object.freeze({
   receipt: "journaled",
 });
 
+const TERMINAL_DISPOSITION_SET = new Set(TERMINAL_DISPOSITIONS);
 const OPEN_DISPOSITION_SET = new Set(OPEN_DISPOSITIONS);
+const VERIFICATION_STATUSES = new Set(["VERIFIED", "INCOMPLETE", "BLOCKED"]);
+// Revisions the guard can read, with the schemaRevision each declares.
+const READABLE_REVISIONS = new Map([
+  [REVIEW_FINDINGS_SCHEMA, 1],
+  [REVIEW_FINDINGS_SCHEMA_V2, 2],
+  ["csm-doctrine-findings/1", 1],
+]);
 const DONE = new Set([
   "complete",
   "completed",
@@ -102,11 +110,45 @@ export function closureRequired(record) {
   );
 }
 
+// A record that carries findings or a verification status (or names a findings
+// schema) must declare a revision this guard understands; anything else cannot
+// be judged.
+function unknownRevision(record) {
+  const schema = record?.schema;
+  const claimsFindings =
+    record?.findings !== undefined ||
+    record?.verificationStatus !== undefined ||
+    String(schema).startsWith("csm-review-findings/");
+  if (!claimsFindings) return null;
+  const revision = READABLE_REVISIONS.get(schema);
+  if (revision === undefined) return String(schema ?? "missing");
+  if (record.schemaRevision !== undefined && record.schemaRevision !== revision)
+    return `${schema}@${record.schemaRevision}`;
+  return null;
+}
+
+// An explicit disposition: the csm-review-closure/1 shape, a known disposition
+// whose status agrees with it, and a cited action and evidence.
+function closureIsExplicit(closure) {
+  if (!closure || typeof closure !== "object") return false;
+  const status = TERMINAL_DISPOSITION_SET.has(closure.disposition)
+    ? "closed"
+    : OPEN_DISPOSITION_SET.has(closure.disposition)
+      ? "open"
+      : null;
+  return (
+    closure.format === CLOSURE_FORMAT &&
+    closure.status === status &&
+    [closure.action, closure.evidence].every(
+      (text) => typeof text === "string" && text.trim() !== "",
+    )
+  );
+}
+
 export function findingIsClosed(finding, required = true) {
   if (!required) return true;
   const closure = finding?.closure;
-  if (!closure || typeof closure !== "object") return false;
-  return closure.status === "closed" && !OPEN_DISPOSITION_SET.has(closure.disposition);
+  return closureIsExplicit(closure) && closure.status === "closed";
 }
 
 export function unresolvedFindings(record) {
@@ -119,7 +161,12 @@ export function unresolvedFindings(record) {
 
 export function canSaveVerified(record) {
   if (record?.verificationStatus?.status !== "VERIFIED") return false;
-  if ((record.verificationStatus.unresolved ?? []).length > 0) return false;
+  if (unknownRevision(record) !== null) return false;
+  // Without a findings array there is nothing to check the claim against.
+  if (!Array.isArray(record.findings)) return false;
+  // Only an empty array says no check is outstanding.
+  const checks = record.verificationStatus.unresolved;
+  if (!Array.isArray(checks) || checks.length > 0) return false;
   return unresolvedFindings(record).length === 0;
 }
 
@@ -140,7 +187,7 @@ export function unreconciledFindings(record) {
   if (!record || !Array.isArray(record.findings)) return [];
   if (!closureRequired(record)) return [];
   return record.findings
-    .filter((finding) => !finding || !finding.closure || typeof finding.closure !== "object")
+    .filter((finding) => !closureIsExplicit(finding?.closure))
     .map((finding) => finding?.id ?? "?");
 }
 
@@ -173,12 +220,24 @@ export function remainingWork(record) {
   const missingVerification = hasFindings && verification === "";
   const falseVerified = verification === "verified" && !canSaveVerified(record);
 
+  const revision = unknownRevision(record);
+  const unknownStatus =
+    record?.verificationStatus !== undefined &&
+    !VERIFICATION_STATUSES.has(record.verificationStatus?.status);
+
   if (!hasRecognizableWorkShape(record)) reasons.push("unrecognized-record");
+  if (revision !== null) reasons.push(`unknown-revision=${revision}`);
+  const needsFindings =
+    record?.findings !== undefined ||
+    verification === "verified" ||
+    String(record?.schema).startsWith("csm-review-findings/");
+  if (needsFindings && !hasFindings) reasons.push("findings=missing");
   if (openTasks.length > 0) reasons.push(`tasks=${openTasks.join(",")}`);
   if (active > 0) reasons.push(`active=${active}`);
   if (openState) reasons.push(`state=${state}`);
   if (unreconciled.length > 0) reasons.push(`unreconciled=${unreconciled.join(",")}`);
-  if (missingVerification) reasons.push("verificationStatus=missing");
+  if (missingVerification || unknownStatus)
+    reasons.push(`verificationStatus=${verification || "missing"}`);
   if (falseVerified) {
     reasons.push("verificationStatus=verified-with-unresolved");
     if (unresolved.length > 0) reasons.push(`findings=${unresolved.join(",")}`);
@@ -341,5 +400,14 @@ async function main(argv) {
   process.exit(2);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  void main(process.argv);
+// Compare real paths: Node resolves symlinks for import.meta.url but not for
+// argv[1], and a mismatch here would silently exit 0 without running the guard.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isMainModule()) void main(process.argv);

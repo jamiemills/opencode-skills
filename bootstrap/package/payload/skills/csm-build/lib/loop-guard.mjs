@@ -1,5 +1,5 @@
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { digest } from "../../../lib/schema-runtime/index.mjs";
 
@@ -145,17 +145,73 @@ export function createEvaluatorReceipt({
   return Object.freeze({ ...body, receiptDigest: digest(body) });
 }
 
+const refusal = (code, message) => Object.assign(new Error(message), { code });
+
+// A raw receipt is trusted only when its digest still matches its body and it
+// was issued for this run. It is never relabelled to another run.
+function assertReceiptForRun(receipt, runId) {
+  const { receiptDigest, ...body } = receipt ?? {};
+  if (
+    body.schema !== EVALUATOR_RECEIPT_SCHEMA ||
+    !EVALUATOR_VERDICTS.includes(body.verdict) ||
+    typeof body.evidence !== "string" ||
+    !body.evidence.trim() ||
+    !Number.isInteger(body.cycle) ||
+    body.cycle < 0 ||
+    receiptDigest !== digest(body)
+  )
+    throw refusal("invalid-evaluator-receipt", "evaluator receipt is invalid or was modified");
+  if (typeof runId !== "string" || body.runId !== runId)
+    throw refusal(
+      "evaluator-receipt-run-mismatch",
+      `evaluator receipt was issued for run ${body.runId ?? "(none)"}, not ${runId ?? "(none)"}`,
+    );
+}
+
+// The cycle the build is on: the declared Control.cycle, or the number of SELECT
+// events in the journal (less one) when that is higher.
+export function buildCycle(record) {
+  const declared = Number.isInteger(record?.control?.cycle) ? record.control.cycle : 0;
+  const selected = (record?.journal ?? []).filter((event) => event?.to === "SELECT").length;
+  return Math.max(declared, selected - 1, 0);
+}
+
+// The descriptor schema is closed, so the receipt cycle (`-c<n>`) and the journal
+// position at recording time (`-j<n>`) travel in the digest-covered artifactId.
+const DESCRIPTOR_STAMP = /-c(\d+)(?:-j(\d+))?$/;
+// Events that may follow a journaled verdict without making it stale.
+const AFTER_VERDICT = new Set(["CHECKPOINT", "COMPLETE"]);
+
+// A journaled verdict is pinned to its journal position. Without one only the
+// cycle number can date it, so that must be exactly the cycle the build is on.
+function assertFreshVerdict(descriptor, record, { journaled }) {
+  const stamp = DESCRIPTOR_STAMP.exec(descriptor.artifactId);
+  const position = stamp?.[2];
+  const stale =
+    !stamp ||
+    Number(stamp[1]) < buildCycle(record) ||
+    (position === undefined && Number(stamp[1]) > buildCycle(record)) ||
+    (journaled && position === undefined) ||
+    (position !== undefined &&
+      (record?.journal ?? [])
+        .slice(Number(position))
+        .some((event) => !AFTER_VERDICT.has(event.to)));
+  if (stale)
+    throw refusal(
+      "stale-evaluator-receipt",
+      `completion refused: the evaluator verdict is not for the current work; record a new verdict for cycle ${buildCycle(record)}`,
+    );
+}
+
 export function evaluatorReceiptDescriptor(
   receipt,
   { runId = receipt?.runId, path = ".agents/build/evaluator-verdict.json" } = {},
 ) {
-  if (!receipt?.receiptDigest)
-    throw Object.assign(new TypeError("evaluator receipt is required"), {
-      code: "invalid-evaluator-receipt",
-    });
+  // Only an intact receipt becomes a descriptor, and only for its own run.
+  assertReceiptForRun(receipt, runId);
   const body = {
     schema: "csm-build-artifact/1",
-    artifactId: `art-eval-${receipt.receiptDigest.slice(-12)}`,
+    artifactId: `art-eval-${receipt.receiptDigest.slice(-12)}-c${receipt.cycle}`,
     kind: `${RECEIPT_KIND_PREFIX}${receipt.verdict}`,
     runId,
     owner: "csm-build",
@@ -200,9 +256,22 @@ export function findEvaluatorVerdict(record) {
 // Journal the evaluator's binding verdict into the durable build state. The
 // caller keeps the original value; a clone is returned.
 export function recordEvaluatorReceipt(value, receipt, options = {}) {
-  const descriptor = isEvaluatorReceipt(receipt)
-    ? receipt
-    : evaluatorReceiptDescriptor(receipt, { runId: value?.runId, ...options });
+  let descriptor = receipt;
+  if (isEvaluatorReceipt(receipt)) {
+    if (receipt.runId !== value?.runId)
+      throw refusal(
+        "evaluator-receipt-run-mismatch",
+        `evaluator receipt belongs to run ${receipt.runId}, not ${value?.runId}`,
+      );
+  } else {
+    assertReceiptForRun(receipt, value?.runId);
+    const built = evaluatorReceiptDescriptor(receipt, { ...options, runId: value.runId });
+    const body = Object.fromEntries(
+      Object.entries(built).filter(([key]) => key !== "descriptorDigest"),
+    );
+    body.artifactId = `${body.artifactId}-j${value?.journal?.length ?? 0}`;
+    descriptor = { ...body, descriptorDigest: digest(body) };
+  }
   const next = structuredClone(value);
   next.artifacts = [...(next.artifacts ?? []), descriptor];
   return next;
@@ -219,11 +288,13 @@ export function assertCompletionGate({
 } = {}) {
   const guard = assertLoopGuard(record, { tasks });
   if (!requireEvaluator) return { verdict: null, descriptor: null };
-  const descriptor = evaluatorReceipt
-    ? isEvaluatorReceipt(evaluatorReceipt)
-      ? evaluatorReceipt
-      : evaluatorReceiptDescriptor(evaluatorReceipt, { runId: record?.runId })
-    : findEvaluatorVerdict(record);
+  let descriptor;
+  if (!evaluatorReceipt) descriptor = findEvaluatorVerdict(record);
+  else if (isEvaluatorReceipt(evaluatorReceipt)) descriptor = evaluatorReceipt;
+  else {
+    assertReceiptForRun(evaluatorReceipt, record?.runId);
+    descriptor = evaluatorReceiptDescriptor(evaluatorReceipt);
+  }
   if (!descriptor)
     throw Object.assign(
       new Error("completion refused: a binding evaluator verdict receipt is required"),
@@ -233,12 +304,18 @@ export function assertCompletionGate({
     throw Object.assign(new Error("completion refused: evaluator receipt is invalid"), {
       code: "invalid-evaluator-receipt",
     });
+  if (descriptor.runId !== record?.runId)
+    throw refusal(
+      "evaluator-receipt-run-mismatch",
+      `completion refused: evaluator verdict belongs to run ${descriptor.runId}`,
+    );
   const verdict = evaluatorVerdictOf(descriptor);
   if (verdict !== "complete")
     throw Object.assign(
       new Error(`completion refused: evaluator verdict is ${verdict ?? "unknown"}`),
       { code: "evaluator-verdict-required", verdict },
     );
+  assertFreshVerdict(descriptor, record, { journaled: !evaluatorReceipt });
   return { verdict, descriptor, guard };
 }
 
@@ -345,7 +422,14 @@ export async function runLoopGuardCli(argv = process.argv.slice(2)) {
   return 0;
 }
 
-const invokedDirectly =
-  typeof process.argv[1] === "string" &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invokedDirectly) process.exit(await runLoopGuardCli());
+// Compare real paths: Node resolves symlinks for import.meta.url but not for
+// argv[1], and a mismatch here would silently exit 0 without running the guard.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isMainModule()) process.exit(await runLoopGuardCli());

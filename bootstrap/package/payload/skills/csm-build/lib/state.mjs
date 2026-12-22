@@ -7,7 +7,12 @@ import schema from "../schemas/state.schema.json" with { type: "json" };
 import schemaV2 from "../schemas/state.v2.schema.json" with { type: "json" };
 import { resolveBddInput } from "./bdd-input-resolver.mjs";
 import { resolveTestPackage } from "./test-package.mjs";
-import { assertCompletionGate } from "./loop-guard.mjs";
+import {
+  assertCompletionGate,
+  assertLoopGuard,
+  evaluatorVerdictOf,
+  isEvaluatorReceipt,
+} from "./loop-guard.mjs";
 import { resolveArtifactFile } from "../../../lib/artifact-resolver/index.mjs";
 import { validatePlanArtifact } from "../../csm-plan/lib/plan.mjs";
 import { isAbsolute } from "node:path";
@@ -23,6 +28,7 @@ export const BUILD_SCHEMAS = Object.freeze([BUILD_SCHEMA, BUILD_SCHEMA_V2]);
 export { EVALUATOR_CONTRACT } from "../../csm-plan/lib/plan.mjs";
 export {
   EVALUATOR_VERDICTS,
+  buildCycle,
   createEvaluatorReceipt,
   evaluatorReceiptDescriptor,
   findEvaluatorVerdict,
@@ -66,6 +72,58 @@ const validator = createSchemaValidator({ schemas: [schema, schemaV2] });
 const reject = (code, message, extra = {}) =>
   Object.freeze({ status: "rejected", code, message, ...extra });
 
+// /2 records that began before these rules existed stay readable as they were:
+// committed history has hand-written journals and receipt-less completions.
+const RULES_FROM = Date.parse("2026-10-01T00:00:00Z");
+const grandfathered = (value) =>
+  value?.schema === BUILD_SCHEMA_V2 && Date.parse(value.journal?.[0]?.timestamp) < RULES_FROM;
+
+// The journal is append-only. Both revisions refuse any event that leaves, or
+// precedes the end with, an immutable state. The /2 revision additionally holds
+// the whole history to the lifecycle: one unbroken chain of declared edges.
+// Frozen /1 histories are not held to the chain: committed records have gaps.
+const IMMUTABLE_STATES = new Set(["COMPLETE", "SUPERSEDED"]);
+
+function journalErrors(value) {
+  const errors = [];
+  const chained = value.schema === BUILD_SCHEMA_V2;
+  const last = value.journal.length - 1;
+  for (const [index, event] of value.journal.entries()) {
+    const flag = (message) => errors.push({ message: `${message} (journal event ${index})` });
+    if (event?.sequence !== index) flag("journal is not contiguous");
+    if (grandfathered(value)) continue;
+    if (IMMUTABLE_STATES.has(event?.from) || (index < last && IMMUTABLE_STATES.has(event?.to)))
+      flag("journal continues past a terminal state");
+    if (!chained) continue;
+    if (index === 0) {
+      if (event?.from !== "NOT_STARTED" || event?.to !== "RECOVER")
+        flag("journal must start at NOT_STARTED -> RECOVER");
+      continue;
+    }
+    if (event?.from !== value.journal[index - 1]?.to) flag("journal chain is broken");
+    const legal =
+      event?.to === "SUPERSEDED"
+        ? transitions.has(event.from)
+        : transitions.get(event?.from)?.includes(event.to);
+    if (!legal) flag("journal records an illegal transition");
+  }
+  return errors;
+}
+
+// A /2 record is complete only behind the gate: a completion block carrying a
+// `complete` evaluator verdict for this run, on a COMPLETE cursor.
+function completionErrors(value) {
+  const atComplete = value?.control?.currentState === "COMPLETE";
+  const claimed = value?.completion?.status === "complete";
+  if (!atComplete && !claimed) return [];
+  const verdicts = (value.completion?.evidence ?? []).filter(
+    (descriptor) => isEvaluatorReceipt(descriptor) && descriptor.runId === value.runId,
+  );
+  if (atComplete && claimed && verdicts.some((item) => evaluatorVerdictOf(item) === "complete"))
+    return [];
+  return [{ message: "/2 completion requires a journaled complete evaluator verdict" }];
+}
+
 export function validateBuildState(value) {
   const schemaId = value?.schema === BUILD_SCHEMA_V2 ? BUILD_SCHEMA_V2 : BUILD_SCHEMA;
   const result = validator.validate(schemaId, value);
@@ -99,9 +157,10 @@ export function validateBuildState(value) {
   if (value?.journal?.length) {
     if (value.journal.at(-1).to !== value.control.currentState)
       errors.push({ message: "cursor must match journal" });
-    for (const [index, event] of value.journal.entries())
-      if (event.sequence !== index) errors.push({ message: "journal is not contiguous" });
+    errors.push(...journalErrors(value));
   }
+  if (schemaId === BUILD_SCHEMA_V2 && !grandfathered(value))
+    errors.push(...completionErrors(value));
   if (
     terminal.has(value?.control?.currentState) &&
     value?.journal?.at(-1)?.to !== value.control.currentState
@@ -167,7 +226,20 @@ export function createBuildState({
   };
 }
 
-export function transitionBuildState(
+export function transitionBuildState(value, to, options = {}) {
+  if (to === "COMPLETE") {
+    // The public transition API must not be a way round the completion gate. A
+    // /2 build completes only through completeBuild; /1 stays guard-only.
+    if (value?.schema === BUILD_SCHEMA_V2)
+      throw Object.assign(new Error("a /2 build reaches COMPLETE only through completeBuild"), {
+        code: "completion-gate-required",
+      });
+    assertLoopGuard(value);
+  }
+  return applyTransition(value, to, options);
+}
+
+function applyTransition(
   value,
   to,
   { timestamp = new Date().toISOString(), evidence, inputDigests = [] } = {},
@@ -321,20 +393,22 @@ export function completeBuild(
     tasks = [],
     plan = null,
     evaluatorReceipt = null,
-    requireEvaluator = value?.schema === BUILD_SCHEMA_V2,
+    requireEvaluator = false,
   } = {},
 ) {
   // In-loop completion enforcement: the deterministic guard always vetoes a
   // COMPLETE while any work remains, and a /2 state additionally requires a
   // binding evaluator verdict receipt. `/1` stays byte-compatible (guard only).
-  const pendingTasks = Array.isArray(tasks) ? tasks : Array.isArray(plan?.tasks) ? plan.tasks : [];
+  // Tasks from either option veto: an empty `tasks` must not mask the plan.
+  const pendingTasks = [tasks, plan?.tasks].flatMap((list) => (Array.isArray(list) ? list : []));
   const gate = assertCompletionGate({
     record: value,
     tasks: pendingTasks,
     evaluatorReceipt,
-    requireEvaluator,
+    // A /2 caller cannot opt out of the evaluator verdict.
+    requireEvaluator: requireEvaluator || value?.schema === BUILD_SCHEMA_V2,
   });
-  const next = transitionBuildState(value, "COMPLETE", { evidence: "completion verified" });
+  const next = applyTransition(value, "COMPLETE", { evidence: "completion verified" });
   const completionEvidence = [...evidence];
   if (
     gate.descriptor &&
