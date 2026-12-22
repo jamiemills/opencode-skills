@@ -1,0 +1,216 @@
+// Regression tests for review findings G1-09a, G1-10a, G1-12 and G1-13 in the
+// API Surface extractor.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { buildApiModel } from "../lib/scan/deep/api/model.mjs";
+import { classifyPath, extractApiSurface } from "../lib/scan/deep/api/extractor.mjs";
+
+function run(path, text) {
+  const { format, ecosystem } = classifyPath(path);
+  const result = extractApiSurface({ path, text, value: null, format, ecosystem });
+  buildApiModel({ operations: result.operations, diagnostics: result.diagnostics });
+  return result;
+}
+
+const of = (result, category) =>
+  result.operations
+    .filter((operation) => operation.category === category)
+    .map((operation) => operation.signature)
+    .toSorted();
+
+const reasons = (result) => result.diagnostics.map(({ reason }) => reason);
+
+const spec = (body) => `openapi: 3.0.3\ninfo:\n  title: T\n  version: "1"\n${body}`;
+const PATHS = `paths:\n  /users:\n    get:\n      operationId: listUsers\n  /orders:\n    post:\n      responses: {}\n`;
+
+test("G1-09a OpenAPI keeps paths after a multi-line plain scalar", () => {
+  const result = run(
+    "openapi.yaml",
+    `openapi: 3.0.3\ninfo:\n  title: T\n  description: A long description that\n    continues on the next line.\n\n    And a second paragraph.\n  version: "1"\n${PATHS}`,
+  );
+  assert.deepEqual(of(result, "route"), ["GET:/users", "POST:/orders"]);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+test("G1-09a OpenAPI reads block scalars, anchors, multi-line values and compact sequences", () => {
+  for (const info of [
+    "  description: |\n    paths:\n      /fake:\n        get: {}\n\n    \tnot: yaml\n",
+    "  description: >-\n    folded\n    text\n",
+    '  description: "quoted over\npaths: not a key\n    lines"\n',
+    "  contact:\n    a long plain value\n    on two lines\n",
+    "  x-tags: [a,\n    b]\n",
+    "  x-list:\n  - one\n  - name: two\n    in: query\n",
+  ]) {
+    const result = run("openapi.yaml", `openapi: 3.0.3\ninfo:\n${info}${PATHS}`);
+    assert.deepEqual(of(result, "route"), ["GET:/users", "POST:/orders"], info);
+    assert.deepEqual(result.diagnostics, [], info);
+  }
+  const anchored = run(
+    "openapi.yaml",
+    spec(`paths:\n  /a:\n    get: &g\n      operationId: a\n  /b:\n    get: *g\n`),
+  );
+  assert.deepEqual(of(anchored, "route"), ["GET:/a", "GET:/b"]);
+});
+
+test("G1-09a OpenAPI never drops paths silently", () => {
+  for (const body of [
+    // alias used as a whole path item
+    "paths:\n  /a: &item\n    get: {}\n  /b: *item\n",
+    // merge key hides operations
+    "x-common: &common\n  get: {}\npaths:\n  /a:\n    <<: *common\n",
+    // bad indentation makes the shallow parser stop early
+    "paths:\n    /a:\n      get: {}\n  /b:\n    get: {}\n",
+    "info2:\n    a: 1\n  b: 2\npaths:\n  /a:\n    get: {}\n",
+  ]) {
+    const result = run("openapi.yaml", spec(body));
+    assert.ok(result.diagnostics.length > 0, body);
+  }
+});
+
+function timed(path, text, limitMs) {
+  const started = performance.now();
+  const result = run(path, text);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < limitMs, `${path} took ${Math.round(elapsed)}ms for ${text.length} bytes`);
+  return result;
+}
+
+test("G1-10a span and line lookups are not quadratic in the match count", () => {
+  const text = "a('x');\n".repeat(40_000) + "x.emit('e');\n".repeat(40_000);
+  const result = timed("src/s.js", text, 5000);
+  assert.equal(result.operations[0].signature, "event:emit:e");
+  assert.equal(result.operations[0].line, 40_001);
+});
+
+test("G1-10a blank runs, unclosed blocks and path prefixes do not backtrack", () => {
+  const blank = "\n".repeat(80_000);
+  timed("src/app.js", blank, 2000);
+  timed("cli.py", `@click.command()${blank}`, 2000);
+  timed("a.proto", blank, 2000);
+  timed("a.graphql", blank, 2000);
+  timed("openapi/x.yaml", blank, 2000);
+  timed("a.proto", "message A {\n".repeat(30_000), 2000);
+  timed("src/index.js", `const a = 'x'${" ".repeat(80_000)}y`, 2000);
+  timed("src/index.js", "export {".repeat(20_000), 2000);
+  timed("src/r.rs", `x.route("/a", ${"a::".repeat(28)}zzz)`, 2000);
+  timed("openapi.yaml", `openapi: 3.0.0\nx: a${" ".repeat(80_000)}b\n`, 2000);
+  timed("src/app.js", `router.route(${" ".repeat(80_000)}(`, 2000);
+  timed("src/app.js", `${"a$".repeat(40_000)}.get('/x', h)`, 2000);
+});
+
+test("G1-12 HTTP client calls are not server routes", () => {
+  const result = run(
+    "src/client.js",
+    `import axios from 'axios';\nimport http from './http';\nconst api = axios.create({baseURL:'https://x.example'});\nexport const f = () => api.get('/users');\nexport const g = (d) => api.post('/users', d);\nexport const h = () => rest.get('/things');\n`,
+  );
+  assert.deepEqual(of(result, "route"), []);
+});
+
+test("G1-12 Express router idioms", () => {
+  const result = run(
+    "src/routes.js",
+    "router.route('/users').get(list)\n  .post(create);\nrouter.get('/users/:id?', show);\nrouter.get(`/plain`, h);\nusersRouter.get('/x', h);\n",
+  );
+  assert.deepEqual(of(result, "route"), [
+    "GET:/plain",
+    "GET:/users",
+    "GET:/users",
+    "GET:/users/:id",
+    "GET:/x",
+    "POST:/users",
+  ]);
+  const odd = run("src/routes.js", "app.get('/a?b', h);\n");
+  assert.deepEqual(reasons(odd), ["UNSUPPORTED"]);
+});
+
+test("G1-12 Flask and FastAPI receivers, tuple and multi-line methods", () => {
+  const result = run(
+    "app.py",
+    `@app.route("/users",\n           methods=["POST"])\ndef f(): pass\n@app.route("/t", methods=("DELETE",))\ndef g(): pass\n@users_bp.route("/u", methods={"PUT"})\ndef h(): pass\n@user_router.get("/v")\ndef i(): pass\n@app.route("/d", doc="methods=['POST']")\ndef j(): pass\n`,
+  );
+  assert.deepEqual(of(result, "route"), ["DELETE:/t", "GET:/d", "GET:/v", "POST:/users", "PUT:/u"]);
+});
+
+test("G1-12 Django empty path and urlpatterns extensions", () => {
+  const result = run(
+    "proj/urls.py",
+    `urlpatterns = [\n    path("", views.home),\n    path("admin/", admin.site.urls),\n]\nurlpatterns += [path("extra/", v)]\nurlpatterns.append(path("more/", v))\n`,
+  );
+  assert.deepEqual(of(result, "route"), ["ANY:/", "ANY:/admin/", "ANY:/extra/", "ANY:/more/"]);
+});
+
+test("G1-12 axum method chains spanning lines", () => {
+  const result = run(
+    "src/r.rs",
+    `let app = Router::new().route(\n    "/users",\n    get(list)\n        .post(create),\n);\nlet b = Router::new().route("/k", get(|| async { m.get(k).delete(k) }));\n`,
+  );
+  assert.deepEqual(of(result, "route"), ["GET:/k", "GET:/users", "POST:/users"]);
+});
+
+test("G1-13 click and typer commands under stacked decorators", () => {
+  const result = run(
+    "cli.py",
+    `@click.command()\n@click.option("--n",\n              help="x")\n@click.pass_context\ndef hello(ctx, n):\n    pass\n\n@app.command()\n@other(1)\nasync def sub():\n    pass\n`,
+  );
+  assert.deepEqual(of(result, "cli_command"), ["cli:click:hello", "cli:typer:sub"]);
+});
+
+test("G1-13 clap enum lists every variant, including after struct variants", () => {
+  const result = run(
+    "src/main.rs",
+    `#[derive(Debug, Subcommand)]\npub enum Cmd<'a> {\n    Add { name: String },\n    #[command(alias = "rm")]\n    Remove(Args<'a>),\n    List,\n}\n`,
+  );
+  assert.deepEqual(of(result, "cli_command"), [
+    "cli:clap:subcommand:Add",
+    "cli:clap:subcommand:List",
+    "cli:clap:subcommand:Remove",
+  ]);
+});
+
+test("G1-13 JS/TS exports record every declaration under its public name", () => {
+  const result = run(
+    "src/index.ts",
+    `export class Client {}\nexport abstract class Base {}\nexport interface Opts {}\nexport type Id = string;\nexport const enum Kind {}\nexport { default as Button } from './Button';\nexport { internalName as publicName };\nexport type { Shape, type Other };\nexport * as tools from './all';\n`,
+  );
+  assert.deepEqual(
+    of(result, "public_export"),
+    ["Base", "Button", "Client", "Id", "Kind", "Opts", "Other", "Shape", "publicName", "tools"]
+      .map((name) => `export:js:${name}`)
+      .toSorted(),
+  );
+});
+
+test("G1-13 GraphQL roots with implements and several fields per line", () => {
+  const result = run(
+    "a.graphql",
+    `\n\ntype Query implements Node & Other @dir(a: "{") {\n  "doc: not a field"\n  id(a: Int = 1, b: [In!]): ID! @deprecated(reason: "x: y")\n}\ntype Mutation { a: Int b: Int }\n`,
+  );
+  assert.deepEqual(of(result, "rpc"), [
+    "graphql:mutation:a",
+    "graphql:mutation:b",
+    "graphql:query:id",
+  ]);
+  const id = result.operations.find(({ signature }) => signature === "graphql:query:id");
+  assert.equal(id.line, 5);
+  const unknown = run("b.graphql", "type Query implements\n");
+  assert.ok(reasons(unknown).length > 0);
+});
+
+test("G1-13 protobuf ignores commented-out declarations and reports true lines", () => {
+  const result = run(
+    "a.proto",
+    `syntax = "proto3";\n\n\n\nmessage A {\n}\n/*\nservice Old {\n  rpc Gone(X) returns (Y);\n}\n*/\n// message Hidden {}\nservice S {\n\n\n  rpc Do(A) returns (A);\n}\n`,
+  );
+  assert.deepEqual(of(result, "rpc"), ["protobuf:rpc:S:Do"]);
+  assert.deepEqual(of(result, "contract"), [
+    "protobuf:a.proto",
+    "protobuf:message:A",
+    "protobuf:service:S",
+  ]);
+  const line = (name) => result.operations.find(({ signature }) => signature === name).line;
+  assert.equal(line("protobuf:message:A"), 5);
+  assert.equal(line("protobuf:service:S"), 13);
+  assert.equal(line("protobuf:rpc:S:Do"), 16);
+});

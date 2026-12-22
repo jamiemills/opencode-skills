@@ -45,6 +45,7 @@
 
 import { parseYamlShallow } from "../../shared/parse.mjs";
 import { API_LIMITS, isValidDetailValue, isValidSignatureToken } from "./model.mjs";
+import { hasKeyPaths, normalizeYaml } from "./yaml-outline.mjs";
 
 const ROUTE_METHODS = new Set([
   "get",
@@ -57,7 +58,10 @@ const ROUTE_METHODS = new Set([
   "trace",
   "all",
 ]);
-const ROUTER_RECEIVERS = "(?:app|router|route|server|api|express|fastify|rest)";
+const ROUTER_RECEIVERS =
+  "(?:app|router|route|server|api|express|fastify|rest|[A-Za-z_$][\\w$]*(?:Router|_router|Routes))";
+const PYTHON_RECEIVERS =
+  "(?:app|router|api|blueprint|bp|[A-Za-z_]\\w*_(?:router|bp|app|api|blueprint))";
 
 function basenameOf(path) {
   const index = path.lastIndexOf("/");
@@ -180,12 +184,28 @@ function quotedTokens(value) {
   return tokens;
 }
 
-function lineIndexOf(text, offset) {
-  let line = 1;
-  for (let index = 0; index < offset && index < text.length; index++) {
-    if (text[index] === "\n") line++;
+// Number of entries in an ascending list whose key is <= target.
+function upperBound(list, target, keyOf) {
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (keyOf(list[middle]) <= target) low = middle + 1;
+    else high = middle;
   }
-  return line;
+  return low;
+}
+
+// One-entry newline index so repeated lookups in one source stay logarithmic.
+let newlineCache = { text: null, offsets: [] };
+
+function lineIndexOf(text, offset) {
+  if (newlineCache.text !== text) {
+    const offsets = [];
+    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) offsets.push(at);
+    newlineCache = { text, offsets };
+  }
+  return upperBound(newlineCache.offsets, offset - 1, (value) => value) + 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +284,9 @@ function isRegexStart(chars, index) {
   return false;
 }
 
-function stripCComments(source, allowTemplates) {
+// `rustQuotes` treats `'` as a string opener only for character literals, so a
+// lifetime (`'a`) does not hide the braces that follow it on the same line.
+function stripCComments(source, allowTemplates, rustQuotes = false) {
   const chars = source.split("");
   const spans = [];
   let index = 0;
@@ -291,7 +313,11 @@ function stripCComments(source, allowTemplates) {
         state = "regex";
         spanStart = index;
         index += 1;
-      } else if (current === '"' || current === "'" || (allowTemplates && current === "`")) {
+      } else if (
+        current === '"' ||
+        (current === "'" && (!rustQuotes || next === "\\" || chars[index + 2] === "'")) ||
+        (allowTemplates && current === "`")
+      ) {
         state = "string";
         quote = current;
         spanStart = index;
@@ -450,16 +476,50 @@ function stripPythonComments(source) {
 
 function stripComments(source, ecosystem) {
   if (ecosystem === "python") return stripPythonComments(source);
-  if (ecosystem === "rust") return stripCComments(source, false);
+  if (ecosystem === "rust") return stripCComments(source, false, true);
   return stripCComments(source, true);
 }
 
+// Spans are produced in source order and never overlap.
 function isInsideSpan(index, spans) {
-  for (const span of spans) {
-    if (index < span.start) return false;
-    if (index < span.end) return true;
+  const found = upperBound(spans, index, (span) => span.start);
+  return found > 0 && index < spans[found - 1].end;
+}
+
+// Map every opening bracket outside strings/comments to its closing bracket.
+function bracketPairs(source, spans) {
+  const pairs = new Map();
+  const open = [];
+  let span = 0;
+  for (let index = 0; index < source.length; index++) {
+    while (span < spans.length && spans[span].end <= index) span++;
+    if (span < spans.length && spans[span].start <= index) {
+      index = spans[span].end - 1;
+      continue;
+    }
+    const char = source[index];
+    if (char === "(" || char === "[" || char === "{") open.push(index);
+    else if (char === ")" || char === "]" || char === "}") {
+      const want = char === ")" ? "(" : char === "]" ? "[" : "{";
+      if (open.length > 0 && source[open[open.length - 1]] === want) pairs.set(open.pop(), index);
+    }
   }
-  return false;
+  return pairs;
+}
+
+// Text between a bracket pair with the content of nested brackets blanked, so a
+// pattern only sees the outermost level. Offsets and newlines are preserved.
+function outerLevel(source, open, close, pairs) {
+  let out = "";
+  let from = open + 1;
+  for (let index = open + 1; index < close; index++) {
+    const end = pairs.get(index);
+    if (end === undefined) continue;
+    out += source.slice(from, index + 1) + source.slice(index + 1, end).replace(/[^\n]/g, " ");
+    from = end;
+    index = end;
+  }
+  return out + source.slice(from, close);
 }
 
 function matchesIn(source, re, spans, offset = 0) {
@@ -516,9 +576,9 @@ export function detectContractKind({ text, value, format }) {
     return null;
   }
   const source = String(text ?? "");
-  if (/^\s*openapi\s*:/m.test(source)) return "openapi";
-  if (/^\s*swagger\s*:/m.test(source)) return "openapi";
-  if (/^\s*asyncapi\s*:/m.test(source)) return "asyncapi";
+  if (/^[ \t]*["']?openapi["']?[ \t]*:/m.test(source)) return "openapi";
+  if (/^[ \t]*["']?swagger["']?[ \t]*:/m.test(source)) return "openapi";
+  if (/^[ \t]*["']?asyncapi["']?[ \t]*:/m.test(source)) return "asyncapi";
   return null;
 }
 
@@ -536,16 +596,16 @@ function collectConstants(text, ecosystem, spans) {
   const source = String(text ?? "");
   const patterns = {
     javascript: {
-      re: /^\s*const\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\2\s*;?\s*$/gm,
+      re: /^[ \t]*const\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\2(?:[ \t]*;)?[ \t\r]*$/gm,
       valueIndex: 3,
     },
     typescript: {
-      re: /^\s*const\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\2\s*;?\s*$/gm,
+      re: /^[ \t]*const\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\2(?:[ \t]*;)?[ \t\r]*$/gm,
       valueIndex: 3,
     },
-    python: { re: /^\s*([A-Z][A-Z0-9_]*)\s*=\s*(['"])([^'"]*)\2\s*$/gm, valueIndex: 3 },
+    python: { re: /^[ \t]*([A-Z][A-Z0-9_]*)\s*=\s*(['"])([^'"]*)\2[ \t\r]*$/gm, valueIndex: 3 },
     rust: {
-      re: /^\s*(?:const|static)\s+([A-Z_][A-Z0-9_]*)\s*:\s*&?str\s*=\s*"([^"]*)";/gm,
+      re: /^[ \t]*(?:const|static)\s+([A-Z_][A-Z0-9_]*)\s*:\s*&?str\s*=\s*"([^"]*)";/gm,
       valueIndex: 2,
     },
   };
@@ -562,6 +622,7 @@ function collectConstants(text, ecosystem, spans) {
 
 function resolvePathArgument(raw, constants) {
   const trimmed = String(raw ?? "").trim();
+  if (/^`[^`$]*`$/.test(trimmed)) return { value: trimmed.slice(1, -1), resolved: true };
   if (/^['"]/.test(trimmed)) {
     const match = trimmed.match(/^(['"])([\s\S]*?)\1$/);
     if (match) return { value: match[2], resolved: true };
@@ -580,13 +641,33 @@ function resolvePathArgument(raw, constants) {
 // OpenAPI
 // ---------------------------------------------------------------------------
 
+// Parse a YAML (or JSON-in-YAML) contract. `complete` is false when the parsed
+// document lost keys that the text declares.
+function parseContractText(text) {
+  const source = String(text ?? "");
+  if (source.trimStart().startsWith("{")) {
+    try {
+      return { parsed: JSON.parse(source), complete: true };
+    } catch {
+      // flow-style YAML: handled below
+    }
+  }
+  const normalized = normalizeYaml(source);
+  const parsed = parseYamlShallow(normalized.text);
+  return { parsed, complete: !normalized.merged && hasKeyPaths(parsed, normalized.keys) };
+}
+
 function extractOpenApi({ text, value, format, path }) {
   const operations = [];
   const diagnostics = [];
   let parsed = value;
   if (format !== "json") {
     try {
-      parsed = parseYamlShallow(text ?? "");
+      const document = parseContractText(text);
+      parsed = document.parsed;
+      if (!document.complete) {
+        diagnostics.push(diagnostic(path, "unsupported", "PARSE_UNSUPPORTED"));
+      }
     } catch {
       return {
         operations,
@@ -608,13 +689,12 @@ function extractOpenApi({ text, value, format, path }) {
   const pathsValue = parsed.paths;
   if (pathsValue !== null && typeof pathsValue === "object" && !Array.isArray(pathsValue)) {
     for (const [pathName, item] of Object.entries(pathsValue)) {
-      if (
-        !isSafeRoutePath(pathName) ||
-        item === null ||
-        typeof item !== "object" ||
-        Array.isArray(item)
-      )
+      if (!isSafeRoutePath(pathName)) continue;
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        // e.g. an alias standing for the whole path item
+        diagnostics.push(diagnostic(path, "unsupported", "PARSE_UNSUPPORTED"));
         continue;
+      }
       for (const [method, operation] of Object.entries(item)) {
         if (!ROUTE_METHODS.has(method.toLowerCase())) continue;
         const operationId =
@@ -640,7 +720,11 @@ function extractAsyncApi({ text, value, format, path }) {
   let parsed = value;
   if (format !== "json") {
     try {
-      parsed = parseYamlShallow(text ?? "");
+      const document = parseContractText(text);
+      parsed = document.parsed;
+      if (!document.complete) {
+        diagnostics.push(diagnostic(path, "unsupported", "PARSE_UNSUPPORTED"));
+      }
     } catch {
       return {
         operations,
@@ -688,24 +772,17 @@ function extractAsyncApi({ text, value, format, path }) {
 // protobuf
 // ---------------------------------------------------------------------------
 
-function braceBlocks(text, headerPattern) {
+function braceBlocks(source, headerPattern, spans, pairs) {
   const blocks = [];
-  const source = String(text ?? "");
-  for (const match of source.matchAll(headerPattern)) {
-    const braceIndex = match.index + match[0].length - 1;
-    if (braceIndex < match.index || source[braceIndex] !== "{") continue;
-    let depth = 1;
-    let cursor = braceIndex + 1;
-    while (cursor < source.length && depth > 0) {
-      if (source[cursor] === "{") depth++;
-      else if (source[cursor] === "}") depth--;
-      cursor++;
-    }
-    if (depth !== 0) continue;
+  for (const match of matchesIn(source, headerPattern, spans)) {
+    const open = match.index + match[0].length - 1;
+    const close = pairs.get(open);
+    if (close === undefined) continue;
     blocks.push({
       name: match[1],
+      open,
+      close,
       startLine: lineIndexOf(source, match.index),
-      body: source.slice(braceIndex + 1, cursor - 1),
     });
   }
   return blocks;
@@ -714,14 +791,15 @@ function braceBlocks(text, headerPattern) {
 function extractProtobuf({ text, path }) {
   const operations = [];
   const diagnostics = [];
-  const source = String(text ?? "");
-  const syntax = source.match(/^\s*syntax\s*=\s*"([^"]+)"/m);
+  const { source, spans } = stripCComments(String(text ?? ""), false);
+  const pairs = bracketPairs(source, spans);
+  const syntax = source.match(/^[ \t]*syntax\s*=\s*"([^"]+)"/m);
   const protoVersion = syntax ? syntax[1] : null;
   operations.push(
     contractCandidate("protobuf", `protobuf:${basenameOf(path)}`, protoVersion, path, 1),
   );
 
-  const messages = braceBlocks(source, /^\s*message\s+([A-Za-z_]\w*)\s*\{/gm);
+  const messages = braceBlocks(source, /^[ \t]*message\s+([A-Za-z_]\w*)\s*\{/gm, spans, pairs);
   for (const block of messages) {
     operations.push(
       contractCandidate(
@@ -733,7 +811,7 @@ function extractProtobuf({ text, path }) {
       ),
     );
   }
-  const enums = braceBlocks(source, /^\s*enum\s+([A-Za-z_]\w*)\s*\{/gm);
+  const enums = braceBlocks(source, /^[ \t]*enum\s+([A-Za-z_]\w*)\s*\{/gm, spans, pairs);
   for (const block of enums) {
     operations.push(
       contractCandidate(
@@ -745,7 +823,7 @@ function extractProtobuf({ text, path }) {
       ),
     );
   }
-  const services = braceBlocks(source, /^\s*service\s+([A-Za-z_]\w*)\s*\{/gm);
+  const services = braceBlocks(source, /^[ \t]*service\s+([A-Za-z_]\w*)\s*\{/gm, spans, pairs);
   for (const block of services) {
     operations.push(
       contractCandidate(
@@ -756,7 +834,8 @@ function extractProtobuf({ text, path }) {
         block.startLine,
       ),
     );
-    for (const match of block.body.matchAll(/^\s*rpc\s+([A-Za-z_]\w*)\s*\(/gm)) {
+    const body = source.slice(block.open + 1, block.close);
+    for (const match of matchesIn(body, /\brpc\s+([A-Za-z_]\w*)\s*\(/g, spans, block.open + 1)) {
       operations.push(
         rpcCandidate(
           "protobuf",
@@ -764,7 +843,7 @@ function extractProtobuf({ text, path }) {
           block.name,
           match[1],
           path,
-          lineIndexOf(block.body, match.index + 1) + block.startLine - 1,
+          lineIndexOf(source, block.open + 1 + match.index),
         ),
       );
     }
@@ -776,18 +855,8 @@ function extractProtobuf({ text, path }) {
 // GraphQL
 // ---------------------------------------------------------------------------
 
-function parenDelta(line) {
-  let delta = 0;
-  for (let index = 0; index < line.length; index++) {
-    const char = line[index];
-    if (char === "(") delta++;
-    else if (char === ")") delta--;
-  }
-  return delta;
-}
-
-// Blank GraphQL `#` comments and `"""..."""` block strings (field descriptions)
-// so embedded text can never be mistaken for type roots or operation fields.
+// Blank GraphQL `#` comments, `"..."` strings and `"""..."""` block strings so
+// embedded text can never be mistaken for type roots or operation fields.
 // Newlines are preserved to keep line numbers stable.
 function stripGraphQl(source) {
   const chars = String(source ?? "").split("");
@@ -806,8 +875,21 @@ function stripGraphQl(source) {
         chars[index + 1] = " ";
         chars[index + 2] = " ";
         index += 3;
+      } else if (current === '"') {
+        state = "string";
+        index += 1;
       } else {
         index += 1;
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (current === '"' || current === "\n") {
+        state = "code";
+        index += 1;
+      } else {
+        const width = current === "\\" ? 2 : 1;
+        for (let step = 0; step < width && index < chars.length; step++) chars[index++] = " ";
       }
       continue;
     }
@@ -838,39 +920,36 @@ function extractGraphQl({ text, path }) {
   const diagnostics = [];
   const source = stripGraphQl(text);
   operations.push(contractCandidate("graphql", `graphql:${basenameOf(path)}`, null, path, 1));
+  const pairs = bracketPairs(source, []);
   const roots = braceBlocks(
     source,
-    /^\s*(?:extend\s+)?type\s+(Query|Mutation|Subscription)\b\s*\{/gm,
+    /^[ \t]*(?:extend\s+)?type\s+(Query|Mutation|Subscription)\b(?:\s+implements(?:\s*[&,]?\s*(?!implements\b)[A-Za-z_]\w*)+?)?(?:\s*@\w+(?:\s*\([^()]*\))?)*\s*\{/gm,
+    [],
+    pairs,
   );
   for (const block of roots) {
     const rootType = block.name;
-    const bodyLines = block.body.split(/\r?\n/);
-    let parenDepth = 0;
-    for (let index = 0; index < bodyLines.length; index++) {
-      const raw = bodyLines[index];
-      if (parenDepth === 0 && /^\s*[})@#]/.test(raw)) continue;
-      if (parenDepth === 0) {
-        const field = raw.match(/^\s*([A-Za-z_]\w*)\s*(?:\(|\s*[:!])/);
-        if (field) {
-          const method =
-            rootType === "Query" ? "query" : rootType === "Mutation" ? "mutation" : "subscription";
-          operations.push(
-            rpcCandidate(
-              "graphql",
-              `graphql:${method}:${field[1]}`,
-              rootType,
-              field[1],
-              path,
-              block.startLine + index,
-            ),
-          );
-        }
-      }
-      parenDepth += parenDelta(raw);
-      if (parenDepth < 0) parenDepth = 0;
+    const method = rootType.toLowerCase();
+    const fields = outerLevel(source, block.open, block.close, pairs);
+    for (const field of fields.matchAll(/(?<![@\w])([A-Za-z_]\w*)\s*(?:\([ \t\r\n]*\)\s*)?:/g)) {
+      operations.push(
+        rpcCandidate(
+          "graphql",
+          `graphql:${method}:${field[1]}`,
+          rootType,
+          field[1],
+          path,
+          lineIndexOf(source, block.open + 1 + field.index),
+        ),
+      );
     }
   }
-  if (roots.length === 0) diagnostics.push(diagnostic(path, "unverified", "DYNAMIC"));
+  const declared = source.match(
+    /^[ \t]*(?:extend[ \t]+)?type[ \t]+(?:Query|Mutation|Subscription)\b/gm,
+  );
+  if (roots.length === 0 || roots.length < (declared?.length ?? 0)) {
+    diagnostics.push(diagnostic(path, "unverified", "DYNAMIC"));
+  }
   return { operations, diagnostics, capped: {} };
 }
 
@@ -881,9 +960,16 @@ function extractGraphQl({ text, path }) {
 // Blank XML comments so `<operation name="...">` etc. inside them can never be
 // extracted. Newlines inside comments are preserved for stable line numbers.
 function stripXmlComments(source) {
-  return String(source ?? "").replace(/<!--[\s\S]*?-->/g, (block) =>
-    block.replace(/[^\r\n]/g, " "),
-  );
+  const text = String(source ?? "");
+  let out = "";
+  let from = 0;
+  for (let open = text.indexOf("<!--"); open !== -1; open = text.indexOf("<!--", from)) {
+    const close = text.indexOf("-->", open + 4);
+    if (close === -1) break;
+    out += text.slice(from, open) + text.slice(open, close + 3).replace(/[^\r\n]/g, " ");
+    from = close + 3;
+  }
+  return out + text.slice(from);
 }
 
 function extractWsdl({ text, path }) {
@@ -897,7 +983,7 @@ function extractWsdl({ text, path }) {
   const ns = targetNamespace ? targetNamespace[1] : null;
   operations.push(contractCandidate("wsdl", `wsdl:${basenameOf(path)}`, null, path, 1));
   for (const kind of ["types", "message", "portType", "binding", "service"]) {
-    const pattern = new RegExp(`<(?:(?:wsdl|xsd):)?${kind}\\b[^>]*\\bname\\s*=\\s*"([^"]+)"`, "g");
+    const pattern = new RegExp(`<(?:(?:wsdl|xsd):)?${kind}\\b[^<>]*\\bname\\s*=\\s*"([^"]+)"`, "g");
     for (const match of source.matchAll(pattern)) {
       operations.push(
         contractCandidate(
@@ -910,7 +996,7 @@ function extractWsdl({ text, path }) {
       );
     }
   }
-  const operationPattern = /<(?:(?:wsdl):)?operation\b[^>]*\bname\s*=\s*"([^"]+)"/g;
+  const operationPattern = /<(?:(?:wsdl):)?operation\b[^<>]*\bname\s*=\s*"([^"]+)"/g;
   for (const match of source.matchAll(operationPattern)) {
     operations.push(
       rpcCandidate(
@@ -930,44 +1016,95 @@ function extractWsdl({ text, path }) {
 // Framework routes
 // ---------------------------------------------------------------------------
 
+// Express optional parameters (`/:id?`) match with and without the segment.
+function optionalVariants(pathValue, limit = 4) {
+  const optional = pathValue.match(/\/:[A-Za-z_]\w*\?(?=\/|$)/);
+  if (optional === null || limit === 0) return [pathValue];
+  const before = pathValue.slice(0, optional.index);
+  const after = pathValue.slice(optional.index + optional[0].length);
+  return [
+    ...optionalVariants(`${before}${after}` || "/", limit - 1),
+    ...optionalVariants(`${before}${optional[0].slice(0, -1)}${after}`, limit - 1),
+  ];
+}
+
+// Names bound to HTTP clients: their `.get('/x')` is a request, not a route.
+function httpClientNames(source, spans) {
+  const names = new Set(["axios"]);
+  const binding =
+    /(?<![\w$])([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:axios|ky|got|wretch|ofetch|superagent)\s*\.\s*(?:create|extend|agent|url)\s*\(/g;
+  for (const match of matchesIn(source, binding, spans)) names.add(match[1]);
+  return names;
+}
+
 function extractJavaScriptRoutes(text, path, constants, spans) {
   const operations = [];
   const diagnostics = [];
   const source = String(text ?? "");
-  const patterns = [
-    {
-      name: "decorator",
-      re: /@\s*(Get|Post|Put|Patch|Delete|Options|Head|All)\s*\(\s*(['"])([^'"]+)\2/g,
-      methodOf: (match) => match[1],
-      pathOf: (match) => match[3],
-    },
-    {
-      name: "method",
-      re: new RegExp(
-        `\\b${ROUTER_RECEIVERS}\\s*\\.\\s*(get|post|put|patch|delete|head|options|all)\\s*\\(\\s*([^,()]+)`,
-        "g",
-      ),
-      methodOf: (match) => match[1],
-      pathOf: (match) => match[2],
-    },
-    {
-      name: "use",
-      re: new RegExp(`\\b(?:${ROUTER_RECEIVERS})\\s*\\.\\s*use\\s*\\(\\s*(['"])([^'"]+)\\1`, "g"),
-      methodOf: () => "ANY",
-      pathOf: (match) => match[2],
-    },
-  ];
-  for (const pattern of patterns) {
-    for (const match of matchesIn(source, pattern.re, spans)) {
-      const method = pattern.methodOf(match);
-      const raw = pattern.pathOf(match);
-      const resolved = resolvePathArgument(raw, constants);
-      const line = lineIndexOf(source, match.index);
-      if (!resolved.resolved || !isSafeRoutePath(resolved.value)) {
-        if (!resolved.resolved) diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
+  const pairs = bracketPairs(source, spans);
+  const clients = httpClientNames(source, spans);
+
+  const addRoute = (methods, raw, line) => {
+    const resolved = resolvePathArgument(raw, constants);
+    if (!resolved.resolved) {
+      diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
+      return;
+    }
+    for (const value of optionalVariants(resolved.value)) {
+      if (!isSafeRoutePath(value)) {
+        // `app.get('env')` is a settings read; only a path-shaped value is lost.
+        if (value.startsWith("/")) {
+          diagnostics.push(diagnostic(path, "unverified", "UNSUPPORTED", line));
+        }
         continue;
       }
-      operations.push(routeCandidate(method, resolved.value, "express", path, line));
+      for (const method of methods) {
+        operations.push(routeCandidate(method, value, "express", path, line));
+      }
+    }
+  };
+
+  const decorator = /@\s*(Get|Post|Put|Patch|Delete|Options|Head|All)\s*\(\s*(['"])([^'"]+)\2/g;
+  for (const match of matchesIn(source, decorator, spans)) {
+    addRoute([match[1]], `'${match[3]}'`, lineIndexOf(source, match.index));
+  }
+
+  const call = new RegExp(
+    `(?<![\\w$])(${ROUTER_RECEIVERS})\\s*\\.\\s*(get|post|put|patch|delete|head|options|all)\\s*\\(\\s*([^,()]+)`,
+    "g",
+  );
+  for (const match of matchesIn(source, call, spans)) {
+    // A registration needs a handler: a lone path argument is a client request.
+    if (clients.has(match[1]) || source[match.index + match[0].length] === ")") continue;
+    addRoute([match[2]], match[3], lineIndexOf(source, match.index));
+  }
+
+  const chained = new RegExp(
+    `(?<![\\w$])${ROUTER_RECEIVERS}\\s*\\.\\s*route\\s*\\(\\s*([^,()\\s][^,()]*)\\)`,
+    "g",
+  );
+  const link = /\s*\.\s*(get|post|put|patch|delete|head|options|all)\s*\(/y;
+  for (const match of matchesIn(source, chained, spans)) {
+    const methods = [];
+    link.lastIndex = match.index + match[0].length;
+    for (let next = link.exec(source); next !== null; next = link.exec(source)) {
+      methods.push(next[1]);
+      const close = pairs.get(next.index + next[0].length - 1);
+      if (close === undefined) break;
+      link.lastIndex = close + 1;
+    }
+    if (methods.length > 0) {
+      addRoute(new Set(methods), match[1], lineIndexOf(source, match.index));
+    }
+  }
+
+  const use = new RegExp(
+    `(?<![\\w$])(${ROUTER_RECEIVERS})\\s*\\.\\s*use\\s*\\(\\s*(['"])([^'"]+)\\2`,
+    "g",
+  );
+  for (const match of matchesIn(source, use, spans)) {
+    if (!clients.has(match[1])) {
+      addRoute(["ANY"], `'${match[3]}'`, lineIndexOf(source, match.index));
     }
   }
   return { operations, diagnostics };
@@ -979,13 +1116,13 @@ function flaskMethods(methodsText) {
   return methods.length === 0 ? ["GET"] : methods;
 }
 
-// Accept `methods=` only when its `[` token lies outside any string/comment
-// span, so decorator arguments such as `doc="methods=['POST']"` never invent
-// methods for the decorated path.
-function methodsFromLine(line, spans, offset) {
-  const methodsMatch = line.match(/methods\s*=\s*\[([^\]]*)\]/);
+// Accept `methods=` only when its opening bracket lies outside any
+// string/comment span, so decorator arguments such as `doc="methods=['POST']"`
+// never invent methods for the decorated path.
+function methodsFromArguments(args, spans, offset) {
+  const methodsMatch = args.match(/\bmethods\s*=\s*[[({]([^\])}]*)[\])}]/);
   if (!methodsMatch) return null;
-  const bracketOffset = methodsMatch.index + methodsMatch[0].indexOf("[");
+  const bracketOffset = methodsMatch.index + methodsMatch[0].search(/[[({]/);
   if (isInsideSpan(bracketOffset + offset, spans)) return null;
   return flaskMethods(methodsMatch[1]);
 }
@@ -994,26 +1131,30 @@ function extractPythonRoutes(text, path, constants, spans) {
   const operations = [];
   const diagnostics = [];
   const source = String(text ?? "");
+  const pairs = bracketPairs(source, spans);
   const patterns = [
     {
       name: "fastapi",
-      re: /@\s*(?:app|router|api)\s*\.\s*(get|post|put|patch|delete|options|head)\s*\(\s*([^,)]+)/g,
+      re: new RegExp(
+        `@\\s*${PYTHON_RECEIVERS}\\s*\\.\\s*(get|post|put|patch|delete|options|head)\\s*\\(\\s*([^,)]+)`,
+        "g",
+      ),
       methodOf: (match) => match[1],
       pathOf: (match) => match[2],
     },
     {
       name: "api_route",
-      re: /@\s*(?:app|router|api)\s*\.\s*api_route\s*\(\s*([^,)]+)/g,
+      re: new RegExp(`@\\s*${PYTHON_RECEIVERS}\\s*\\.\\s*api_route\\s*\\(\\s*([^,)]+)`, "g"),
       methodOf: () => "ANY",
       pathOf: (match) => match[1],
-      methodsFrom: (line, routeSpans, offset) => methodsFromLine(line, routeSpans, offset),
+      readsMethods: true,
     },
     {
       name: "flask",
-      re: /@\s*(?:app|blueprint|bp)\s*\.\s*route\s*\(\s*([^,)]+)/g,
+      re: new RegExp(`@\\s*${PYTHON_RECEIVERS}\\s*\\.\\s*route\\s*\\(\\s*([^,)]+)`, "g"),
       methodOf: () => "GET",
       pathOf: (match) => match[1],
-      methodsFrom: (line, routeSpans, offset) => methodsFromLine(line, routeSpans, offset),
+      readsMethods: true,
     },
   ];
   for (const pattern of patterns) {
@@ -1024,15 +1165,10 @@ function extractPythonRoutes(text, path, constants, spans) {
         if (!resolved.resolved) diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
         continue;
       }
-      const lineEnd = source.indexOf("\n", match.index);
-      const methods =
-        typeof pattern.methodsFrom === "function"
-          ? pattern.methodsFrom(
-              source.slice(match.index, lineEnd === -1 ? source.length : lineEnd),
-              spans,
-              match.index,
-            )
-          : null;
+      const open = match.index + match[0].indexOf("(");
+      const methods = pattern.readsMethods
+        ? methodsFromArguments(source.slice(open, pairs.get(open) ?? open), spans, open)
+        : null;
       const base = routeCandidate(
         pattern.methodOf(match),
         resolved.value,
@@ -1065,49 +1201,41 @@ function djangoPatterns(text, path, spans) {
   const operations = [];
   const diagnostics = [];
   const source = String(text ?? "");
-  const start = source.indexOf("urlpatterns");
-  if (start === -1) return { operations, diagnostics };
-  const bracket = source.indexOf("[", start);
-  if (bracket === -1) return { operations, diagnostics };
-  let depth = 0;
-  let cursor = bracket;
-  while (cursor < source.length) {
-    const char = source[cursor];
-    if (char === "[") depth++;
-    else if (char === "]") depth--;
-    cursor++;
-    if (depth === 0) break;
-  }
-  if (depth !== 0) return { operations, diagnostics };
-  const block = source.slice(bracket, cursor - 1);
-  const baseLine = lineIndexOf(source, bracket);
-  const pattern = /\b(path|re_path|url)\s*\(\s*(?:r)?(['"])([^'"]+)\2/g;
-  for (const match of matchesIn(block, pattern, spans, bracket)) {
-    const kind = match[1];
-    let value = match[3];
-    const line = lineIndexOf(block, match.index) + baseLine - 1;
-    if (kind === "path") {
-      const normalized = `/${value}`.replace(/<([^>]+)>/g, "{$1}").replace(/\/+/g, "/");
-      if (!isSafeRoutePath(normalized)) continue;
+  const pairs = bracketPairs(source, spans);
+  const statement =
+    /\burlpatterns\b[ \t]*(?::[^=\n]*)?(?:\+=|=(?!=)|\.[ \t]*(?:append|extend)(?=\())/g;
+  const pattern = /\b(path|re_path|url)\s*\(\s*(?:r)?(['"])([^'"]*)\2/g;
+  let scanned = 0;
+  for (const assignment of matchesIn(source, statement, spans)) {
+    // The expression runs to the first newline outside any bracket.
+    let end = assignment.index + assignment[0].length;
+    while (end < source.length && source[end] !== "\n") {
+      end = (pairs.get(end) ?? end) + 1;
+    }
+    const from = Math.max(assignment.index, scanned);
+    if (end <= from) continue;
+    scanned = end;
+    const block = source.slice(from, end);
+    for (const match of matchesIn(block, pattern, spans, from)) {
+      const kind = match[1];
+      const value = match[3];
+      const line = lineIndexOf(source, from + match.index);
+      if (kind === "path") {
+        const normalized = `/${value}`.replace(/<([^>]+)>/g, "{$1}").replace(/\/+/g, "/");
+        if (!isSafeRoutePath(normalized)) continue;
+        operations.push(routeCandidate(null, normalized, "django", path, line));
+        continue;
+      }
+      const withoutAnchors = value.replace(/^\^/, "").replace(/\$$/, "");
+      const normalized = `/${withoutAnchors}`.replace(/\/+/g, "/");
+      if (/[\\[\]()|.*+?{}]/.test(withoutAnchors) || !isSafeRoutePath(normalized)) {
+        diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
+        continue;
+      }
+      // `url("", include(...))` without an anchor is a prefix, not a route.
+      if (withoutAnchors.length === 0 && value !== "^$") continue;
       operations.push(routeCandidate(null, normalized, "django", path, line));
-      continue;
     }
-    if (!/^[\x21-\x7e]+$/.test(value)) {
-      diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
-      continue;
-    }
-    const withoutAnchors = value.replace(/^\^/, "").replace(/\$$/, "");
-    if (/[\\[\]()|.*+?{}]/.test(withoutAnchors)) {
-      diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
-      continue;
-    }
-    if (withoutAnchors.length === 0) continue;
-    const normalized = `/${withoutAnchors}`.replace(/\/+/g, "/");
-    if (!isSafeRoutePath(normalized)) {
-      diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
-      continue;
-    }
-    operations.push(routeCandidate(null, normalized, "django", path, line));
   }
   return { operations, diagnostics };
 }
@@ -1116,6 +1244,7 @@ function extractRustRoutes(text, path, constants, spans) {
   const operations = [];
   const diagnostics = [];
   const source = String(text ?? "");
+  const pairs = bracketPairs(source, spans);
   const patterns = [
     {
       name: "actix-macro",
@@ -1143,7 +1272,7 @@ function extractRustRoutes(text, path, constants, spans) {
     },
     {
       name: "axum-route",
-      re: /\.\s*route\s*\(\s*([^,)]+)\s*,\s*((?:[A-Za-z_][\w:]*::)*\s*(?:get|post|put|patch|delete|any))\s*\(/g,
+      re: /\.\s*route\s*\(\s*([^,)]+)\s*,\s*((?:[A-Za-z_]\w*::)*\s*(?:get|post|put|patch|delete|any))\s*\(/g,
       methodOf: (match) =>
         match[2]
           .split("::")
@@ -1151,15 +1280,7 @@ function extractRustRoutes(text, path, constants, spans) {
           .trim()
           .replace(/[^a-z]/g, "") || "any",
       pathOf: (match) => match[1],
-      chainOf: (match, line, routeSpans, baseOffset) => {
-        const restStart = match[0].length;
-        return matchesIn(
-          line.slice(restStart),
-          /\.\s*(get|post|put|patch|delete|any)\s*\(/g,
-          routeSpans,
-          baseOffset + restStart,
-        ).map((chain) => chain[1]);
-      },
+      chained: true,
     },
     {
       name: "axum-nest",
@@ -1184,10 +1305,16 @@ function extractRustRoutes(text, path, constants, spans) {
         continue;
       }
       const methods = [pattern.methodOf(match)];
-      if (typeof pattern.chainOf === "function") {
-        const lineEnd = source.indexOf("\n", match.index);
-        const lineSlice = source.slice(match.index, lineEnd === -1 ? source.length : lineEnd);
-        methods.push(...pattern.chainOf(match, lineSlice, spans, match.index));
+      if (pattern.chained) {
+        // Methods chained inside `.route(...)`, however many lines it spans;
+        // calls nested in handler arguments are blanked out.
+        const open = match.index + match[0].indexOf("(");
+        const close = pairs.get(open);
+        if (close !== undefined) {
+          const args = outerLevel(source, open, close, pairs);
+          const chain = /\.\s*(get|post|put|patch|delete|any)\s*\(/g;
+          for (const link of matchesIn(args, chain, spans, open + 1)) methods.push(link[1]);
+        }
       }
       for (const method of new Set(methods)) {
         operations.push(routeCandidate(method, resolved.value, pattern.name, path, line));
@@ -1240,47 +1367,49 @@ function extractEvents(text, path, spans) {
 // CLI command trees
 // ---------------------------------------------------------------------------
 
+// Name of the function a decorator applies to, stepping over stacked
+// decorators such as `@click.option(...)`.
+function decoratedFunction(source, from, pairs) {
+  const decorator = /\s*@\s*[\w.]+[ \t]*/y;
+  const definition = /\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/y;
+  let at = from;
+  for (;;) {
+    decorator.lastIndex = at;
+    if (decorator.exec(source) === null) break;
+    at = decorator.lastIndex;
+    if (source[at] === "(") {
+      const close = pairs.get(at);
+      if (close === undefined) return null;
+      at = close + 1;
+    }
+  }
+  definition.lastIndex = at;
+  return definition.exec(source)?.[1] ?? null;
+}
+
 function extractPythonCli(text, path, spans) {
   const operations = [];
   const source = String(text ?? "");
-  const patterns = [
-    {
-      name: "click",
-      re: /@\s*click\.(?:group|command)\([^)]*\)\s*\ndef\s+([A-Za-z_]\w*)/g,
-      signatureOf: (match) => `cli:click:${match[1]}`,
-      commandOf: (match) => match[1],
-    },
-    {
-      name: "click-add",
-      re: /\.\s*add_command\s*\(\s*([A-Za-z_]\w*)\s*\)/g,
-      signatureOf: (match) => `cli:click:add:${match[1]}`,
-      commandOf: (match) => match[1],
-    },
-    {
-      name: "typer",
-      re: /@\s*(?:app|cli|typer)\s*\.\s*command\([^)]*\)\s*\ndef\s+([A-Za-z_]\w*)/g,
-      signatureOf: (match) => `cli:typer:${match[1]}`,
-      commandOf: (match) => match[1],
-    },
-    {
-      name: "argparse",
-      re: /\.\s*add_parser\s*\(\s*(['"])([^'"]+)\1/g,
-      signatureOf: (match) => `cli:argparse:${match[2]}`,
-      commandOf: (match) => match[2],
-    },
+  const pairs = bracketPairs(source, spans);
+  const add = (name, signature, command, index) =>
+    operations.push(cliCandidate(name, signature, command, path, lineIndexOf(source, index)));
+  const decorated = [
+    { name: "click", re: /@\s*click\.(?:group|command)\(/g },
+    { name: "typer", re: /@\s*(?:app|cli|typer)\s*\.\s*command\(/g },
   ];
-  for (const pattern of patterns) {
-    for (const match of matchesIn(source, pattern.re, spans)) {
-      operations.push(
-        cliCandidate(
-          pattern.name,
-          pattern.signatureOf(match),
-          pattern.commandOf(match),
-          path,
-          lineIndexOf(source, match.index),
-        ),
-      );
+  for (const { name, re } of decorated) {
+    for (const match of matchesIn(source, re, spans)) {
+      const close = pairs.get(match.index + match[0].length - 1);
+      if (close === undefined) continue;
+      const command = decoratedFunction(source, close + 1, pairs);
+      if (command !== null) add(name, `cli:${name}:${command}`, command, match.index);
     }
+  }
+  for (const match of matchesIn(source, /\.\s*add_command\s*\(\s*([A-Za-z_]\w*)\s*\)/g, spans)) {
+    add("click-add", `cli:click:add:${match[1]}`, match[1], match.index);
+  }
+  for (const match of matchesIn(source, /\.\s*add_parser\s*\(\s*(['"])([^'"]+)\1/g, spans)) {
+    add("argparse", `cli:argparse:${match[2]}`, match[2], match.index);
   }
   return operations;
 }
@@ -1321,11 +1450,18 @@ function extractRustCli(text, path, spans) {
       );
     }
   }
+  const pairs = bracketPairs(source, spans);
   const subcommandPattern =
-    /#\[derive\([^)]*Subcommand[^)]*\)\]\s*enum\s+[A-Za-z_]\w*\s*\{([^}]*)\}/g;
+    /#\[derive\([^)]*Subcommand[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Za-z_]\w*[^{};]*\{/g;
   for (const match of matchesIn(source, subcommandPattern, spans)) {
-    const body = match[1];
-    for (const variant of body.matchAll(/^\s*([A-Z][A-Za-z0-9_]*)\b/gm)) {
+    const open = match.index + match[0].length - 1;
+    const close = pairs.get(open);
+    if (close === undefined) continue;
+    // Variant payloads and attribute arguments are blanked at this level.
+    const body = outerLevel(source, open, close, pairs).replace(/#\[[^\]]*\]/g, " ");
+    for (const item of body.split(",")) {
+      const variant = item.match(/^\s*([A-Z][A-Za-z0-9_]*)\b/);
+      if (variant === null) continue;
       operations.push(
         cliCandidate(
           "clap",
@@ -1356,16 +1492,26 @@ function extractJavaScriptExports(text, path, spans) {
   const operations = [];
   const source = String(text ?? "");
   const patterns = [
-    /export\s+(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g,
-    /export\s+(?:default\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g,
-    /export\s+\{\s*([^}]+)\s*\}/g,
+    /export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)/g,
+    /export\s+(?:default\s+)?(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)([A-Za-z_$][\w$]*)/g,
+    /export\s+(?:default\s+)?(?:declare\s+)?(?:(?:abstract\s+)?class|interface|namespace|(?:const\s+)?enum)\s+(?!extends\b|implements\b)([A-Za-z_$][\w$]*)/g,
+    /export\s+(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*[=<]/g,
+    /export\s+\*\s*as\s+([A-Za-z_$][\w$]*)/g,
+    /export(?:\s+type)?\s*\{([^{}]*)\}/g,
   ];
   for (const pattern of patterns) {
     for (const match of matchesIn(source, pattern, spans)) {
       if (match[1] === undefined) continue;
       const names = match[1]
         .split(",")
-        .map((entry) => entry.split(/\s+as\s+/)[0].trim())
+        // `local as public` exports the public name.
+        .map((entry) =>
+          entry
+            .split(/\s+as\s+/)
+            .pop()
+            .trim()
+            .replace(/^type\s+/, ""),
+        )
         .filter(Boolean);
       for (const name of names) {
         if (!/^[A-Za-z_$][\w$]*$/.test(name)) continue;
@@ -1388,7 +1534,7 @@ function extractJavaScriptExports(text, path, spans) {
 function extractPythonExports(text, path, spans) {
   const operations = [];
   const source = String(text ?? "");
-  const pattern = /__all__\s*=\s*\[([\s\S]*?)\]/g;
+  const pattern = /__all__\s*=\s*\[([^[\]]*)\]/g;
   for (const match of matchesIn(source, pattern, spans)) {
     for (const token of quotedTokens(match[1])) {
       if (!/^[A-Za-z_][\w$]*$/.test(token)) continue;
