@@ -43,6 +43,88 @@ test("any future workflow containing publication is manually triggerable only", 
   }
 });
 
+// A self-hosted runner can be registered for this repository, so which runner a
+// job may select is policy. Every `runs-on` must name a GitHub-hosted image. The
+// one exception is the single job of macos-portability.yml, whose expression
+// tests/ci-gates-policy.test.mjs pins exactly. A runner's own labels (`macOS`,
+// `ARM64`) select a self-hosted machine without the word `self-hosted`, so this
+// is an allowlist of values, not a search for that word.
+const HOSTED_IMAGE = /^(?:ubuntu|macos|windows)-(?:latest|\d+(?:\.\d+)?)$/;
+const PINNED_RUNNER_WORKFLOW = "macos-portability.yml";
+
+function runnerViolations(name, content) {
+  const violations = [];
+  const lines = content.split(/\r?\n/).filter((line) => !/^\s*#/.test(line));
+  const values = [];
+  for (const line of lines.filter((candidate) => /runs-on/i.test(candidate))) {
+    const value = /^ {4}runs-on: (\S.*)$/.exec(line)?.[1];
+    if (value === undefined)
+      violations.push(`${name}: runs-on is not one plain line: ${line.trim()}`);
+    else values.push(value);
+  }
+  if (name === PINNED_RUNNER_WORKFLOW) {
+    if (values.length !== 1)
+      violations.push(`${name}: expected exactly one job, found ${values.length}`);
+  } else {
+    for (const value of values) {
+      if (!HOSTED_IMAGE.test(value))
+        violations.push(`${name}: runs-on is not a GitHub-hosted image: ${value}`);
+    }
+  }
+  // A job that calls a reusable workflow takes its runner from that workflow.
+  for (const line of lines.filter((candidate) => /^ {4}["']?uses["']?\s*:/.test(candidate))) {
+    violations.push(`${name}: a job calls a reusable workflow: ${line.trim()}`);
+  }
+  return violations;
+}
+
+const job = (body) => `jobs:\n  build:\n${body}\n    steps:\n      - run: "true"\n`;
+
+test("X3-ORCH-3: only the pinned macOS portability job may select a runner that is not GitHub-hosted", async () => {
+  const violations = [];
+  let workflows = 0;
+  for (const name of await readdir(workflowRoot)) {
+    if (!name.endsWith(".yml") && !name.endsWith(".yaml")) continue;
+    workflows += 1;
+    violations.push(...runnerViolations(name, await readFile(join(workflowRoot, name), "utf8")));
+  }
+  assert.ok(workflows >= 3, "the workflow directory must have been read");
+  assert.deepEqual(
+    violations,
+    [],
+    "review any new runner selection for this public repository, then extend this test on purpose",
+  );
+});
+
+test("X3-ORCH-3: the runner allowlist refuses each way a job can reach a self-hosted machine", () => {
+  const refused = {
+    "label list": "    runs-on: [self-hosted, macOS, ARM64]",
+    "self-hosted alone": "    runs-on: self-hosted",
+    "runner labels without the word self-hosted": "    runs-on: [macOS, ARM64]",
+    "one runner label": "    runs-on: macOS",
+    "block list": "    runs-on:\n      - self-hosted\n      - macOS",
+    "runner group": "    runs-on:\n      group: mac",
+    "matrix expression": "    runs-on: ${{ matrix.os }}",
+    "quoted key": '    "runs-on": self-hosted',
+    "trailing comment": "    runs-on: self-hosted # ubuntu-24.04",
+    "reusable workflow": "    uses: other/repo/.github/workflows/build.yml@main",
+  };
+  for (const [label, body] of Object.entries(refused)) {
+    assert.notDeepEqual(runnerViolations("rogue.yml", job(body)), [], label);
+  }
+  // The pinned workflow may hold one job only: a second one is not covered by the pin.
+  const second = `${job("    runs-on: macos-15")}  second:\n    runs-on: self-hosted\n`;
+  assert.notDeepEqual(runnerViolations(PINNED_RUNNER_WORKFLOW, second), []);
+  for (const image of ["ubuntu-24.04", "ubuntu-latest", "macos-15", "windows-2025"]) {
+    assert.deepEqual(runnerViolations("ci.yml", job(`    runs-on: ${image}`)), [], image);
+  }
+  // A comment that mentions a runner is not a selection.
+  assert.deepEqual(
+    runnerViolations("ci.yml", `# runs-on: self-hosted\n${job("    runs-on: ubuntu-24.04")}`),
+    [],
+  );
+});
+
 test("J-05c: the macOS portability target runs a real pack", () => {
   const recipe = execFileSync("make", ["-n", "test-macos-portability"], {
     cwd: root,
