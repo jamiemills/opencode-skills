@@ -148,9 +148,22 @@ test("reports bounded scheduler configuration and preserves normal discovery", a
       active -= 1;
     },
   }).discover();
+  // Bounded wait: a resolver that fails before two resolutions start must fail
+  // this test, never spin it forever.
+  let settled = false;
+  const markSettled = () => (settled = true);
+  resultPromise.then(markSettled, markSettled);
+  const deadline = Date.now() + 10_000;
   // The callback mutates observed from the bounded worker pool.
   // oxlint-disable-next-line no-unmodified-loop-condition
-  while (observed < 2) await new Promise((resolve) => setImmediate(resolve));
+  while (observed < 2 && !settled && Date.now() < deadline)
+    await new Promise((resolve) => setImmediate(resolve));
+  if (observed < 2) {
+    release();
+    assert.fail(
+      `expected 2 concurrent resolutions, observed ${observed}: ${JSON.stringify(await resultPromise)}`,
+    );
+  }
   release();
   const result = await resultPromise;
   assert.equal(result.status, "resolved");
