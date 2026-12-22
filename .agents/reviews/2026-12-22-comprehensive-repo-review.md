@@ -416,3 +416,16 @@ None.
 - Repository gates used by reviewers: the `make test-*` targets named above, run on review copies.
 - Experiment scripts: `<scratch>/exp/<area letter>/` in the review session.
 - Residual unknowns: Linux-host behaviour, live Docker behaviour, real publication and remote-push paths, and the items under Anti-Coverage.
+
+## Remediation Record
+
+Added on 2026-12-22. The findings above were remediated; the sections before this one are unchanged and describe the base commit `b887628`.
+
+The work followed `.agents/plans/2026-12-22-repo-review-remediation-csm.json` outside the `csm-build` loop: one git worktree per lane, a test-first builder and an independent verifier (except for one dependency-update lane and a few direct commits, named in the execution record), serial merges with the repository gates before each one, then audit rounds on merged `main` with gap lanes to close what they found. The code is at commit `e87c88d`.
+
+- Execution record: `.agents/docs/2026-12-22-repo-review-remediation-execution-record.md`.
+- Verdict: `.agents/evidence/completion/2026-12-22-repo-review-remediation-verdict.json`.
+
+Deliberately left open, in whole or in part (reasons are in the execution record): B-17, J-06 (a related limit), F-12, G2-01, I-19, E-04, E-19, X-D-3, X-H-2, X-Ib-1, X-F-2, X-Ba-1, X-XREQ1-1, X-G2a-2, X-A-4, X-XREQ2-2.
+
+The plan pins the bytes of this file from before this section was added: `sha256:fc08a73bb42e8b5cd4d60f9070d2da4ef4c14e4d03eea3922ff975e845a29ce5`.
