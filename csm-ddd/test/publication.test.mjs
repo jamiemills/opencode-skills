@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import {
+  cpSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import {
   analyzeRepository,
   publicationPaths,
@@ -20,7 +21,13 @@ import {
   writeArtifacts,
 } from "../lib/ddd/pipeline.mjs";
 
-const fixtureRepo = join(import.meta.dirname, "fixtures", "repos", "sample-repo");
+// A private copy: output directories inside the shared fixture race with the
+// tests that copy it.
+const fixtureRepo = mkdtempSync(join(tmpdir(), "csm-ddd-publication-repo-"));
+cpSync(join(import.meta.dirname, "fixtures", "repos", "sample-repo"), fixtureRepo, {
+  recursive: true,
+});
+after(() => rmSync(fixtureRepo, { recursive: true, force: true }));
 
 function outputDirectory() {
   return mkdtempSync(join(fixtureRepo, ".csm-ddd-publication-"));
