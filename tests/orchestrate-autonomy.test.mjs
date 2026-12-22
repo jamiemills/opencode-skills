@@ -1000,9 +1000,16 @@ test("T010: resume reconciles completed same-skill nodes without re-dispatch", a
   assert.equal(firstChildRunIds.length, 2);
   assert.equal(new Set(firstChildRunIds).size, 2);
 
-  const resumedHost = hostFixture();
+  // Artifacts outlive the process that produced them, so the resumed run
+  // validates them again through a resolver that can still see them.
+  const resumedHost = { ...hostFixture(), artifactResolver: firstHost.artifactResolver };
+  let redispatched = 0;
+  resumedHost.invokeSiblingSkill = async () => {
+    redispatched += 1;
+    throw new Error("resume must not dispatch");
+  };
   const resumed = await orchestrate(await autonomyOptions(resumedHost, shared));
-  assert.equal(resumedHost.calls, 0, "completed nodes must reconcile, not re-dispatch");
+  assert.equal(redispatched, 0, "completed nodes must reconcile, not re-dispatch");
   const resumedReceipts = resumed.childReceipts.filter((receipt) => receipt.owner === "csm-review");
   assert.equal(resumedReceipts.length, 2, "each node reconciles its own terminal receipt");
   assert.deepEqual(

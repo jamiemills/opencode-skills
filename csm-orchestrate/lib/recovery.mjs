@@ -11,6 +11,31 @@ const READ_ONLY = new Set(["read-only"]);
 const TERMINAL_CHILD_CLASSES = new Set(["child", "policy", "evaluator"]);
 const RETRYABLE_FAILURES = new Set(["transport", "timeout", "incomplete"]);
 const cursorWriteQueues = new WeakMap();
+const CURSOR_QUEUE_KEY = Symbol("csm-cursor-queue-key");
+
+// Bind a node cursor to the revision and fencing token its owner last saw, so
+// the store's CAS and fence checks apply to every write of the run loop. A
+// store without cursor metadata has neither check and is returned unchanged.
+export async function claimCursorOwnership(cursorId, store) {
+  if (typeof store?.getCursorMeta !== "function") return { store, ownership: null };
+  const meta = await store.getCursorMeta(cursorId);
+  const ownership = {
+    revision: meta?.revision ?? 0,
+    fencingToken: meta?.fencingToken ?? null,
+  };
+  const fenced = {
+    [CURSOR_QUEUE_KEY]: store,
+    async saveCursor(cursor) {
+      const saved = await store.saveCursor(cursor, {
+        expectedRevision: ownership.revision,
+        ...(ownership.fencingToken === null ? {} : { fencingToken: ownership.fencingToken }),
+      });
+      if (saved !== false) ownership.revision += 1;
+      return saved;
+    },
+  };
+  return { store: fenced, ownership };
+}
 
 export function projectChildStatus(childReceipts = []) {
   if (!childReceipts.length) return "not-started";
@@ -88,11 +113,13 @@ export async function persistCursor(cursor, store, options = {}) {
   await assertSchema(cursor.schema, cursor);
   if (!store || typeof store.saveCursor !== "function")
     throw new TypeError("durable cursor store is required; memory is not durable");
-  const previous = cursorWriteQueues.get(store) ?? Promise.resolve();
+  // A fenced per-node view shares the write queue of the store it wraps.
+  const queueKey = store[CURSOR_QUEUE_KEY] ?? store;
+  const previous = cursorWriteQueues.get(queueKey) ?? Promise.resolve();
   const snapshot = structuredClone(cursor);
   const write = previous.then(() => store.saveCursor(snapshot, options));
   cursorWriteQueues.set(
-    store,
+    queueKey,
     write.catch(() => {}),
   );
   const saved = await write;
@@ -194,6 +221,10 @@ export function classifyResume({
     return { action: "reconcile", reason: "durable-terminal-child" };
   if (terminal[0] && ["failed", "blocked", "incomplete"].includes(terminal[0].status))
     return { action: "blocked", reason: "durable-terminal-child" };
+  // The orchestrator stamps this only when it knows the host was never called,
+  // so there is no side effect to reconcile.
+  if (cursor.terminalIntent?.state === "not-dispatched")
+    return { action: "restart", reason: "never-dispatched" };
   if (cursor.routeState === "complete")
     return { action: "blocked", reason: "completed-cursor-without-terminal-record" };
   if (
@@ -386,8 +417,28 @@ export function autonomyGate({
   return { enabled: missing.length === 0, missing };
 }
 
+const SECRET_KEY =
+  /token|secret|passw(?:or)?d|credential|authorization|cookie|api[-_]?key|private[-_]?key|^auth$/i;
+// Credential shapes that can sit inside an otherwise harmless string.
+const SECRET_SHAPES = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(?:sk|rk|gsk|xai)[-_][A-Za-z0-9_-]{8,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bglpat-[A-Za-z0-9_-]{16,}/g,
+  /\bnpm_[A-Za-z0-9]{30,}/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bAIza[A-Za-z0-9_-]{20,}/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /(?<=:\/\/[^/\s:@]{1,256}:)[^/\s@]{1,512}(?=@)/g,
+];
+
 export function redactTraceValue(value, key = "") {
-  if (/token|secret|password|credential|authorization|api[-_]?key/i.test(key)) return "[REDACTED]";
+  if (SECRET_KEY.test(key)) return "[REDACTED]";
+  if (typeof value === "string")
+    return SECRET_SHAPES.reduce((text, shape) => text.replace(shape, "[REDACTED]"), value);
   if (Array.isArray(value)) return value.map((item) => redactTraceValue(item));
   if (value && typeof value === "object")
     return Object.fromEntries(

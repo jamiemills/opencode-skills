@@ -240,7 +240,38 @@ function makeAutonomousFunctionalGate(validatorBindings) {
   };
 }
 
+// The run-level receipt id is deterministic, and the durable store never
+// overwrites one. A resume that ends differently at the same phase therefore
+// gets the next revision id; an identical ending keeps the existing id.
+async function durableReceiptId(receipt, store) {
+  if (typeof store?.loadTerminalRecords !== "function") return receipt;
+  let records;
+  try {
+    records = (await store.loadTerminalRecords(receipt.runId)) ?? [];
+  } catch {
+    return receipt;
+  }
+  const base = receipt.receiptId;
+  // Keep the suffixed id within the receipt schema's length bound.
+  const stem = base.slice(0, 130);
+  let latest = null;
+  for (const record of records) {
+    const id = record.receiptId ?? record.receipt_id;
+    const revision =
+      id === base ? 1 : id?.startsWith(`${stem}-r`) ? Number(id.slice(stem.length + 2)) : NaN;
+    if (Number.isInteger(revision) && revision > (latest?.revision ?? 0))
+      latest = { id, revision, outcome: record.result?.outcome ?? record.outcome };
+  }
+  if (!latest) return receipt;
+  const same = digest(latest.outcome ?? null) === digest(receipt.outcome);
+  return Object.freeze({
+    ...receipt,
+    receiptId: same ? latest.id : `${stem}-r${latest.revision + 1}`,
+  });
+}
+
 export {
+  durableReceiptId,
   slug,
   childRunIdForNode,
   retryChildRunIdForNode,

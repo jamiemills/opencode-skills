@@ -6,6 +6,7 @@ import {
   createHostInvocationAdapter,
   validateDurableTerminalRecords,
   validateHandoffRef,
+  wasNotDispatched,
 } from "./invocation.mjs";
 import { aggregateGates, reconcileRequirementEvidence } from "./evidence-gates.mjs";
 import {
@@ -16,6 +17,7 @@ import {
 import { HOST_REVIEW } from "./review-token.mjs";
 import {
   autonomyGate,
+  claimCursorOwnership,
   classifyResume,
   createParentCursor,
   evaluateRunRemainder,
@@ -46,6 +48,7 @@ import {
   childRunIdForNode,
   defaultGate,
   dispatchIntentFailure,
+  durableReceiptId,
   invocationApproval,
   jsonProjection,
   materialDigest,
@@ -68,39 +71,6 @@ import {
 import { saveCursor } from "./run-cursor.mjs";
 
 const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
-
-// RK7: on a true completed-run resume the transient host fixture resolver has no
-// artifacts (its in-memory map was built by the prior process). The durable
-// terminal child attempt already carries the child's normalized evidence and
-// artifact descriptors, so reconcile resolves from that durable source instead.
-// This is scoped strictly to the reconcile resume path; live dispatches still
-// validate against the configured artifact resolver.
-function durableEvidenceResolver(result) {
-  const records = new Map();
-  for (const item of result?.evidence ?? []) {
-    const path = item?.source?.path ?? item?.path;
-    if (path) records.set(path, item);
-  }
-  for (const ref of result?.outputArtifactRefs ?? []) if (ref?.path) records.set(ref.path, ref);
-  return {
-    async resolve(path, expected = {}) {
-      const record = records.get(path);
-      if (!record)
-        return { status: "missing", code: "missing", message: `missing durable artifact: ${path}` };
-      // T010: a live resolver echoes back the artifact schema at the top level
-      // (a resumed durable evidence record may only carry it under `source`).
-      // Add only that required field: the evidence schema forbids extra
-      // properties, so the durable value must otherwise stay shape-identical.
-      return {
-        status: "resolved",
-        path,
-        owner: expected.expectedOwner ?? record.owner,
-        fileDigest: expected.expectedFileDigest ?? record.digest,
-        value: record.schema ? record : { ...record, schema: record.source?.schema },
-      };
-    },
-  };
-}
 
 // T008 (P6): compile the single evaluator-directed bounded remainder phase from
 // the nodes the failed phase never reached. The remainder is a fresh immutable
@@ -268,8 +238,8 @@ async function runOrchestrationInternal({
   let progressTracker = null;
   const telemetryLosses = [];
   const workerLeases = new Map();
-  const emitTerminalReceipt = (...args) => {
-    const receipt = terminalReceipt(...args);
+  const emitTerminalReceipt = async (...args) => {
+    const receipt = await durableReceiptId(terminalReceipt(...args), cursorStore);
     if (progressTracker) {
       progressByReceipt.set(receipt, progressTracker);
       void progressTracker.associateReceipt(receipt.receiptId, receipt.phaseId).catch((error) => {
@@ -510,20 +480,28 @@ async function runOrchestrationInternal({
     }
     return dispatchedSteps >= maxSteps ? stepCapFailure() : null;
   };
-  const beginDispatchIntent = async (cursorId, phaseId, childRunId) => {
+  const beginDispatchIntent = async (cursorId, phaseId, childRunId, ownership = null) => {
     if (typeof cursorStore?.createDispatchIntent !== "function") return null;
     let fencingToken = 1;
     if (typeof cursorStore.claimCursor === "function") {
-      const meta =
-        typeof cursorStore.getCursorMeta === "function"
-          ? await cursorStore.getCursorMeta(cursorId)
-          : null;
-      const claim = await cursorStore.claimCursor(cursorId, meta?.revision ?? 0, {
+      // Claim against the revision this node last wrote: another writer in
+      // between makes the claim fail instead of silently taking over.
+      const revision =
+        ownership?.revision ??
+        (typeof cursorStore.getCursorMeta === "function"
+          ? (await cursorStore.getCursorMeta(cursorId))?.revision
+          : null) ??
+        0;
+      const claim = await cursorStore.claimCursor(cursorId, revision, {
         runId,
         phaseId,
         childRunId,
       });
       fencingToken = claim?.fencingToken ?? 1;
+      if (ownership) {
+        ownership.revision = claim?.revision ?? revision + 1;
+        ownership.fencingToken = fencingToken;
+      }
       progressTracker.setFencingToken(fencingToken);
     }
     return cursorStore.createDispatchIntent(cursorId, childRunId, fencingToken);
@@ -736,6 +714,9 @@ async function runOrchestrationInternal({
   // is preserved.
   const boundedRemainderPolicy = remainderPolicy ?? { maxRemainders: 0 };
   let remainderPhaseCount = 0;
+  // A hard node failure that was continued by a remainder phase still decides
+  // the run outcome: the failed node was never redone.
+  let supersededFailure = null;
   const receiptExtensions = () => ({
     schema: "csm-orchestrate-receipt-extension/2",
     graphRevision: activeGraph.graphRevision,
@@ -773,9 +754,23 @@ async function runOrchestrationInternal({
       let phaseFunctional = [];
       let phaseFailure = null;
       let phaseFailureNode = null;
+      const workerIdentities = new Map();
       const executeNode = async (node) => {
         const progressId = progressTracker.itemId(phase.phaseId, node.nodeId);
+        // Terminal progress items cannot be re-opened. A resume that dispatches
+        // such a node again leaves the projection as it was.
+        const updateProgressItem = async (patch) => {
+          const current = progressTracker.snapshot.items.find((item) => item.itemId === progressId);
+          if (["verified", "failed", "blocked", "incomplete"].includes(current?.state)) return;
+          await progressTracker.update(progressId, patch);
+        };
         const cursorId = `cursor-${slug(runId)}-${slug(phase.phaseId)}-${slug(node.nodeId)}`;
+        // Ownership is read before the cursor document so that any later writer
+        // is detected by the compare-and-swap on our own writes.
+        const { store: ownedCursorStore, ownership } = await claimCursorOwnership(
+          cursorId,
+          cursorStore,
+        );
         const savedCursor = await loadCursor(cursorId, cursorStore, {
           runId,
           phaseId: phase.phaseId,
@@ -784,6 +779,9 @@ async function runOrchestrationInternal({
         });
         const childRunId =
           savedCursor?.childRunId ?? childRunIdForNode(runId, phase.phaseId, node.nodeId, index);
+        const taskId = `task-${slug(node.nodeId)}`;
+        const workerId = `worker-${slug(childRunId)}`;
+        workerIdentities.set(node.nodeId, { taskId, workerId, childRunId });
         let terminalRecords =
           typeof cursorStore.loadTerminalRecords === "function"
             ? await cursorStore.loadTerminalRecords(childRunId)
@@ -887,7 +885,10 @@ async function runOrchestrationInternal({
               result: durableAttempt.response,
             },
           ];
-        const durableError = await validateDurableTerminalRecords(terminalRecords, request);
+        const durableError = await validateDurableTerminalRecords(terminalRecords, request, {
+          artifactResolver: artifactResolver ?? childArtifactResolver,
+          schemaRegistry,
+        });
         if (durableError)
           return {
             node,
@@ -908,7 +909,14 @@ async function runOrchestrationInternal({
           return {
             node,
             approval,
-            failure: { status: "blocked", failure: { class: "policy", code: resume.reason } },
+            failure: {
+              status: "blocked",
+              failure: {
+                class: "policy",
+                code: resume.reason,
+                message: `resume blocked: ${resume.reason}`,
+              },
+            },
           };
         if (savedCursor && typeof cursorStore.recordReconciliation === "function") {
           if (resume.action === "reconcile") {
@@ -927,7 +935,7 @@ async function runOrchestrationInternal({
             } catch {
               /* already durably resolved; the terminal record remains authoritative */
             }
-          } else if (!terminalRecords.length) {
+          } else if (!terminalRecords.length && resume.reason !== "never-dispatched") {
             try {
               await cursorStore.recordReconciliation(childRunId, "UNKNOWN", {
                 reason: resume.reason,
@@ -956,25 +964,41 @@ async function runOrchestrationInternal({
             }
           }
         }
-        await saveCursor({
-          runId,
-          phase,
-          node,
+        // Every write of this node's cursor is compare-and-swapped and fenced; a
+        // lost race blocks the node instead of overwriting the other writer.
+        const writeCursor = async (fields) => {
+          try {
+            await saveCursor({ runId, phase, node, store: ownedCursorStore, now, ...fields });
+            return null;
+          } catch (error) {
+            if (!["CasMismatchError", "StaleFenceError"].includes(error?.name)) throw error;
+            return { node, approval, failure: dispatchIntentFailure(error) };
+          }
+        };
+        // Lets a later resume restart a node whose host was never called.
+        const markNotDispatched = (fields) =>
+          writeCursor({
+            ...fields,
+            state: "dispatching",
+            terminalIntent: { state: "not-dispatched" },
+          });
+        const initialCursorFields = {
           childRunId,
           attempt: savedCursor?.attempt || 1,
-          state: "dispatching",
-          store: cursorStore,
-          now,
           approval,
           // RK4: persist the node-suffixed idempotency key so a resumed run
           // reloads the same durable child attempt (reconcile) instead of
           // missing it (resume) and regressing terminal progress.
           idempotencyKey: request.retry.idempotencyKey,
-        });
-        let result =
+        };
+        const lostCursor = await writeCursor({ ...initialCursorFields, state: "dispatching" });
+        if (lostCursor) return lostCursor;
+        let activeIdempotencyKey = request.retry.idempotencyKey;
+        const durableResult =
           resume.action === "reconcile"
             ? terminalRecords.find((record) => record.status === "completed")?.result
             : null;
+        let result = durableResult ? capOutputSize(durableResult) : null;
         let routeIsolation = { action: "invoke" };
         if (!result && resume.action === "reconcile")
           return {
@@ -987,15 +1011,20 @@ async function runOrchestrationInternal({
           };
         if (!result) {
           routeIsolation = await resolveNodeIsolation(request, node);
-          if (routeIsolation.action === "blocked")
+          if (routeIsolation.action === "blocked") {
+            await markNotDispatched(initialCursorFields);
             return {
               node,
               approval,
               failure: { status: "blocked", failure: routeIsolation.failure.failure },
             };
+          }
           const blocked = dispatchBlocked();
-          if (blocked) return { node, approval, failure: blocked };
-          await progressTracker.update(progressId, {
+          if (blocked) {
+            await markNotDispatched(initialCursorFields);
+            return { node, approval, failure: blocked };
+          }
+          await updateProgressItem({
             state: "active",
             childRunId,
             attempt: savedCursor?.attempt || 1,
@@ -1015,8 +1044,6 @@ async function runOrchestrationInternal({
             skill: request.skill,
             attempt: request.retry.attempt,
           });
-          const taskId = `task-${slug(request.edgeId ?? childRunId)}`;
-          const workerId = `worker-${slug(childRunId)}`;
           emitTelemetry({
             eventType: "task.created",
             phaseId: phase.phaseId,
@@ -1097,7 +1124,12 @@ async function runOrchestrationInternal({
           }
           let dispatchIntent = null;
           try {
-            dispatchIntent = await beginDispatchIntent(cursorId, phase.phaseId, childRunId);
+            dispatchIntent = await beginDispatchIntent(
+              cursorId,
+              phase.phaseId,
+              childRunId,
+              ownership,
+            );
           } catch (error) {
             return { node, approval, failure: dispatchIntentFailure(error) };
           }
@@ -1105,16 +1137,21 @@ async function runOrchestrationInternal({
           // land while the child runs; without this the bar cannot move during
           // real phase work (terminal records stay with the post-return rollup)
           const stopPoll = startProgressPoll(childRunId, phase, node);
+          let neverDispatched = false;
           try {
-            result = jsonProjection(
-              capOutputSize(
-                await invokeAdapter(request, cursorId, dispatchIntent?.intentId, routeIsolation),
-              ),
+            const response = await invokeAdapter(
+              request,
+              cursorId,
+              dispatchIntent?.intentId,
+              routeIsolation,
             );
+            neverDispatched = wasNotDispatched(response);
+            result = jsonProjection(capOutputSize(response));
           } finally {
             stopPoll?.();
           }
           await resolveDispatchIntent(dispatchIntent, result.status);
+          if (neverDispatched) await markNotDispatched(initialCursorFields);
         }
         let attempt = savedCursor?.attempt || 1;
         let invocationChildRunId = childRunId;
@@ -1162,17 +1199,15 @@ async function runOrchestrationInternal({
             payload: { skill: node.skill, approvalId: retryApproval?.approvalId ?? "denied" },
           });
           const retryIdempotencyKey = `${phase.idempotency.key}:${node.nodeId}:${attempt}`;
-          await saveCursor({
-            runId,
-            phase,
-            node,
+          const retryCursorFields = {
             childRunId: retryChild,
             attempt,
-            state: "dispatching",
-            store: cursorStore,
-            now,
             approval: invocationApproval(retryApproval),
             idempotencyKey: retryIdempotencyKey,
+          };
+          const lostRetryCursor = await writeCursor({
+            ...retryCursorFields,
+            state: "dispatching",
             terminalIntent: {
               state: "retry-selected",
               childRunId: retryChild,
@@ -1180,7 +1215,9 @@ async function runOrchestrationInternal({
               idempotencyKey: retryIdempotencyKey,
             },
           });
-          await progressTracker.update(progressId, {
+          if (lostRetryCursor) return lostRetryCursor;
+          activeIdempotencyKey = retryIdempotencyKey;
+          await updateProgressItem({
             state: "active",
             childRunId: retryChild,
             attempt,
@@ -1206,39 +1243,37 @@ async function runOrchestrationInternal({
           }
           let retryIntent = null;
           try {
-            retryIntent = await beginDispatchIntent(cursorId, phase.phaseId, retryChild);
+            retryIntent = await beginDispatchIntent(cursorId, phase.phaseId, retryChild, ownership);
           } catch (error) {
             return { node, approval, failure: dispatchIntentFailure(error) };
           }
           const stopRetryPoll = startProgressPoll(retryChild, phase, node);
+          let retryNeverDispatched = false;
           try {
-            result = jsonProjection(
-              capOutputSize(
-                await invokeAdapter(
-                  (() => {
-                    const retryRequest = {
-                      ...request,
-                      childRunId: retryChild,
-                      invocationId: `invocation-${slug(retryChild)}`,
-                      approval: invocationApproval(retryApproval),
-                      retry: {
-                        attempt,
-                        idempotencyKey: retryIdempotencyKey,
-                      },
-                    };
-                    retryRequest.requestDigest = materialDigest(retryRequest);
-                    return retryRequest;
-                  })(),
-                  cursorId,
-                  retryIntent?.intentId,
-                  routeIsolation,
-                ),
-              ),
+            const retryRequest = {
+              ...request,
+              childRunId: retryChild,
+              invocationId: `invocation-${slug(retryChild)}`,
+              approval: invocationApproval(retryApproval),
+              retry: {
+                attempt,
+                idempotencyKey: retryIdempotencyKey,
+              },
+            };
+            retryRequest.requestDigest = materialDigest(retryRequest);
+            const response = await invokeAdapter(
+              retryRequest,
+              cursorId,
+              retryIntent?.intentId,
+              routeIsolation,
             );
+            retryNeverDispatched = wasNotDispatched(response);
+            result = jsonProjection(capOutputSize(response));
           } finally {
             stopRetryPoll?.();
           }
           await resolveDispatchIntent(retryIntent, result.status);
+          if (retryNeverDispatched) await markNotDispatched(retryCursorFields);
           invocationChildRunId = retryChild;
           terminalApproval = retryApproval;
         }
@@ -1285,11 +1320,9 @@ async function runOrchestrationInternal({
                 result,
                 node,
                 invocationChildRunId,
-                // RK7: a true resume reconciles the durable terminal child's own
-                // stored evidence; a live dispatch still resolves host artifacts.
-                resume?.action === "reconcile"
-                  ? durableEvidenceResolver(result)
-                  : childArtifactResolver,
+                // A resume validates against the real resolver too: the durable
+                // child response is the child's claim, not proof of an artifact.
+                childArtifactResolver,
                 schemaRegistry,
               )
             : { evidence: [], failures: [] };
@@ -1300,7 +1333,7 @@ async function runOrchestrationInternal({
         // progress (which would crash): return the failure cleanly instead.
         if (failure && resume?.action === "reconcile") return { node, approval, failure };
         if (failure)
-          await progressTracker.update(progressId, {
+          await updateProgressItem({
             state:
               failure.status === "blocked"
                 ? "blocked"
@@ -1328,21 +1361,17 @@ async function runOrchestrationInternal({
             : defaultGate(result, "functional")),
         ];
         const reconciledEvidence = reconciliation.evidence ?? [];
-        if (!failure && result.status === "completed")
-          await saveCursor({
-            runId,
-            phase,
-            node,
+        if (!failure && result.status === "completed") {
+          const lostValidatedCursor = await writeCursor({
             childRunId: invocationChildRunId,
             attempt,
             state: "validated",
-            store: cursorStore,
-            now,
-            // RK4: keep the node-suffixed key on the terminal cursor write too,
-            // otherwise it overwrites the dispatching cursor's key and a resume
-            // cannot reload the durable terminal attempt.
-            idempotencyKey: request.retry.idempotencyKey,
+            // RK4: keep the key of the attempt that produced this result,
+            // otherwise a resume reloads a different durable terminal attempt.
+            idempotencyKey: activeIdempotencyKey,
           });
+          if (lostValidatedCursor) return lostValidatedCursor;
+        }
         if (!failure && result.status === "completed") {
           // A true completed-run resume reloads the node's progress item as
           // terminal; re-marking it active would regress terminal progress (and
@@ -1465,9 +1494,11 @@ async function runOrchestrationInternal({
           phaseEvidence.push(...(item.evidence ?? []));
           phaseTechnical.push(...(item.technical ?? []));
           phaseFunctional.push(...(item.functional ?? []));
-          const itemTaskId = `task-${slug(item.node.nodeId)}`;
-          const itemChildRunId = item.receipt?.runId ?? null;
-          const itemWorkerId = `worker-${slug(itemChildRunId ?? item.node.nodeId)}`;
+          // Same ids as task.created / worker.started, whatever the outcome.
+          const identity = workerIdentities.get(item.node.nodeId);
+          const itemTaskId = identity.taskId;
+          const itemWorkerId = identity.workerId;
+          const itemChildRunId = item.receipt?.runId ?? identity.childRunId;
           const itemCompleted = !item.failure && item.result?.status === "completed";
           emitTelemetry({
             eventType: itemCompleted ? "worker.completed" : "worker.failed",
@@ -1563,6 +1594,7 @@ async function runOrchestrationInternal({
                     ? item
                     : { ...item, class: "infrastructure" },
                 )
+                .map((item) => (item.message ? item : { ...item, message: String(item.code) }))
             : [],
         },
         { now: now() },
@@ -1742,6 +1774,10 @@ async function runOrchestrationInternal({
             };
             phaseIndex = insertAt;
             remainderPhaseCount += 1;
+            supersededFailure = {
+              phaseFailure,
+              supersession: evaluation.supersession,
+            };
             await progressTracker.addPhase(remainderPhase);
             continue;
           }
@@ -1797,6 +1833,28 @@ async function runOrchestrationInternal({
         allEvidence.map((item) => item.evidenceId),
         { reason: "aborted", extensions: receiptExtensions() },
       );
+
+    if (supersededFailure) {
+      const { phaseFailure, supersession } = supersededFailure;
+      return emitTerminalReceipt(
+        runId,
+        phaseResults.at(-1)?.phase.phaseId ?? "phase-intake",
+        terminalApproval,
+        phaseFailure.status === "blocked"
+          ? "BLOCKED"
+          : phaseFailure.status === "incomplete"
+            ? "INCOMPLETE"
+            : "FAILED",
+        childReceipts,
+        allEvidence.map((item) => item.evidenceId),
+        {
+          reason: phaseFailure.failure?.code ?? "child-failure",
+          supersession,
+          phases: phaseResults,
+          extensions: receiptExtensions(),
+        },
+      );
+    }
 
     if (!finalReviewExecutor && !finalReview && typeof host?.invokeReview !== "function")
       return emitTerminalReceipt(
