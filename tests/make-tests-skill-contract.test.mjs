@@ -27,3 +27,8 @@ test("the skill names three run artifacts and no Markdown shape for them", () =>
   assert.match(section, /-test-package\.json/);
   assert.doesNotMatch(section, /```markdown/);
 });
+
+test("I-31: the run ID is recorded in all three durable artifacts", () => {
+  assert.doesNotMatch(skill, /both durable/);
+  assert.match(skill, /recorded in all three durable artifacts/);
+});
