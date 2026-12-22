@@ -159,7 +159,18 @@ test("csm-review loop-closure traces one action + one decision without changing 
     });
     const clean = writeJson(dir, "clean.json", {
       schema: "csm-review-findings/2",
-      findings: [{ id: "F-001", closure: { status: "closed", disposition: "remediated" } }],
+      findings: [
+        {
+          id: "F-001",
+          closure: {
+            format: "csm-review-closure/1",
+            status: "closed",
+            disposition: "remediated",
+            action: "fix applied",
+            evidence: "targeted test passes",
+          },
+        },
+      ],
       verificationStatus: { status: "VERIFIED", unresolved: [] },
     });
 
