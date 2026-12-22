@@ -55,7 +55,7 @@ The corpus location is part of the contract. Findings land under `.agents/resear
 
 ## Durable Artifact Identity
 
-Every invocation has one validated `run-id`, either supplied by the caller or generated once at INTAKE as `yyyymmddthhmmssz-<12 lowercase hex>`; accepted IDs match `^[a-z0-9][a-z0-9-]{7,63}$`. The ID is immutable for the run and is recorded in the document Control journal. The artifact owner binds the invocation git root, normalized slug, artifact type, and run ID together; date and slug alone never establish ownership.
+Every invocation has one validated `run-id`, either supplied by the caller or generated once at INTAKE as `yyyymmddthhmmssz-<12 lowercase hex>`; accepted IDs match `^[a-z0-9][a-z0-9-]{7,63}$`. The JSON `runId` field is `run-<run-id>` (the schema requires the `run-` prefix; `createResearchArtifact` adds it), while file names use the bare `<run-id>`. The ID is immutable for the run and is recorded in the document Control journal. The artifact owner binds the invocation git root, normalized slug, artifact type, and run ID together; date and slug alone never establish ownership.
 
 The primary finding path is `.agents/research/<date>-<slug>-<run-id>-research.json`. Declared artifacts use `.agents/research/artifacts/<date>-<slug>-<run-id>-<name>.<ext>`. A run may resume only when the existing JSON path has a matching format, root, slug, artifact type, and run ID and its state is before `SAVED`; otherwise intake refuses the collision. A terminal `SAVED` finding or declared artifact is immutable: replacement, deletion, rename, or a mutable `latest` alias is refused. A new invocation gets a new run ID and path, even for the same day and slug.
 

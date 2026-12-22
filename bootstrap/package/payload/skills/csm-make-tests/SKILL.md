@@ -109,9 +109,10 @@ retrieval time, and `reachability` (`reachable`, `unreachable`, or
 
 ## Write Discipline And File Allowlist
 
-- Persistent writes inside the target repository: generated test files, golden/fixture files, benchmark files, configuration snippets the tests require (e.g. pytest plugin registration), plus exactly two run-owned artifacts:
+- Persistent writes inside the target repository: generated test files, golden/fixture files, benchmark files, configuration snippets the tests require (e.g. pytest plugin registration), plus exactly three run-owned artifacts:
 - `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl` — append-only typed approval and maintenance ledger (shape pinned in Required Test Package).
 - `.agents/tests/<date>-<repo-slug>-<run-id>-verification.json` — final typed verification receipt (shape pinned in Required Test Package).
+- `.agents/tests/<date>-<repo-slug>-<run-id>-test-package.json` — `csm-test-package/1` handoff descriptor (shape pinned in Required Test Package).
 - Everything else (scratch notes, captured outputs under review, dry-run copies, audit tables) lives in one disposable temp dir created with `mktemp -d /tmp/csm-make-tests-XXXXXX`, deleted at OUTPUT.
 - Nothing else may be written anywhere in the target repository or on the host: no production source edits, no build/CI/doc changes beyond test-required configuration snippets, no commits unless the user explicitly authorizes committing generated tests.
 - Never touch credentials, `.env` values, or secrets — scrubbed placeholders only in goldens.
@@ -269,7 +270,7 @@ Entry: PERF exit.
 2. Finalize the append-only ledger at `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl`; refuse finalization if either terminal JSON destination already exists.
 3. Delete the temp dir; display the report summary and next-step guidance (re-approval workflow, differential wiring during refactors).
 
-Exit: both artifacts written; scratch removed; summary displayed.
+Exit: all three artifacts written; scratch removed; summary displayed.
 
 ### 13. STOP
 
@@ -279,57 +280,127 @@ Exit: terminal; nothing executes after STOP.
 
 ## Required Test Package
 
-Every completed run emits exactly two persistent artifacts plus the generated tests. Their shapes are fixed; MAINTAIN mode parses them, so drift breaks resume.
+Every completed run emits exactly three persistent artifacts plus the generated tests. All three are JSON, their schemas reject unknown fields, and any Markdown rendering is a disposable projection. Legacy `.md` ledgers and reports remain untouched.
 
-1. **Tests ledger** `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl` — append-only typed rows; rows never rewritten or deleted. Historical `.md` ledgers remain untouched:
+1. **Tests ledger** `.agents/tests/<date>-<repo-slug>-<run-id>-tests-ledger.jsonl` — `csm-make-tests-ledger/1`, one JSON object per line, append-only; rows are never rewritten or deleted. Append with `appendLedgerRow` from `csm-make-tests/lib/ledger.mjs`. `rowType` is `entry`, `maintenance` or `cursor`. A later `entry` row with the same `entryId` records that entry's progress and keeps its `artifact` and `kind`; cursor states recur as the run cycles. Only the final row may set `ledger.terminal`. One row, shown expanded here (written as a single line in the file):
 
-```markdown
-# Tests Ledger — <repo> @ <short-sha>
-
-format: csm-make-tests/1
-
-## Entries
-
-| date       | artifact/test      | kind   | status   | approver | notes                    |
-| ---------- | ------------------ | ------ | -------- | -------- | ------------------------ |
-| yyyy-mm-dd | path/to/test::name | golden | approved | user     | batch B1; commit abc1234 |
-
-Kinds: golden | intent | contract | perf | amplified.
-Statuses: approved | pending | known-defect.
-KNOWN-DEFECT rows persist until the user fixes production and a re-capture supersedes them.
+```json
+{
+  "schema": "csm-make-tests-ledger/1",
+  "rowType": "entry",
+  "ledger": {
+    "artifactId": "ledger-run-1",
+    "owner": "csm-make-tests",
+    "runId": "run-20261222t000000z-abcdefabcdef",
+    "commitSha": "abc1234",
+    "terminal": false
+  },
+  "sourcePlan": {
+    "planId": "plan-1",
+    "taskId": "T001",
+    "planDigest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  },
+  "entry": {
+    "entryId": "entry-001",
+    "artifact": "tests/example.test.mjs",
+    "testName": "keeps the current output",
+    "kind": "golden",
+    "approval": { "state": "approved", "approver": "user", "notes": "batch B1" },
+    "verification": "verified",
+    "evidence": [
+      {
+        "id": "ev-001",
+        "kind": "test",
+        "status": "verified",
+        "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    ]
+  },
+  "recordedAt": "2026-12-22T00:00:00Z"
+}
 ```
 
-2. **Verification receipt** `.agents/tests/<date>-<repo-slug>-<run-id>-verification.json` — typed evidence and `csm-verification-status/1`; any Markdown report is a disposable projection:
+`kind`: golden | intent | contract | perf | amplified. `approval.state`: approved | pending | known-defect | rejected. `known-defect` rows persist until the user fixes production and a re-capture supersedes them.
 
-```markdown
-# Verification Report — <repo> @ <short-sha> (<date>)
+2. **Verification receipt** `.agents/tests/<date>-<repo-slug>-<run-id>-verification.json` — `csm-make-tests-verification/1`, carrying its `csm-verification-status/1` record:
 
-format: csm-make-tests/1
-
-## Scope
-
-## Stacks
-
-## Audit Summary
-
-## Generated (counts per kind)
-
-## Verification Commands And Results
-
-## Pre-existing Failures (verbatim)
-
-## Known-Defect Summary
-
-## Mutation Scores
-
-## Performance Baselines
-
-## Not Run (with reasons)
-
-## Phase-0 Recommendations
+```json
+{
+  "schema": "csm-make-tests-verification/1",
+  "artifactId": "verification-run-1",
+  "owner": "csm-make-tests",
+  "runId": "run-20261222t000000z-abcdefabcdef",
+  "sourcePlan": {
+    "planId": "plan-1",
+    "taskId": "T001",
+    "planDigest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  },
+  "status": "VERIFIED",
+  "verificationStatus": {
+    "format": "csm-verification-status/1",
+    "status": "VERIFIED",
+    "unresolved": []
+  },
+  "evidence": [
+    {
+      "status": "verified",
+      "references": [
+        {
+          "id": "mutation-001",
+          "path": "evidence/mutation.json",
+          "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        }
+      ],
+      "summary": "scoped mutation spot-check"
+    }
+  ],
+  "replay": [
+    {
+      "id": "suite",
+      "path": "tests/example.test.mjs",
+      "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+  ],
+  "unresolved": []
+}
 ```
 
-Both artifacts are the durable contract between runs: MAINTAIN reads the previous ledger to compute drift and re-approval queues, and the verification report is the only place protection claims are made. The report also carries the `csm-verification-status/1` status record and retained or explicitly unavailable evidence records defined in `schemas/verification-status.schema.json`.
+3. **Test package** `.agents/tests/<date>-<repo-slug>-<run-id>-test-package.json` — `csm-test-package/1`, the only handoff csm-build reads:
+
+```json
+{
+  "schema": "csm-test-package/1",
+  "packageId": "test-package-run-1",
+  "owner": "csm-make-tests",
+  "runId": "run-20261222t000000z-abcdefabcdef",
+  "sourcePlan": {
+    "planId": "plan-1",
+    "taskId": "T001",
+    "planPath": ".agents/plans/source-csm.json",
+    "planDigest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  },
+  "ledger": {
+    "path": ".agents/tests/2026-12-22-repo-20261222t000000z-abcdefabcdef-tests-ledger.jsonl",
+    "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "terminal": true
+  },
+  "verification": {
+    "path": ".agents/tests/2026-12-22-repo-20261222t000000z-abcdefabcdef-verification.json",
+    "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "status": "VERIFIED"
+  },
+  "replay": [
+    {
+      "id": "suite",
+      "path": "tests/example.test.mjs",
+      "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "command": "node --test"
+    }
+  ]
+}
+```
+
+These artifacts are the durable contract between runs: MAINTAIN reads the previous ledger to compute drift and re-approval queues, and the verification receipt is the only place protection claims are made. What a human reader needs beyond the receipt's fields (scope, stacks, audit summary, counts, commands, pre-existing failures, baselines, Not Run reasons, phase-0 recommendations) goes in evidence `summary`/`reason` strings, `unresolved` entries, and the final summary shown to the user.
 
 ## Anti-Patterns
 

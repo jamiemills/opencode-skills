@@ -31,6 +31,14 @@ export const RESEARCH_PRODUCER_DESCRIPTOR = Object.freeze({
   legacyStatus: "history-only",
 });
 
+// SKILL.md documents run IDs without the `run-` prefix that csm-research/1 and
+// csm-envelope/1 require; map that form onto the schema form.
+const DOCUMENTED_RUN_ID = /^[a-z0-9][a-z0-9-]{7,63}$/;
+const toSchemaRunId = (runId) =>
+  typeof runId === "string" && !runId.startsWith("run-") && DOCUMENTED_RUN_ID.test(runId)
+    ? `run-${runId}`
+    : runId;
+
 const digest = (value) =>
   `sha256:${createHash("sha256").update(canonicalize(value), "utf8").digest("hex")}`;
 
@@ -139,7 +147,7 @@ export function createResearchArtifact(input, { producerVersion = "csm-deep-rese
   const sections = structuredClone(input.sections ?? {});
   const producedAt = input.provenance?.producedAt ?? new Date().toISOString();
   const runId =
-    input.runId ??
+    toSchemaRunId(input.runId) ??
     identity({ title: String(input.title ?? "Research Finding"), producedAt }, "run");
   const payload = {
     schema: RESEARCH_SCHEMA,
@@ -232,13 +240,15 @@ export async function createResearchEnvelope(
 export function resumeResearchArtifact(value, { expectedRunId, terminal = false } = {}) {
   const envelope = value?.schema === "csm-envelope/1";
   const runId = envelope ? value.run?.runId : value?.runId;
+  // Only SAVED ends a run. BLOCKED is a recoverable stop (SKILL.md).
+  const journal = (envelope ? value.payload?.journal : value?.journal) ?? [];
+  const saved = journal.some(({ state }) => state === "SAVED");
   const terminalState = envelope
-    ? ["completed", "failed", "blocked", "superseded", "quarantined"].includes(
-        value.lifecycleStatus,
-      )
-    : value?.journal?.some(({ state }) => state === "SAVED" || state === "BLOCKED");
+    ? ["completed", "failed", "superseded", "quarantined"].includes(value.lifecycleStatus) ||
+      (value.lifecycleStatus === "blocked" && saved)
+    : saved;
   if (terminal || terminalState) throw new Error("terminal research artifact cannot resume");
-  if (expectedRunId && expectedRunId !== runId)
+  if (expectedRunId && toSchemaRunId(expectedRunId) !== toSchemaRunId(runId))
     throw new Error("research resume run identity mismatch");
   if (envelope && value.payload?.runId !== runId)
     throw new Error("research resume run identity mismatch");

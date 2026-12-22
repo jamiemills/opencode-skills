@@ -21,14 +21,38 @@ export function assertLedgerRow(row) {
   return row;
 }
 
+// The ledger is append-only, so cursor states and entry IDs recur by design:
+// a later row for the same entry records its progress. The terminal flag is the
+// one header field that changes, once, on the final row.
+function headerIdentity(row) {
+  const { terminal: _terminal, ...ledger } = row.ledger;
+  return JSON.stringify({ ledger, sourcePlan: row.sourcePlan });
+}
+
+function assertLedgerHistory(rows) {
+  const entries = new Map();
+  for (const [index, row] of rows.entries()) {
+    if (headerIdentity(row) !== headerIdentity(rows[0]))
+      throw Object.assign(new Error("ledger identity mismatch"), { code: "ledger-collision" });
+    if (row.ledger.terminal && index !== rows.length - 1)
+      throw Object.assign(new Error("terminal ledger is immutable"), {
+        code: "terminal-immutable",
+      });
+    if (row.rowType !== "entry") continue;
+    const { entryId, artifact, kind } = row.entry;
+    const binding = JSON.stringify([artifact, kind]);
+    if (entries.has(entryId) && entries.get(entryId) !== binding)
+      throw Object.assign(new Error(`ledger entry ${entryId} was rebound`), {
+        code: "ledger-collision",
+      });
+    entries.set(entryId, binding);
+  }
+}
+
 export async function readLedger(path) {
   let rows;
   try {
-    rows = (
-      await readJsonLines(path, {
-        identity: (value) => value?.entry?.entryId ?? value?.cursor?.state,
-      })
-    ).map(assertLedgerRow);
+    rows = (await readJsonLines(path)).map(assertLedgerRow);
   } catch (error) {
     if (error.code === "ENOENT") throw error;
     throw Object.assign(new Error("ledger recovery failed"), {
@@ -37,13 +61,7 @@ export async function readLedger(path) {
     });
   }
   if (!rows.length) throw Object.assign(new Error("ledger is empty"), { code: "ledger-empty" });
-  const identity = JSON.stringify({ ledger: rows[0].ledger, sourcePlan: rows[0].sourcePlan });
-  if (
-    rows.some(
-      (row) => JSON.stringify({ ledger: row.ledger, sourcePlan: row.sourcePlan }) !== identity,
-    )
-  )
-    throw Object.assign(new Error("ledger identity changed"), { code: "ledger-collision" });
+  assertLedgerHistory(rows);
   return rows;
 }
 
@@ -68,12 +86,8 @@ export async function appendLedgerRow(path, row, { owner = "csm-make-tests" } = 
       });
     if (rows.length && rows[0].ledger.artifactId !== row.ledger.artifactId)
       throw Object.assign(new Error("ledger artifact collision"), { code: "collision" });
-    if (
-      rows.length &&
-      JSON.stringify({ ledger: rows[0].ledger, sourcePlan: rows[0].sourcePlan }) !==
-        JSON.stringify({ ledger: row.ledger, sourcePlan: row.sourcePlan })
-    )
-      throw Object.assign(new Error("ledger identity mismatch"), { code: "ledger-collision" });
+    // Refuse here whatever readLedger would refuse, so no append can poison the file.
+    assertLedgerHistory([...rows, row]);
     const content =
       rows
         .map((entry) => JSON.stringify(entry))

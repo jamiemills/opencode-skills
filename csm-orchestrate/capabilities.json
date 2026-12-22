@@ -2,7 +2,7 @@
   "schema": "csm-orchestrate-capabilities/3",
   "version": 3,
   "schemaRevision": 3,
-  "contentDigest": "sha256:e2446834298a1550c6767e24a69d34a2a0ded8acac94a9e211401f4bdf7d5584",
+  "contentDigest": "sha256:0cf2154db67f5f5b6268afe7b383693ddce931b8eedbeb31bd4fa1c672b11330",
   "coordinator": {
     "skill": "csm-orchestrate",
     "version": "1",
@@ -132,7 +132,7 @@
     {
       "skill": "csm-bdd-tdd",
       "version": "1",
-      "digest": "sha256:fbc86898f7c0caaf837c50a58a89d0056129b43e28ba962aa6193219e1d74c3c",
+      "digest": "sha256:76027b4e24f6126230878343dc394a426031d22efee956722adb4d996bc10e67",
       "source": {
         "skillPath": "csm-bdd-tdd/SKILL.md",
         "producerPath": null
@@ -407,7 +407,7 @@
     {
       "skill": "csm-deep-research",
       "version": "1",
-      "digest": "sha256:727af76f153e5b5cd57dd712949a989c8a9dced8253fd096cf719d0d3b1871a6",
+      "digest": "sha256:b6e9e2f8d7a9596651225804c88b90a313940cb05bb1899f5795208baad226f4",
       "source": {
         "skillPath": "csm-deep-research/SKILL.md",
         "producerPath": null
@@ -519,7 +519,7 @@
     {
       "skill": "csm-grill",
       "version": "1",
-      "digest": "sha256:e5717ab8a1fb359d14df3ae2f490253d7924e4ec8bf01a2c0bde09d21a1a15fb",
+      "digest": "sha256:76732022edf1daf4a8e629614c5a4630503063082565d6cb9c80e90f63284b24",
       "source": {
         "skillPath": "csm-grill/SKILL.md",
         "producerPath": null
@@ -578,7 +578,7 @@
     {
       "skill": "csm-make-tests",
       "version": "1",
-      "digest": "sha256:d25172f7ac40caa76aa69a65432a40a2f0421949785b7501da14d64dfde2878d",
+      "digest": "sha256:85481a47b0e3b42957c4c3886fd62f816402c0e20baca48ab7093ef4f7bfdead",
       "source": {
         "skillPath": "csm-make-tests/SKILL.md",
         "producerPath": "csm-make-tests/producer.json"
@@ -837,7 +837,7 @@
     {
       "skill": "csm-review-python",
       "version": "1",
-      "digest": "sha256:3d76d87f471598798c0bdf11a4d89280e334a206641e975dbb074b550c0e2277",
+      "digest": "sha256:bc523c82475d3181528eb540faa90390f41964a71c89ae97b490d9718c5bab5e",
       "source": {
         "skillPath": "csm-review-python/SKILL.md",
         "producerPath": "csm-review-python/producer.json"

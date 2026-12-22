@@ -18,6 +18,20 @@ const validator = createSchemaValidator({ schemas: [schema] });
 const identity = (value, prefix) =>
   `${prefix}-${createHash("sha256").update(canonicalize(value)).digest("hex").slice(0, 32)}`;
 
+function hasDependencyCycle(phases) {
+  const dependencies = new Map(phases.map((phase) => [phase?.phaseId, phase?.dependencies]));
+  const state = new Map();
+  const visit = (phaseId) => {
+    if (state.has(phaseId)) return state.get(phaseId) === "visiting";
+    state.set(phaseId, "visiting");
+    const next = dependencies.get(phaseId);
+    if (Array.isArray(next) && next.some(visit)) return true;
+    state.set(phaseId, "done");
+    return false;
+  };
+  return [...dependencies.keys()].some(visit);
+}
+
 export function validateApproachArtifact(value) {
   const result = validator.validate(APPROACH_SCHEMA, value);
   const errors = result.errors.map((error) => `${error.instancePath || "/"} ${error.message}`);
@@ -35,6 +49,7 @@ export function validateApproachArtifact(value) {
       if (!knownPhaseIds.has(dependency))
         errors.push(`/phases/${index}/dependencies dependency must reference an existing phase`);
   }
+  if (hasDependencyCycle(phases)) errors.push("/phases dependencies must not form a cycle");
   return { valid: errors.length === 0, errors };
 }
 
