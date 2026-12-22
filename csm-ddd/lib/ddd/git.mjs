@@ -11,11 +11,43 @@ export const GIT_LIMITS = Object.freeze({
   maxLogBytes: 4 * 1024 * 1024,
   timeoutMs: 10_000,
   maxCoChangePairs: 50,
+  maxFilesPerCommit: 50,
 });
 
+// The analysed repository's .git/config is untrusted input. Command-line `-c`
+// settings outrank it, so every key that can make a read-only command start a
+// program is pinned here.
+const UNTRUSTED_REPO_OVERRIDES = Object.freeze(
+  [
+    "log.showSignature=false",
+    "gpg.program=false",
+    "gpg.openpgp.program=false",
+    "gpg.ssh.program=false",
+    "gpg.x509.program=false",
+    "gpg.ssh.defaultKeyCommand=false",
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "core.pager=cat",
+    "core.sshCommand=false",
+    "core.askPass=false",
+    "core.alternateRefsCommand=false",
+    "credential.helper=",
+    "protocol.allow=never",
+  ].flatMap((setting) => ["-c", setting]),
+);
+
 function gitEnv() {
+  // Inherited GIT_* variables could redirect the repository or inject config.
+  const inherited = Object.entries(process.env).filter(
+    ([name]) => !name.startsWith("GIT_") || name === "GIT_EXEC_PATH",
+  );
   return {
-    ...process.env,
+    ...Object.fromEntries(inherited),
+    // No transport at all (this outranks any protocol.<name>.allow in the
+    // repository), and no on-demand fetch of objects a partial clone lacks.
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ATTR_NOSYSTEM: "1",
     GIT_OPTIONAL_LOCKS: "0",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_PAGER: "cat",
@@ -34,12 +66,16 @@ export class GitUnavailableError extends Error {
 
 async function runGit(root, args) {
   try {
-    const { stdout } = await execFileAsync("git", ["--no-pager", "-C", root, ...args], {
-      shell: false,
-      timeout: GIT_LIMITS.timeoutMs,
-      maxBuffer: GIT_LIMITS.maxLogBytes,
-      env: gitEnv(),
-    });
+    const { stdout } = await execFileAsync(
+      "git",
+      ["--no-pager", ...UNTRUSTED_REPO_OVERRIDES, "-C", root, ...args],
+      {
+        shell: false,
+        timeout: GIT_LIMITS.timeoutMs,
+        maxBuffer: GIT_LIMITS.maxLogBytes,
+        env: gitEnv(),
+      },
+    );
     return stdout;
   } catch (error) {
     throw new GitUnavailableError(error);
@@ -66,7 +102,13 @@ export async function commitCount(root) {
 }
 
 export async function authorshipSummary(root) {
-  const log = await runGit(root, ["log", `-n`, `${GIT_LIMITS.maxCommits}`, "--pretty=format:%an"]);
+  const log = await runGit(root, [
+    "log",
+    "--no-show-signature",
+    `-n`,
+    `${GIT_LIMITS.maxCommits}`,
+    "--pretty=format:%an",
+  ]);
   const names = log
     .split("\n")
     .map((line) => line.trim())
@@ -84,8 +126,15 @@ export async function authorshipSummary(root) {
 }
 
 export async function coChangePairs(root) {
+  return (await coChangeSummary(root)).pairs;
+}
+
+export async function coChangeSummary(root) {
   const log = await runGit(root, [
     "log",
+    "--no-show-signature",
+    "--no-ext-diff",
+    "--no-textconv",
     `-n`,
     `${GIT_LIMITS.maxCommits}`,
     "--name-only",
@@ -93,27 +142,35 @@ export async function coChangePairs(root) {
   ]);
   const pairs = new Map();
   let current = [];
+  let skippedBulkCommits = 0;
+  // Pairing is quadratic in the files of one commit, and a bulk change carries
+  // no coupling signal, so oversized commits are left out and counted.
+  const flush = () => {
+    const unique = [...new Set(current)].toSorted();
+    if (unique.length > GIT_LIMITS.maxFilesPerCommit) skippedBulkCommits += 1;
+    else emitPairs(unique, pairs);
+    current = [];
+  };
   for (const line of log.split("\n")) {
     const trimmed = line.trim();
     if (trimmed === "@@COMMIT@@") {
-      emitPairs(current, pairs);
-      current = [];
+      flush();
       continue;
     }
     if (trimmed.length > 0 && !trimmed.startsWith("@@")) current.push(trimmed);
   }
-  emitPairs(current, pairs);
-  return [...pairs.entries()]
+  flush();
+  const ranked = [...pairs.entries()]
     .map(([key, count]) => {
       const [a, b] = key.split("\u0000");
       return { a, b, count };
     })
     .toSorted((x, y) => y.count - x.count)
     .slice(0, GIT_LIMITS.maxCoChangePairs);
+  return { pairs: ranked, skippedBulkCommits };
 }
 
-function emitPairs(files, pairs) {
-  const unique = [...new Set(files)].toSorted();
+function emitPairs(unique, pairs) {
   for (let i = 0; i < unique.length; i += 1) {
     for (let j = i + 1; j < unique.length; j += 1) {
       const key = `${unique[i]}\u0000${unique[j]}`;
