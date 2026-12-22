@@ -26,6 +26,9 @@ import { pathToFileURL } from "node:url";
 
 import { CsmContinuePlugin } from "../../scripts/opencode-plugin/csm-continue.js";
 
+// The assertions read the default trace path, so an exported override must not apply.
+delete process.env.CSM_TRACE_LOG;
+
 const IDLE = Object.freeze({ type: "session.idle", properties: { sessionID: "ses_test" } });
 const ACTIVE = Object.freeze([".agents", "csm-build-state", "active.json"]);
 

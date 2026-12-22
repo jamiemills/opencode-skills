@@ -13,8 +13,9 @@
 // Usage: node scripts/run-g7-evaluation.mjs [--out <evidence.json>]
 "use strict";
 
+import { realpathSync } from "node:fs";
 import { writeFile, mkdir } from "node:fs/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { dirname, resolve as resolvePath } from "node:path";
 import { createEvaluationHarness } from "../lib/evals/orchestration/index.mjs";
 
@@ -94,8 +95,18 @@ export async function runG7Evaluation({ out = DEFAULT_OUT, now = new Date().toIS
 
 export default runG7Evaluation;
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) {
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   const outIndex = process.argv.indexOf("--out");
   const out = outIndex !== -1 ? process.argv[outIndex + 1] : undefined;
   runG7Evaluation(out ? { out } : {})

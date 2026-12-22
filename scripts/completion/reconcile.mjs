@@ -14,7 +14,7 @@
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const UNSAFE = /[;&|<>$`(){}[\]\n]/;
@@ -128,6 +128,18 @@ export function reconcilePlan({ plan, runSignal, sampledAt = new Date().toISOStr
   // an un-evaluated higher-ordinal task (ordinal order is not dependency order).
   const statusById = new Map(evaluated.map((e) => [e.task.taskId, e.own]));
   const depsOf = new Map(evaluated.map((e) => [e.task.taskId, e.task.dependsOn ?? []]));
+  // A task in or behind a dependency cycle (a self dependency included) can never
+  // be satisfied: peel off every task whose dependencies are clear; the rest stay.
+  const stuck = new Set(depsOf.keys());
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const id of stuck) {
+      if (depsOf.get(id).some((dep) => stuck.has(dep))) continue;
+      stuck.delete(id);
+      changed = true;
+    }
+  }
+  for (const id of stuck) statusById.set(id, "blocked-deps");
   for (let changed = true; changed;) {
     changed = false;
     for (const [id, status] of statusById) {
@@ -195,5 +207,15 @@ async function main(argv) {
   );
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  void main(process.argv);
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) void main(process.argv);

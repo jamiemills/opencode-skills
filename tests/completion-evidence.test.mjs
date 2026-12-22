@@ -172,3 +172,24 @@ test("E-12: the receipt command must be the command the acceptance signal names"
   plan.tasks[0].executionReceipt.command = plan.tasks[0].acceptanceSignal;
   assert.deepEqual(codes(plan), []);
 });
+
+test("E-12: only backticked fragments that look like commands are compared", () => {
+  const check = (acceptanceSignal, command) => {
+    const plan = livePlan();
+    plan.tasks[0].acceptanceSignal = acceptanceSignal;
+    plan.tasks[0].executionReceipt.command = command;
+    return codes(plan);
+  };
+  const mismatch = ["completed-task-receipt-command-mismatch"];
+  const writes = "`make a` writes `out.json`";
+  assert.deepEqual(check(writes, "make a"), []);
+  assert.deepEqual(check(writes, "out.json"), mismatch);
+  const returns = "node --test a.mjs passes and `foo()` returns 1";
+  const quoted = "`node --test a.mjs` passes and `foo()` returns `x = 1` then `exit 0`";
+  assert.deepEqual(check(quoted, "node --test a.mjs"), []);
+  for (const unrelated of ["foo()", "x = 1", "exit 0", "true"])
+    assert.deepEqual(check(quoted, unrelated), mismatch, unrelated);
+  // A signal that quotes no command still does not admit an unrelated one.
+  assert.deepEqual(check(returns, "true"), mismatch);
+  assert.deepEqual(check("`out.json` exists", "true"), mismatch);
+});

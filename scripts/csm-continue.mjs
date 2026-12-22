@@ -7,6 +7,7 @@
 // pairing, readiness check and persisted budget. It is import-safe (the
 // direct-invocation guard prevents execution on import) and performs no writes.
 
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -105,7 +106,15 @@ export async function runContinuationCli(argv = process.argv.slice(2)) {
   }
 }
 
-const invokedDirectly =
-  typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invokedDirectly) process.exit(await runContinuationCli());
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) process.exit(await runContinuationCli());

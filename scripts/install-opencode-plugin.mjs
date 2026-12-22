@@ -11,7 +11,7 @@
 // The result is a machine-readable JSON summary on stdout.
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -134,7 +134,15 @@ export async function runInstallCli(argv = process.argv.slice(2)) {
   return 0;
 }
 
-const invokedDirectly =
-  typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invokedDirectly) process.exit(await runInstallCli());
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) process.exit(await runInstallCli());

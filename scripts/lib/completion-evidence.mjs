@@ -6,8 +6,8 @@
 // (per-task executionReceipt, advanced control cursor, completionReview) that
 // the taxonomy requires.
 
-import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -21,13 +21,37 @@ function isExecutionReceipt(value) {
 
 const squash = (text) => text.replace(/\s+/g, " ").trim();
 
+const PROGRAMS = new Set(
+  "bash bun cargo deno docker eslint git go gradle grep jest make mvn node npm npx pnpm pytest python python3 rg ruff sh test tox tsc vitest yarn".split(
+    " ",
+  ),
+);
+
+// Backticks also quote file names, identifiers and code. A command is a known
+// program or script path, or a program name followed by arguments.
+function looksLikeCommand(fragment) {
+  const words = fragment.split(" ").filter((word) => !/^[A-Za-z_]\w*=/.test(word));
+  const [program = "", next] = words;
+  if (PROGRAMS.has(program) || program.startsWith("./")) return true;
+  return (
+    next !== undefined &&
+    program !== "exit" &&
+    /^[\w./-]+$/.test(program) &&
+    !/^[=<>!+*|&]/.test(next)
+  );
+}
+
 // When the acceptance signal names commands in backticks, the receipt must be
-// for one of them (or quote the whole signal). A prose-only signal names no
-// command to compare against.
+// for one of them (or quote the whole signal). If no fragment looks like a
+// command, the receipt must still match one of them. A prose-only signal names
+// nothing to compare against.
 function matchesSignal(command, signal) {
   if (typeof signal !== "string") return true;
   const named = [...signal.matchAll(/`([^`]+)`/g)].map((match) => squash(match[1]));
-  return named.length === 0 || [...named, squash(signal)].includes(squash(command));
+  if (named.length === 0) return true;
+  const commands = named.filter(looksLikeCommand);
+  const accepted = commands.length > 0 ? commands : named;
+  return [...accepted, squash(signal)].includes(squash(command));
 }
 
 // The cursor is unadvanced when no cycle has run or no checkpoint was recorded.
@@ -111,11 +135,18 @@ export function runCompletionEvidenceCli({ argv = process.argv.slice(2) } = {}) 
   return evaluateCompletionEvidence(plan);
 }
 
-function isDirectInvocation() {
-  return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
-if (isDirectInvocation()) {
+if (isMain()) {
   try {
     const result = runCompletionEvidenceCli({});
     process.stdout.write(`${JSON.stringify(result)}\n`);

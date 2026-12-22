@@ -121,3 +121,32 @@ test("E-18b: the with-node22 wrapper cannot launch what a signal may not name", 
   ])
     assert.doesNotThrow(() => splitCommand(command), command);
 });
+
+const task = (taskId, ordinal, dependsOn) => ({
+  taskId,
+  ordinal,
+  dependsOn,
+  acceptanceSignal: "`cmd-a` exits 0.",
+});
+
+test("E-18b: tasks in or behind a dependency cycle are never complete", () => {
+  const ledger = reconcilePlan({
+    plan: {
+      planId: "loop",
+      tasks: [
+        task("T001", 1, ["T002"]),
+        task("T002", 2, ["T001"]),
+        task("T003", 3, ["T003"]),
+        task("T004", 4, ["T002"]),
+        task("T005", 5, []),
+        task("T006", 6, ["T005"]),
+      ],
+    },
+    runSignal: () => ({ ok: true, code: 0 }),
+  });
+  assert.deepEqual(
+    ledger.tasks.map((entry) => entry.status),
+    ["blocked-deps", "blocked-deps", "blocked-deps", "blocked-deps", "complete", "complete"],
+  );
+  assert.equal(ledger.complete, 2);
+});

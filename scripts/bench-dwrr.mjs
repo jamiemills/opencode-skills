@@ -26,6 +26,7 @@
 //                 like-for-like run: same mode + hostname). Use --no-trend to
 //                 skip it or --trend-out to redirect it.
 
+import { realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -490,10 +491,18 @@ async function main() {
   );
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Compare real paths: through a symlinked checkout argv[1] and import.meta.url
+// differ, and the CLI would exit 0 without running.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (invokedDirectly) {
+if (isMain()) {
   main().catch((error) => {
     process.stderr.write(`${String(error?.message ?? error)}\n`);
     process.exit(1);
