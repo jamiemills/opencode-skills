@@ -80,6 +80,9 @@ export const M = [
   "test/rr-ops-gitleaks.test.mjs",
   "test/rr-ops-secrets.test.mjs",
   "test/rr-ops-workflows.test.mjs",
+  "test/rr-g1-privacy-reads.test.mjs",
+  "test/rr-g1-privacy-secrets.test.mjs",
+  "test/rr-g1-structure-scanners.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
