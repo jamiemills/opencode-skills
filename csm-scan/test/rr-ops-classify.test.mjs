@@ -95,5 +95,6 @@ test("G2-14b: nested Python test layouts are counted; support trees are not", as
     });
     assert.deepEqual(r.findings.sampleFiles, counted.toSorted());
     assert.ok(r.findings.testDirs.includes("app/tests"));
+    assert.match(r.findings.countingRule, /\*_test\.py .*at any depth/);
   });
 });
