@@ -118,6 +118,20 @@ test("E-10: a VERIFIED claim needs a known revision and a findings array", () =>
   );
 });
 
+test("E-10: VERIFIED needs verificationStatus.unresolved to be an empty array", () => {
+  for (const [label, unresolved] of [
+    ["object", { tests: "3 failing" }],
+    ["number", 3],
+    ["boolean", true],
+    ["string", "x"],
+    ["empty string", ""],
+    ["null", null],
+    ["absent", undefined],
+    ["non-empty array", ["x"]],
+  ])
+    refused(record(CLOSED, { verificationStatus: { ...VERIFIED, unresolved } }), label);
+});
+
 test("E-10: the frozen /1 revision keeps its meaning", () => {
   const v1 = JSON.parse(
     readFileSync(join(ROOT, "tests/fixtures/review-json/review-valid.json"), "utf8"),

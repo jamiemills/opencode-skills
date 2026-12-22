@@ -164,7 +164,9 @@ export function canSaveVerified(record) {
   if (unknownRevision(record) !== null) return false;
   // Without a findings array there is nothing to check the claim against.
   if (!Array.isArray(record.findings)) return false;
-  if ((record.verificationStatus.unresolved ?? []).length > 0) return false;
+  // Only an empty array says no check is outstanding.
+  const checks = record.verificationStatus.unresolved;
+  if (!Array.isArray(checks) || checks.length > 0) return false;
   return unresolvedFindings(record).length === 0;
 }
 
