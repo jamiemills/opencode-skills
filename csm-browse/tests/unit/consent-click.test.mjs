@@ -132,3 +132,48 @@ test("H-15 banners split across wrappers are still accepted", () => {
     ]);
   assert.equal(clicks("Accept all", actions), true);
 });
+
+const box =
+  (attrs, ...kids) =>
+  (button) =>
+    new El("div", attrs, [...kids, button]);
+
+test("X-H-2 an unrelated absolute popup inside a marked app shell is not clicked", () => {
+  for (const label of ["OK", "Yes", "Allow", "Continue"]) {
+    const popup = box({ position: "absolute" }, words("Delete your account?"));
+    const nested = (button) =>
+      new El("div", { position: "absolute" }, [
+        words("Delete your account?"),
+        new El("div", {}, [button]),
+      ]);
+    for (const [name, inner] of [
+      ["popup", popup],
+      ["nested", nested],
+    ]) {
+      const shell = (button) =>
+        new El("div", { class: "app has-cookie-banner", position: "fixed" }, [
+          words("Manage cookies in the footer"),
+          inner(button),
+        ]);
+      assert.equal(clicks(label, shell), false, `${name} ${label}`);
+    }
+  }
+});
+
+test("X-H-2 banners with absolutely placed parts are still accepted", () => {
+  const banner =
+    (...inner) =>
+    (button) =>
+      new El("div", { class: "cookie-banner", position: "fixed" }, inner.at(-1)(button));
+  const actions = (button) => [
+    words("We use cookies"),
+    new El("div", { position: "absolute" }, [
+      new El("div", {}, [new El("a", { text: "Settings" }), button]),
+    ]),
+  ];
+  assert.equal(clicks("Accept all", banner(actions)), true, "a row of controls");
+  const body = (button) => [
+    new El("div", { position: "absolute" }, [words("We use cookies"), button]),
+  ];
+  assert.equal(clicks("Accept all", banner(body)), true, "the banner text itself");
+});
