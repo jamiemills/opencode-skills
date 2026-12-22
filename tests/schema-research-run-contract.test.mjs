@@ -54,3 +54,61 @@ test("the run ID format the skill documents is accepted by the envelope", async 
   const skill = await readFile(new URL("../csm-deep-research/SKILL.md", import.meta.url), "utf8");
   assert.match(skill, /`run-<run-id>`/);
 });
+
+const said = (state, event, sequence) => ({ sequence, state, event, occurredAt: at });
+const midRun = (event) =>
+  createResearchArtifact({
+    runId: "run-event-text-1",
+    journal: [step("INTAKE", 0), said("RESEARCH", event, 1)],
+  });
+const wordy = [
+  "one source failed to load, retried",
+  "parser error on one page, skipped",
+  "one host was quarantined by the proxy",
+  "no longer blocked, continuing",
+  "claim not yet verified",
+  "temp dir created",
+];
+
+test("X-XREQ2-1 event text does not decide the lifecycle of a run", async () => {
+  for (const event of wordy) {
+    const artifact = midRun(event);
+    const envelope = await createResearchEnvelope(artifact);
+    assert.equal(envelope.lifecycleStatus, "active", event);
+    assert.equal(envelope.verificationStatus, "unverified", event);
+    assert.deepEqual(
+      [envelope.journal[1].eventType, envelope.journal[1].lifecycleStatus],
+      ["run.started", "active"],
+      event,
+    );
+    assert.deepEqual(resumeResearchArtifact(envelope), envelope);
+    assert.deepEqual(resumeResearchArtifact(artifact), artifact);
+  }
+});
+
+test("X-XREQ2-1 an envelope that took its status from event text still resumes", async () => {
+  for (const [lifecycleStatus, event] of [
+    ["failed", "one source failed to load, retried"],
+    ["failed", "parser error on one page"],
+    ["quarantined", "one host was quarantined by the proxy"],
+  ]) {
+    const old = { ...(await createResearchEnvelope(midRun(event))), lifecycleStatus };
+    assert.deepEqual(resumeResearchArtifact(old), old, event);
+  }
+});
+
+test("X-XREQ2-1 a terminal mark the event text cannot explain still refuses resume", async () => {
+  const envelope = await createResearchEnvelope(midRun("research complete"));
+  for (const lifecycleStatus of ["failed", "quarantined", "superseded", "completed"])
+    assert.throws(
+      () => resumeResearchArtifact({ ...envelope, lifecycleStatus }),
+      /terminal/,
+      lifecycleStatus,
+    );
+  const failed = { ...envelope, lifecycleStatus: "failed" };
+  failed.payload = {
+    ...envelope.payload,
+    journal: [step("SAVED", 0), said("VERIFY", "an error after saving", 1)],
+  };
+  assert.throws(() => resumeResearchArtifact(failed), /terminal/);
+});

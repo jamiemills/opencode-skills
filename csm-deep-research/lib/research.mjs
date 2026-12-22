@@ -55,24 +55,28 @@ function identity(value, prefix) {
   return `${prefix}-${createHash("sha256").update(canonicalize(value)).digest("hex").slice(0, 32)}`;
 }
 
-function journalEventType(entry) {
-  const text = `${entry.state} ${entry.event}`.toLowerCase();
-  if (entry.state === "SAVED") return "run.completed";
-  if (entry.state === "BLOCKED" || text.includes("blocked")) return "run.failed";
-  if (text.includes("quarantined")) return "artifact.quarantined";
-  if (text.includes("verified")) return "artifact.verified";
-  if (text.includes("created")) return "artifact.created";
-  if (text.includes("failed") || text.includes("error")) return "run.failed";
+// Lifecycle comes from the journal state alone. The event text is free prose
+// ("one source failed to load, retried"), and no journal state means failed or
+// quarantined: every state before SAVED is resumable (SKILL.md).
+function journalEventType({ state }) {
+  if (state === "SAVED") return "run.completed";
+  if (state === "BLOCKED") return "run.failed";
   return "run.started";
 }
 
-function journalLifecycleStatus(entry) {
-  if (entry.state === "SAVED") return "completed";
-  if (entry.state === "BLOCKED") return "blocked";
-  const text = `${entry.state} ${entry.event}`.toLowerCase();
-  if (text.includes("quarantined")) return "quarantined";
-  if (text.includes("failed") || text.includes("error")) return "failed";
+function journalLifecycleStatus({ state }) {
+  if (state === "SAVED") return "completed";
+  if (state === "BLOCKED") return "blocked";
   return "active";
+}
+
+// Envelopes written earlier took "failed" and "quarantined" from words in the
+// last event. Such a status is not a terminal mark; any other one still is.
+const LEGACY_TEXT_STATUS = { failed: /failed|error/, quarantined: /quarantined/ };
+function isLegacyTextStatus(status, journal) {
+  const last = journal.at(-1);
+  if (!last || last.state === "BLOCKED") return false;
+  return LEGACY_TEXT_STATUS[status]?.test(`${last.state} ${last.event}`.toLowerCase()) ?? false;
 }
 
 function journalVerificationStatus(entry) {
@@ -244,7 +248,8 @@ export function resumeResearchArtifact(value, { expectedRunId, terminal = false 
   const journal = (envelope ? value.payload?.journal : value?.journal) ?? [];
   const saved = journal.some(({ state }) => state === "SAVED");
   const terminalState = envelope
-    ? ["completed", "failed", "superseded", "quarantined"].includes(value.lifecycleStatus) ||
+    ? (["completed", "failed", "superseded", "quarantined"].includes(value.lifecycleStatus) &&
+        (saved || !isLegacyTextStatus(value.lifecycleStatus, journal))) ||
       (value.lifecycleStatus === "blocked" && saved)
     : saved;
   if (terminal || terminalState) throw new Error("terminal research artifact cannot resume");
