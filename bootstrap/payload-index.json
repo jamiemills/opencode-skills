@@ -176,8 +176,8 @@
       },
       {
         "path": "payload/skills/csm-autoresearch/lib/runtime/index.mjs",
-        "sha256": "cee6444d82d08740a33979cab51d96af8fe7d08a411db7d10348130731285625",
-        "bytes": 10831,
+        "sha256": "4cf00b86367d86520495cc5aa768afcb729b514f765703df9bf9deb775832dd1",
+        "bytes": 11091,
         "mode": "0644"
       },
       {
