@@ -81,36 +81,54 @@ const LINE_BREAK = String.raw`(?:[ \t\f\v]|\\+[tfv])*(?:[\r\n]|\\+[nr])`;
 const NAME_END = String.raw`(?:\\?["'])?[ \t]*(?::|=(?!=|(?:\\?["'])?(?:[,;&}\]]|[ \t]*(?:$|[\r\n]|\\+[nr]))))`;
 const notNextName = (names) =>
   String.raw`(?!${LINE_BREAK}${SPACE}*(?:\\?["'])?(?:${SECRET_FLAG}(?![A-Za-z0-9-])|(?:${names})${NAME_END}))`;
-const SECRET_NAMES = `[A-Za-z0-9_.-]*(?:${anyCase("token|secret|password|passwd|passphrase|[_-]pwd|key")})|${anyCase("pwd")}`;
+// The names the assignment patterns redact, exactly. "key" counts only as a
+// whole word, after a separator or a known qualifier, or as a camel-case `Key`,
+// so "monkey: banana" is left alone.
+const QUALIFIED_KEY = `(?:[_.-]|${anyCase("api|access|private|secret|auth|client|ssh|signing|encryption|account|master")})${anyCase("key")}`;
+const LONG_NAMES = `${anyCase("token|secret|password|passwd|passphrase|[_-]pwd")}|${QUALIFIED_KEY}`;
+const SHORT_NAMES = anyCase("key|pwd");
+const CAMEL_NAME = "[A-Za-z0-9_.-]*[a-z0-9]Key";
+const ASSIGNMENT_NAME = `[A-Za-z0-9_.-]*(?:${LONG_NAMES})|${SHORT_NAMES}`;
+const SECRET_NAMES = `${ASSIGNMENT_NAME}|${CAMEL_NAME}`;
 const NOT_NEXT_NAME = notNextName(SECRET_NAMES);
 // Bearer and Authorization run before the cookie pass, so they must leave a
 // header's name too. The other patterns must not: `COOKIE=x` is only theirs.
 const HEADER_NAMES = anyCase("(?:set-)?cookies?|(?:proxy-)?authorization");
 const NOT_NEXT_HEADER = notNextName(`${SECRET_NAMES}|${HEADER_NAMES}`);
+// Nor is a next line a credential when it opens with another scheme, a URL, a
+// `Header-Name: ` or a `name=value`: taking that word would hide the secret
+// after it. No token has those shapes: its `=` is padding at the end.
+const NEXT_LINE_SHAPES = [
+  `${anyCase("bearer")}(?![A-Za-z0-9._~+/-])`,
+  "[A-Za-z][A-Za-z0-9+.-]*://",
+  String.raw`[A-Z][a-z]*(?:-[A-Za-z][a-z0-9]*)*:(?=[ \t])`,
+  String.raw`[A-Za-z_][A-Za-z0-9_.-]*=+(?:\\*["'])?(?![=\s,;}\]"'\\]|$)`,
+].join("|");
+const NOT_NEXT_OTHER = String.raw`(?!${LINE_BREAK}${SPACE}*(?:${NEXT_LINE_SHAPES}))`;
 // Nor may a quoted value be the next secret key: `"--password",\n"pwd": "x"`.
 const NOT_A_KEY = String.raw`(?!\\?["'](?:${SECRET_NAMES}|${HEADER_NAMES})\\?["']${SPACE}*:)`;
 const BEARER_RE = new RegExp(
-  String.raw`(?:\b|${ESCAPE})Bearer${NOT_NEXT_HEADER}${SPACE}+[A-Za-z0-9._~+/-]+=*`,
+  String.raw`(?:\b|${ESCAPE})Bearer${NOT_NEXT_HEADER}${NOT_NEXT_OTHER}${SPACE}+[A-Za-z0-9._~+/-]+=*`,
   "gi",
 );
 const AUTH_HEADER_RE = new RegExp(
-  String.raw`(?:(?<![A-Za-z0-9])|${ESCAPE})((?:Proxy-)?Authorization(?:\\?["'])?${SPACE}*[:=]${SPACE}*(?:\\?["'])?(?:Basic|Bearer|Token|ApiKey)${NOT_NEXT_HEADER}${SPACE}+)([^\s,;"'\\]+)`,
+  String.raw`(?:(?<![A-Za-z0-9])|${ESCAPE})((?:Proxy-)?Authorization(?:\\?["'])?${SPACE}*[:=]${SPACE}*(?:\\?["'])?(?:Basic|Bearer|Token|ApiKey)${NOT_NEXT_HEADER}${NOT_NEXT_OTHER}${SPACE}+)([^\s,;"'\\]+)`,
   "gi",
 );
+// A bare value ends where the next escaped line opens with a secret name or
+// flag, perhaps after some punctuation: running on would consume that name, its
+// own pattern would never run and its secret would stay. The gap before the name
+// is narrow and cannot eat a line break, which keeps matching linear.
+const NEXT_SECRET = String.raw`(?<!\\)\\+[nr](?:\\+t)*(?:\$[A-Za-z]{1,16}:|[^A-Za-z0-9_.\s,;&}"'\\-]{0,8})(?:\\?["'])?(?:${SECRET_FLAG}(?![A-Za-z0-9-])|(?:${SECRET_NAMES})${NAME_END})`;
 // A quoted (possibly JSON-escaped) value, else a bare run.
-const VALUE = String.raw`(\\"[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?:\\?["'])?[^\s,;&}"']+)`;
+const VALUE = String.raw`(\\"[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?:\\?["'])?(?:(?!${NEXT_SECRET})[^\s,;&}"'])+)`;
 const SEPARATOR = String.raw`((?:\\?["'])?${SPACE}*[:=]${NOT_NEXT_NAME}${SPACE}*)`;
 const START = String.raw`(?:(?<![A-Za-z0-9_.-])|${ESCAPE})`;
-// "key" counts only as a whole word or after a separator or a known qualifier,
-// so "monkey: banana" is left alone.
-const ASSIGNMENT_RE = new RegExp(
-  `${START}([A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|[_-]PWD|(?:[_.-]|API|ACCESS|PRIVATE|SECRET|AUTH|CLIENT|SSH|SIGNING|ENCRYPTION|ACCOUNT|MASTER)KEY)|KEY|PWD)${SEPARATOR}${VALUE}`,
-  "gi",
-);
-const CAMEL_KEY_RE = new RegExp(`${START}([A-Za-z0-9_.-]*[a-z0-9]Key)${SEPARATOR}${VALUE}`, "g");
+const ASSIGNMENT_RE = new RegExp(`${START}(${ASSIGNMENT_NAME})${SEPARATOR}${VALUE}`, "g");
+const CAMEL_KEY_RE = new RegExp(`${START}(${CAMEL_NAME})${SEPARATOR}${VALUE}`, "g");
 const FLAG_RE = new RegExp(
   String.raw`(?:(?<![A-Za-z0-9-])|${ESCAPE})(${SECRET_FLAG})${NOT_NEXT_NAME}(${GAP}+)(?!-|${ESCAPED_SPACE})${VALUE}`,
-  "gi",
+  "g",
 );
 // A secret flag and its value as neighbouring array elements in JSON text.
 const QUOTED = String.raw`(\\"(?!--)[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"(?!--)[^"\\]*(?:\\.[^"\\]*)*"|'(?!--)[^'\\]*(?:\\.[^'\\]*)*')`;

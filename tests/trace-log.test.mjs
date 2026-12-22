@@ -874,3 +874,109 @@ test("header pair rules keep harmless lists and cover raw header arrays", async 
   };
   assert.deepEqual((await traced({ extra })).extra, extra);
 });
+
+// Ordinary log lines; `$` marks a fake secret, numbered per line.
+const SECRET_LINES = [
+  "password: $",
+  "  password: $",
+  "password=$",
+  'password="$"',
+  "  password: '$'",
+  "pwd=$",
+  "pwd: $",
+  "DB_PWD=$",
+  "export DB_PASSWORD=$",
+  "token: $",
+  "access_token: $",
+  "  accessToken: $",
+  "refresh_token=$",
+  "api_key: $",
+  "apiKey: $",
+  'API_KEY="$"',
+  'API_TOKEN="$"',
+  "  clientSecret: $",
+  "client-secret: $",
+  "secret: $",
+  "privateKey: $",
+  "Cookie: sid=$",
+  "cookie: a=1; sid=$",
+  "Set-Cookie: sid=$; Path=/",
+  'HTTP_COOKIE="sid=$"',
+  "Authorization: Basic $",
+  "Authorization: Bearer $",
+  "Proxy-Authorization: Basic $",
+  "Bearer $",
+  "login --token $",
+  "cmd --password '$'",
+  "--password=$",
+  "curl -H 'Cookie: sid=$' u",
+  'curl -H "Authorization: Bearer $" u',
+  '  "password": "$",',
+  '  "pwd": "$",',
+  '  "token": "$"',
+  '  "Cookie": "sid=$",',
+  '  "args": ["--token", "$"],',
+  '["Cookie","sid=$"]',
+  "url: https://u:$@h/",
+  "https://u:$@h/",
+];
+// Lines without a secret, and what of each must survive next to any secret line.
+const HARMLESS_LINES = [
+  ["PWD=/home/u", "PWD="],
+  ["SHELL=/bin/zsh", "SHELL=/bin/zsh"],
+  ["USER=root", "USER=root"],
+  ["status=200", "status=200"],
+  ["Accept: */*", "Accept: */*"],
+  ["token_type: Bearer", "token_type: Bearer"],
+];
+
+test("neither secret of any two neighbouring log lines is written", async () => {
+  const lines = [
+    ...SECRET_LINES.map((line, n) => {
+      const secret = `FAKEvalue${n}q`;
+      return { text: line.replace("$", secret), secret };
+    }),
+    ...HARMLESS_LINES.map(([text, kept]) => ({ text, kept })),
+  ];
+  const leaks = [];
+  const lost = [];
+  for (const first of lines) {
+    const cases = [];
+    for (const second of lines) {
+      for (const separator of ["\n", "\\n", "\\r\\n"]) {
+        const text = `${first.text}${separator}${second.text}`;
+        cases.push({ head: first, tail: second, real: separator === "\n", input: text });
+        const wrapped = JSON.stringify({ c: text });
+        cases.push({ head: first, tail: second, real: false, input: wrapped });
+      }
+    }
+    const { extra } = await traced({ extra: { cases: cases.map((item) => item.input) } });
+    cases.forEach(({ head, tail, real, input }, index) => {
+      const out = extra.cases[index];
+      for (const { secret } of [head, tail]) if (secret && out.includes(secret)) leaks.push(input);
+      // After an escaped break a bare value or a header may take the line that
+      // follows it, so the second line is only required after a real newline.
+      for (const line of real ? [head, tail] : [head])
+        if (line.kept && !out.includes(line.kept)) lost.push(`${input} -> ${out}`);
+    });
+  }
+  assert.equal(leaks.length, 0, `${leaks.length} cases leak:\n${leaks.slice(0, 40).join("\n")}`);
+  assert.equal(lost.length, 0, `${lost.length} harmless lost:\n${lost.slice(0, 40).join("\n")}`);
+});
+
+test("a token on the line after Bearer is still redacted", async () => {
+  const s = fake(1);
+  for (const text of [`Bearer\\n${s}`, `Bearer\\n${s}==`, `Bearer\\n${s} HTTP/1.1`]) {
+    for (const justification of [text, JSON.stringify({ c: text })]) {
+      const out = (await traced({ justification })).justification;
+      assert.doesNotMatch(out, /FAKEvalue/, justification);
+    }
+  }
+});
+
+test("an escape inside a secret or a Windows path does not expose its tail", async () => {
+  for (const text of ["password=C:\\new\\rest\\nope", "pwd: ab\\ncd\\r\\nef", "token=ab\\nkey"]) {
+    const { justification } = await traced({ justification: text });
+    assert.match(justification, /^\w+[=:] ?\[REDACTED\]$/, text);
+  }
+});
