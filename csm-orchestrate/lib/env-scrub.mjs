@@ -12,8 +12,8 @@ const SENSITIVE_ENV_PATTERNS = Object.freeze([
   // Also run together with a prefix, as in GITHUBTOKEN or ACCESSTOKEN.
   /tokens?($|[^a-z0-9])/i,
   /privatekey|accesskey/i,
-  // Session identifiers, except the terminal's and this suite's own gate flags.
-  /^(?!TERM_SESSION_ID$|CSM_AGENT_SESSION_)(.*[^a-z0-9])?session($|[^a-z0-9])/i,
+  // A session or its id (not every name that mentions one); the terminal's is benign.
+  /^(?!TERM_SESSION_ID$)(.*[^a-z0-9])?session([^a-z0-9]?id)?$/i,
   /secret|password|passwd|passphrase|credential|apikey|authtoken|jwt|netrc|pgpass|kubeconfig|askpass/i,
   /(^|_)(database|db|redis|mongo|mongodb|postgres|postgresql|mysql|amqp|broker)_?(url|uri)($|_)/i,
   /connection_?string/i,
