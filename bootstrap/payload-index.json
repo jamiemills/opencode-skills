@@ -566,8 +566,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/extract.mjs",
-        "sha256": "6f74b265b8eeb87a90dfd16864b01e7da5a897362c39169a1b219b5a5aa1e0b3",
-        "bytes": 18820,
+        "sha256": "b388ca87235e8f7814896afb097f66bdeeb4a7f78b4ea4c236fbff523102d7ab",
+        "bytes": 19387,
         "mode": "0644"
       },
       {

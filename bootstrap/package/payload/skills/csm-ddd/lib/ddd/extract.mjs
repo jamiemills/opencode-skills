@@ -125,19 +125,28 @@ function collectSignals(rel, text) {
 }
 
 // Go imports: `import "a"`, or a parenthesised block with one path per spec,
-// optionally named (`alias`, `.` or `_`). Comments may hold quotes or parentheses.
+// optionally named (`alias`, `.` or `_`). The file is split into comments,
+// literals, identifiers and punctuation, so `import` in a comment or literal is
+// not one. No alternative can fail after a long match, so the scan stays linear.
 function goImports(text) {
+  const tokens =
+    /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|`[^`]*`?|"(?:[^"\\\n]+|\\.)*"?|'(?:[^'\\\n]+|\\.)*'?|[\p{L}_][\p{L}\p{Nd}_]*|\S/gu;
   const targets = [];
-  for (const head of text.matchAll(
-    /^[ \t]*import[ \t]*(\(|(?:[\w.]+[ \t]+)?["`]([^"`\n]+)["`])/gm,
-  )) {
-    if (head[1] !== "(") {
-      targets.push(head[2]);
-      continue;
-    }
-    const token = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|["`]([^"`\n]*)["`]|(\))/g;
-    token.lastIndex = head.index + head[0].length;
-    for (let m = token.exec(text); m && !m[2]; m = token.exec(text)) if (m[1]) targets.push(m[1]);
+  let state = null; // "import" after the keyword, then "named" or "block"
+  for (const [token] of text.matchAll(tokens)) {
+    if (token.startsWith("//") || token.startsWith("/*")) continue;
+    const path = /^(["`])([^]*)\1$/.exec(token)?.[2];
+    if (state === "block") {
+      if (token === ")") state = null;
+      else if (path) targets.push(path);
+    } else if (token === "import") state = "import";
+    else if (state === "import" && token === "(") state = "block";
+    else if (state && path !== undefined) {
+      targets.push(path);
+      state = null;
+    } else
+      state =
+        state === "import" && /^(?:\.|[\p{L}_][\p{L}\p{Nd}_]*)$/u.test(token) ? "named" : null;
   }
   return targets;
 }
