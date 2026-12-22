@@ -148,3 +148,19 @@ test("E-14: the CLI does not accept an unrelated plan as proof of completion", (
       "no-work-remaining",
     );
   }));
+
+test("E-15: --plan naming the record's own re-issued plan is accepted, as the plugin does", () =>
+  withTemp((dir) => {
+    writeJson(dir, "state.json", {
+      schema: "csm-build-state/2",
+      status: "in_progress",
+      control: { currentState: "CHECKPOINT", activeTasks: [] },
+      inputs: [{ name: "plan", path: "plan.json" }],
+      provenance: { sourcePlan: "art-first-issue" },
+    });
+    writeJson(dir, "plan.json", { schema: "csm-plan/2", artifactId: "art-second", tasks: [] });
+    assert.equal(
+      decide(dir, "--record", "state.json", "--plan", "plan.json").reason,
+      "no-work-remaining",
+    );
+  }));

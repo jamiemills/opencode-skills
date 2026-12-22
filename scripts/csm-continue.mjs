@@ -54,8 +54,11 @@ async function spentBy(key) {
   }
 }
 
-async function planTasks(record, planFlag) {
-  if (planFlag === undefined) return loadPlanTasks(record, process.cwd());
+// `--plan` naming the record's own plan is paired exactly as the plugin does it;
+// any other file must identify itself as this run's plan.
+async function planTasks(record, planFlag, declared) {
+  if (planFlag === undefined || (declared && path.resolve(planFlag) === path.resolve(declared)))
+    return loadPlanTasks(record, process.cwd());
   const plan = await readJson(record.planPath, "plan").catch(() => null);
   return planMatchesRecord(plan, record) ? plan.tasks : null;
 }
@@ -77,8 +80,9 @@ export async function runContinuationCli(argv = process.argv.slice(2)) {
       const declared = await resolvePlanPath(record, process.cwd());
       if (declared) record.planPath = declared;
     }
+    const declared = record.planPath;
     if (planFlag !== undefined) record.planPath = path.resolve(planFlag);
-    const tasks = await planTasks(record, planFlag);
+    const tasks = await planTasks(record, planFlag, declared);
     const planUnavailable = tasks === null && String(record.schema).startsWith("csm-build-state/");
     const parsed = Number.parseInt(process.env.CSM_CONTINUE_MAX ?? "", 10);
     const decision = decideContinuation({
