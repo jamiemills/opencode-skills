@@ -566,9 +566,15 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
     /plain value is redacted in `--password=<value>`, and in `mysql -p<password>`/,
     /closing quote or backtick/,
     /only if the text also matches a token family/,
+    /follows `--password` on the same line, with only spaces or tabs between/,
+    /an option that starts with an ASCII letter after its one or two dashes/,
+    /anything else separates from `--password` can remain even when it is quoted or holds a digit/,
+    /after a `\\` line continuation, or a separate element of an array/,
   );
   lacks(
     "csm-scan/SKILL.md",
+    /or another option\)/,
+    /given to `--password` as a separate word is redacted/,
     /but are not reported as security findings/,
     /redacted whatever follows/,
     /is read as a variable reference and kept/,
@@ -611,6 +617,26 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
       gone(text);
   }
   for (const c of Array.from("1!@#%^*+=~_")) gone(`tool --password ${pw}${c}x extra`);
+
+  // Only spaces or tabs may separate the option from a value the text promises to redact.
+  for (const gap of ["\t", "    ", " \t "]) {
+    gone(`tool --password${gap}${pw}1 extra`);
+    gone(`tool --password${gap}"${pw}" extra`);
+  }
+  gone(`"--password ${pw}1"`);
+  // Anything else between them, and the value can remain even when quoted or holding a digit.
+  for (const value of [`${pw}1`, `"${pw}1"`, pw])
+    assert.ok(redactArtifactValue(`tool --password \\\n  ${value}`).includes(pw));
+  kept(`tool --password\n${pw}1`);
+  kept(`CMD ["tool", "--password", "${pw}1"]`);
+  kept(`["tool","--password","${pw}1"]`);
+  kept(`"--password" "${pw}1"`);
+  kept(`'--password' ${pw}1`);
+  kept(`args:\n  - --password\n  - ${pw}1`);
+  // "Ends the command" needs an option that starts with an ASCII letter.
+  for (const after of [" -h x", " --host x", " -H", "\t-h"]) gone(`tool --password ${pw}${after}`);
+  for (const after of [" -1", " -- x", " -", " --1x", " -_x"])
+    kept(`tool --password ${pw}${after}`);
 
   assert.deepEqual(familiesMatching(`tool --password "${long}"`), ["Generic Token"]);
   assert.deepEqual(familiesMatching(`tool --password "$${long}"`), ["Generic Token"]);
