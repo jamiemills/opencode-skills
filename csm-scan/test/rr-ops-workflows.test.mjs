@@ -84,7 +84,7 @@ jobs:
 test("G2-16: Dockerfile USER, --platform and CMD facts", async () => {
   const f = await scanFiles({
     Dockerfile:
-      "FROM --platform=$BUILDPLATFORM node:20 AS build\nRUN true\nFROM node:20-slim\nUSER app\nHEALTHCHECK --interval=5s \\\n  CMD true\n",
+      "FROM --platform=$BUILDPLATFORM node:20 AS build\nRUN true\nFROM node:20-slim\n# trailing backslash \\\nUSER app\nHEALTHCHECK --interval=5s \\\n  CMD true\n",
     "Dockerfile.dev": 'FROM node:20 AS base\nUSER node\nFROM base\nCMD ["node"]\n',
     "Dockerfile.prod": "FROM node:20\nUSER app\nUSER root\n",
     "Dockerfile.staging": "FROM node:20 AS build\nUSER app\nFROM alpine\n",

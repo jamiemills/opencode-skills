@@ -643,7 +643,11 @@ function analyzeDockerfile(repoPath) {
 
     const lines = content.split("\n");
     // Join `\` continuations so a wrapped `HEALTHCHECK ... CMD` stays one instruction.
-    const instructions = content.replace(/\\[ \t]*\r?\n/g, " ").split("\n");
+    // Comment lines are dropped first, as Docker does, so none can swallow the next line.
+    const instructions = content
+      .replace(/^[ \t]*#.*$/gm, "")
+      .replace(/\\[ \t]*\r?\n/g, " ")
+      .split("\n");
 
     const baseImages = [];
     const exposedPorts = [];
