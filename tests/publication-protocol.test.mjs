@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   DisposableExportStore,
   approveProjection,
+  assertMachineInput,
   bindingFor,
+  loadMachineInput,
   publish,
   resolveShare,
   validateApproval,
+  validateProjectionDescriptor,
 } from "../lib/publication/index.mjs";
 
 const source = {
@@ -166,16 +169,13 @@ test("store is digest/version/media keyed, expires, and rejects traversal/symlin
   }
   await writeFile(metadataPath, JSON.stringify(originalMetadata));
   assert.equal((await store.get(record.key)).content.toString(), "x");
-  await assert.rejects(
-    () =>
-      store.put({
-        sourceDigest: source.digest,
-        schema: source.schema,
-        mediaType: "text/markdown",
-        content: "x",
-      }),
-    { code: "EEXIST" },
-  );
+  const repeated = await store.put({
+    sourceDigest: source.digest,
+    schema: source.schema,
+    mediaType: "text/markdown",
+    content: "x",
+  });
+  assert.deepEqual(repeated, record);
   assert.equal((await store.get(record.key)).content.toString(), "x");
   await assert.rejects(() => store.get("../outside"), { code: "path-containment" });
   const cleanupRecord = await store.put({
@@ -265,4 +265,126 @@ test("store rejects a symlinked root before put, get, or cleanup", async () => {
   );
   await assert.rejects(() => store.get("anything"), { code: "path-containment" });
   await assert.rejects(() => store.cleanup(), { code: "path-containment" });
+});
+
+const exportRequest = {
+  sourceDigest: source.digest,
+  schema: source.schema,
+  mediaType: "text/markdown",
+  content: "rendered",
+};
+
+async function exportStore() {
+  const root = await mkdtemp(join(tmpdir(), "csm-publication-"));
+  const clock = { now: Date.parse("2026-08-25T00:00:00.000Z") };
+  const store = new DisposableExportStore({ root, ttlMs: 1000, now: () => clock.now });
+  return { root, clock, store };
+}
+
+async function fileNames(root) {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => entry.name)
+    .toSorted();
+}
+
+test("putting identical content again is idempotent and never shortens retention", async () => {
+  const { root, clock, store } = await exportStore();
+  const first = await store.put(exportRequest);
+  clock.now += 500;
+  const second = await store.put(exportRequest);
+  assert.equal(second.key, first.key);
+  assert.equal(second.expiresAt, "2026-08-25T00:00:01.500Z");
+  const shorter = await store.put({ ...exportRequest, ttlMs: 1 });
+  assert.equal(shorter.expiresAt, second.expiresAt);
+  assert.deepEqual(await fileNames(root), ["output", "output.meta"]);
+});
+
+test("an expired export can be put again before get or cleanup has run", async () => {
+  const { clock, store } = await exportStore();
+  const first = await store.put(exportRequest);
+  clock.now += 5000;
+  const second = await store.put(exportRequest);
+  assert.equal(second.key, first.key);
+  assert.equal((await store.get(second.key)).content.toString(), "rendered");
+});
+
+test("put completes an export whose metadata write never happened", async () => {
+  const { store } = await exportStore();
+  const first = await store.put(exportRequest);
+  await rm(`${first.path}.meta`);
+  const second = await store.put(exportRequest);
+  assert.equal((await store.get(second.key)).content.toString(), "rendered");
+});
+
+test("concurrent identical puts all succeed", async () => {
+  const { root, store } = await exportStore();
+  const records = await Promise.all(Array.from({ length: 8 }, () => store.put(exportRequest)));
+  assert.equal(new Set(records.map((record) => record.key)).size, 1);
+  assert.deepEqual(await fileNames(root), ["output", "output.meta"]);
+});
+
+test("put refuses to adopt an existing output whose content does not match its key", async () => {
+  const { store } = await exportStore();
+  const first = await store.put(exportRequest);
+  await writeFile(first.path, "tampered");
+  await assert.rejects(() => store.put(exportRequest), { code: "path-integrity" });
+  assert.equal(await readFile(first.path, "utf8"), "tampered");
+});
+
+test("canonical csm artifacts may mention markdown and html files in their data", async () => {
+  const findings = {
+    schema: "csm-review-findings/2",
+    findings: [
+      {
+        file: "docs/rollout-policy.md",
+        locations: [{ path: "site/index.html", line: 1 }],
+      },
+    ],
+    files: { "README.md": "reviewed" },
+  };
+  assert.doesNotThrow(() => assertMachineInput(findings));
+  assert.doesNotThrow(() => assertMachineInput({ value: findings }));
+  assert.equal((await loadMachineInput(findings)).status, "loaded");
+  const root = await mkdtemp(join(tmpdir(), "csm-publication-"));
+  await writeFile(join(root, "findings.json"), JSON.stringify(findings));
+  assert.equal((await loadMachineInput("findings.json", { root })).status, "loaded");
+});
+
+test("a csm schema claim does not admit projections or cover its untyped siblings", () => {
+  for (const input of [
+    { schema: "csm-review-findings/2", nested: { schema: "csm-projection/1" } },
+    { schema: "csm-review-findings/2", nested: { mediaType: "text/html" } },
+    { schema: "csm-projection/2", path: "exports/report.md" },
+    { schema: "not-a-csm-schema", path: "exports/report.md" },
+    { artifact: { schema: "csm-review-findings/2" }, path: "exports/report.md" },
+  ])
+    assert.throws(() => assertMachineInput(input), { code: "machine-input-rejected" });
+});
+
+test("a descriptor carries the expiring approval that approveProjection produced", () => {
+  const approval = approveProjection(
+    { ...base },
+    { approvedBy: "human", expiresAt: "2099-01-01T00:00:00.000Z" },
+  );
+  const descriptor = { ...base, approval };
+  assert.doesNotThrow(() => validateProjectionDescriptor(descriptor));
+  assert.equal(validateApproval(approval, descriptor), true);
+  assert.deepEqual(bindingFor(descriptor), approval.binding);
+});
+
+test("approval expiresAt must be a UTC timestamp everywhere it is read", () => {
+  const approval = approveProjection({ ...base }, { approvedBy: "human" });
+  for (const expiresAt of ["", "not-a-date", "2099-01-01", "2099-02-30T00:00:00.000Z", 0, null]) {
+    const invalid = { ...approval, expiresAt };
+    assert.throws(() => validateProjectionDescriptor({ ...base, approval: invalid }), {
+      code: "invalid-projection",
+    });
+    assert.equal(validateApproval(invalid, { ...base }), false);
+  }
+  assert.throws(
+    () => approveProjection({ ...base }, { approvedBy: "human", expiresAt: "2099-01-01" }),
+    { code: "invalid-projection" },
+  );
 });
