@@ -191,3 +191,62 @@ test("W26 every quoted path in a Go import block is extracted", async (t) => {
     "single/one",
   ]);
 });
+
+async function goConsumers(t, files) {
+  const { inventory } = await extractRepository({ root: tempRepo(t, files) });
+  return inventory.consumers.map((signal) => `${signal.path} ${signal.key}`).toSorted();
+}
+
+test("G107/go-single-import-forms same-line, commented and non-ASCII-alias imports", async (t) => {
+  const found = await goConsumers(t, {
+    "alias.go": 'package m\nimport π "x/unicode"\n',
+    "block.go": 'package m; import /* why */ (\n\tπ "x/block"\n)\n',
+    "comment.go": 'package m\nimport /* why */ "x/comment"\n',
+    "sameline.go": 'package m; import "x/sameline"\n',
+  });
+  assert.deepEqual(found, [
+    "alias.go x/unicode",
+    "block.go x/block",
+    "comment.go x/comment",
+    "sameline.go x/sameline",
+  ]);
+});
+
+test("G107/go-single-import-forms ignores import inside comments, literals and names", async (t) => {
+  const found = await goConsumers(t, {
+    "a.go": [
+      "package m",
+      '// import "no/line"',
+      "/*",
+      'import "no/block-comment"',
+      "*/",
+      "var raw = `",
+      'import "no/raw-string"',
+      "`",
+      'var s = "import \\"no/string\\""',
+      "var quote = '\"'",
+      'func f() { myimport("no/call"); reimport "no/reimport" }',
+      'import "x/real"',
+    ].join("\n"),
+  });
+  assert.deepEqual(found, ["a.go x/real"]);
+});
+
+test("G107/go-single-import-forms stays linear on adversarial lines", async (t) => {
+  const size = 200_000;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length));
+  const root = tempRepo(t, {
+    "spaces.go": `import${fill(" ")}x`,
+    "words.go": fill("import "),
+    "aliases.go": fill("import a "),
+    "quotes.go": `import ${fill('"')}`,
+    "escapes.go": `import "${fill("\\")}`,
+    "comments.go": `import ${fill("/*")}`,
+    "raw.go": `import \`${fill(" import ")}`,
+    "block.go": `import (${fill(" a . _ ")}`,
+  });
+  const started = performance.now();
+  await extractRepository({ root });
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `took ${Math.round(elapsed)} ms`);
+});
