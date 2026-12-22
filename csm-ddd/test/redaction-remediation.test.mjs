@@ -215,3 +215,57 @@ test("X-Ib-3 relative paths and web URLs are kept", () => {
   ])
     assert.equal(redactText(text), text);
 });
+
+// Built with String.raw so each backslash below is one backslash of input.
+const UNC = [
+  String.raw`\\srv\share\alice`,
+  String.raw`\\10.0.0.1\c$\alice`,
+  String.raw`\\host@SSL\dav\alice`,
+  String.raw`\\?\C:\Users\alice`,
+  String.raw`\\?\UNC\srv\share\alice`,
+  String.raw`\\.\pipe\alice`,
+];
+
+test("X-Ib-1 UNC paths are redacted, plain and JSON-escaped", () => {
+  for (const path of UNC) {
+    const escaped = JSON.stringify(path).slice(1, -1);
+    for (const value of [path, escaped]) {
+      for (const [before, after] of [
+        ["", ""],
+        ["open ", " now"],
+        ["(", ")"],
+        ["[", "]"],
+        ['"', '"'],
+        ["'", "'"],
+        ["path=", ","],
+        ["see:", ";"],
+        [String.raw`line\n`, ""],
+      ]) {
+        const out = redactText(`${before}${value}${after}`);
+        assert.equal(out.includes("alice"), false, `${before}${value} -> ${out}`);
+        assert.ok(out.includes("<redacted-path>"), out);
+      }
+    }
+    assert.equal(redactText(`(${path})`), "(<redacted-path>)");
+  }
+});
+
+test("X-Ib-1 escaped newlines, regexes, relative paths and URLs are unchanged", () => {
+  for (const text of [
+    String.raw`one\n\ntwo`,
+    String.raw`done.\n\nNext`,
+    String.raw`\d+\.\d+`,
+    String.raw`/^\s*\w+$/`,
+    String.raw`/a\\b/`,
+    String.raw`src\lib\a.mjs`,
+    String.raw`..\lib\a.mjs`,
+    "https://example.com//a/b",
+  ])
+    assert.equal(redactText(text), text);
+});
+
+test("X-Ib-1 UNC matching is linear on long runs", () => {
+  const started = process.hrtime.bigint();
+  for (const unit of ["\\", "\\\\a", "\\\\a.", " \\\\aaaa"]) redactText(unit.repeat(20_000));
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < 5);
+});
