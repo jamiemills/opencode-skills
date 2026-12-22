@@ -219,17 +219,19 @@ export function assertReportContract(report, graph) {
   if (!Array.isArray(report.sections) || report.sections.length === 0) {
     throw new ContractError("report must contain typed sections");
   }
+  const claimIds = new Set(graph.claims.map((claim) => claim.id));
+  const evidenceIds = new Set(graph.evidence.map((evidence) => evidence.id));
   for (const section of report.sections) {
     if (!Array.isArray(section.findings))
       throw new ContractError("report sections require findings");
     for (const finding of section.findings) {
-      if (finding.claimId && !graph.claims.some((claim) => claim.id === finding.claimId)) {
+      if (finding.claimId && !claimIds.has(finding.claimId)) {
         throw new ContractError(
           `report finding ${finding.id} references missing claim ${finding.claimId}`,
         );
       }
       for (const evidenceId of finding.evidenceIds ?? []) {
-        if (!graph.evidence.some((evidence) => evidence.id === evidenceId)) {
+        if (!evidenceIds.has(evidenceId)) {
           throw new ContractError(
             `report finding ${finding.id} references missing evidence ${evidenceId}`,
           );
@@ -277,6 +279,17 @@ export function validateGraphReferences(graph) {
   const evidenceIds = new Set(graph.evidence.map((e) => e.id));
   const claimIds = new Set(graph.claims.map((c) => c.id));
   const questionIds = new Set(graph.questions.map((q) => q.id));
+  const nodeIds = new Set();
+  for (const node of graph.nodes) {
+    if (nodeIds.has(node.id)) errors.push(`node ${node.id}: duplicate node ID`);
+    nodeIds.add(node.id);
+  }
+  for (const edge of graph.edges) {
+    for (const end of ["source", "target"]) {
+      if (!nodeIds.has(edge[end]))
+        errors.push(`edge ${edge.source}->${edge.target}: dangling ${end} node ID`);
+    }
+  }
   for (const claim of graph.claims) {
     for (const id of claim.evidenceIds) {
       if (!evidenceIds.has(id)) errors.push(`claim ${claim.id}: dangling evidence ID ${id}`);

@@ -1,12 +1,12 @@
 {
   "answers": [
     {
-      "questionId": "q-owner-0004",
+      "questionId": "q-owner-0d17a64d0b16",
       "subject": "src/planning",
       "value": "team-alpha owns it; core outcome"
     },
     {
-      "questionId": "q-owner-0005",
+      "questionId": "q-owner-72492df82a86",
       "subject": "src/scanning",
       "value": "team-beta owns it; supporting outcome"
     }
