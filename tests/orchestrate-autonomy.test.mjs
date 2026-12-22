@@ -94,6 +94,7 @@ function hostFixture({ afterInvoke } = {}) {
       };
     },
     artifactResolver: {
+      processLocal: true,
       async resolve(path, expected = {}) {
         if (path.startsWith("review-"))
           return {
