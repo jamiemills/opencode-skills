@@ -487,3 +487,52 @@ test("X-G2b-5: typescript optional markers are not ternaries", () => {
   const real = "function g(a?: number) {\n  return a ? 1 : 2;\n}\n";
   assert.deepEqual(functionsOf(real, "typescript"), [["g", 1, 3, 1]]);
 });
+
+test("X-G2a-2: a destructured or object-default parameter gives one function record", () => {
+  const body = "  if (a) return 1;\n  return 2;\n}\n";
+  const cases = [
+    ["javascript", `function g({ a }) {\n${body}`, 1, 4],
+    ["javascript", `function g(a = {}) {\n${body}`, 1, 4],
+    ["javascript", `function g({\n  a,\n  b = {},\n} = {}) {\n${body}`, 1, 7],
+    ["javascript", `function g([{ a }, { b: { c } }]) {\n${body}`, 1, 4],
+    ["javascript", `async function g({ a }) {\n${body}`, 1, 4],
+    ["javascript", `function* g({ a }) {\n${body}`, 1, 4, "anonymous"],
+    ["typescript", `function g({ a }: { a: string; b?: number }) {\n${body}`, 1, 4],
+    ["typescript", `function g({ a }: Props): { b: number } {\n${body}`, 1, 4],
+    ["typescript", `function g<T extends { x: 1 }>({ a }: T): void {\n${body}`, 1, 4],
+    ["typescript", `function g(\n  { a }: {\n    a: string;\n  },\n  o = {},\n) {\n${body}`, 1, 9],
+  ];
+  for (const [dialect, source, start, end, name = "g"] of cases) {
+    assert.deepEqual(functionsOf(source, dialect), [[name, start, end, 1]], source);
+  }
+});
+
+test("X-G2a-2: defaults that hold functions keep the outer function and its start line", () => {
+  const arrow =
+    "function g(\n  { a },\n  cb = () => {\n    done();\n  },\n) {\n  if (a) cb();\n}\n";
+  assert.deepEqual(functionsOf(arrow, "javascript"), [
+    ["g", 1, 8, 1],
+    ["anonymous", 3, 5, 0],
+  ]);
+  const nested =
+    "function g(\n  { a },\n  cb = function () {\n    done();\n  },\n) {\n  if (a) cb();\n}\n";
+  assert.deepEqual(functionsOf(nested, "javascript"), [
+    ["g", 1, 8, 1],
+    ["anonymous", 3, 5, 0],
+  ]);
+});
+
+test("X-G2a-2: multi-line arrows and methods start on their first line", () => {
+  const arrow = "const g = ({\n  a,\n  b = {},\n}) => {\n  if (a) return b;\n};\n";
+  assert.deepEqual(functionsOf(arrow, "javascript"), [["anonymous", 1, 6, 1]]);
+  const typed =
+    "const g = async ({\n  a,\n}: {\n  a: string;\n}): Promise<void> => {\n  if (a) a();\n};\n";
+  assert.deepEqual(functionsOf(typed, "typescript"), [["anonymous", 1, 7, 1]]);
+  const method = "class A {\n  m({\n    a,\n  }) {\n    if (a) return a;\n  }\n}\n";
+  assert.deepEqual(functionsOf(method, "javascript"), [["m", 2, 6, 1]]);
+});
+
+test("X-G2a-2: a rust struct pattern parameter gives one function record", () => {
+  const source = "fn g(Foo { a, .. }: Foo) -> u8 {\n    if a > 0 { }\n    a\n}\n";
+  assert.deepEqual(functionsOf(source, "rust"), [["g", 1, 4, 1]]);
+});
