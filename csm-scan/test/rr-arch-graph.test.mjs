@@ -253,3 +253,44 @@ test("X-G1-1: every leading Rust super goes up one module and stops at the crate
   assert.deepEqual(deps(graph, "src/e/mod.rs"), ["src/a.rs"]);
   assert.equal(deps(graph, "src/lib.rs").includes("stray.rs"), false);
 });
+
+test("X-G1-1: super never leaves a [[bin]] crate that is not a module of the outer one", async () => {
+  const graph = await graphOf("rr-rustbin", {
+    "Cargo.toml": '[package]\nname = "r"\n[[bin]]\nname = "t"\npath = "src/bin/t/main.rs"\n',
+    "src/lib.rs": "",
+    "src/bin/y.rs": "fn main() {}\n",
+    "src/bin/t/main.rs": "mod x;\nmod z;\n",
+    "src/bin/t/x.rs": "use super::super::y::Q;\n",
+    "src/bin/t/z.rs": "use super::x::Q;\n",
+  });
+  assert.deepEqual(deps(graph, "src/bin/t/x.rs"), []);
+  assert.deepEqual(deps(graph, "src/bin/t/z.rs"), ["src/bin/t/x.rs"]);
+});
+
+test("X-G1-1: super climbs past a [[bin]] directory that is also a library module", async () => {
+  const graph = await graphOf("rr-rustbinmod", {
+    "Cargo.toml": '[package]\nname = "r"\n[[bin]]\nname = "t"\npath = "src/cli/main.rs"\n',
+    "src/lib.rs": "mod a;\nmod cli;\n",
+    "src/a.rs": "",
+    "src/cli/mod.rs": "mod run;\n",
+    "src/cli/main.rs": "fn main() {}\n",
+    "src/cli/run.rs": "use super::super::a::Q;\n",
+  });
+  assert.deepEqual(deps(graph, "src/cli/run.rs"), ["src/a.rs"]);
+});
+
+test("X-G1-1: two supers inside an inline mod block give no wrong edge", async () => {
+  const graph = await graphOf("rr-rustinline", {
+    "Cargo.toml": '[package]\nname = "r"\n',
+    "src/lib.rs": "mod b;\nmod error;\n",
+    "src/error.rs": "",
+    "src/b/mod.rs": "mod d;\nmod error;\nmod f;\n",
+    "src/b/error.rs": "",
+    "src/b/d.rs": "mod tests {\n    use super::super::error::E;\n}\n",
+    "src/b/f.rs":
+      "pub(crate) mod t {\n    fn g() { let _ = '}'; }\n    use self::super::super::error::E;\n}\nuse super::super::error::E;\n",
+  });
+  assert.deepEqual(deps(graph, "src/b/d.rs"), []);
+  // The statement after the block is outside it again.
+  assert.deepEqual(deps(graph, "src/b/f.rs"), ["src/error.rs"]);
+});

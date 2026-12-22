@@ -720,19 +720,27 @@ function resolveRustMod(name, file, crateRoots, repoPath) {
   return [];
 }
 
+// The directory `super` may not climb out of: that of the nearest crate root. A
+// root directory that is also a module of an outer crate (a `[[bin]]` inside the
+// library's source tree) passes the limit on to that crate's root.
+function rustClimbLimit(file, crateRoots, repoPath) {
+  const dirs = [...crateRoots]
+    .map(dirnameOf)
+    .filter((dir) => dir === "" || file.startsWith(`${dir}/`))
+    .toSorted((a, b) => b.length - a.length);
+  const isModule = (dir) =>
+    dir !== "" &&
+    (existsSync(join(repoPath, dir, "mod.rs")) || existsSync(join(repoPath, `${dir}.rs`)));
+  return dirs.find((dir, i) => i === dirs.length - 1 || !isModule(dir)) ?? null;
+}
+
 // The directory and remaining segments of a `self::`/`super::` path: each
 // leading `super` goes up one module. Null when the path climbs past the crate
-// root. The outermost root bounds the climb, because a `[[bin]]` root can sit
-// inside the library's source tree.
-function rustRelativeModule(path, file, crateRoots) {
+// root.
+function rustRelativeModule(path, file, crateRoots, repoPath) {
   let base = rustModuleBaseDir(file, crateRoots);
   let next = path[0] === "self" ? 1 : 0;
-  let top = null;
-  for (const root of crateRoots) {
-    const dir = dirnameOf(root);
-    const inside = dir === "" || file.startsWith(`${dir}/`);
-    if (inside && (top === null || dir.length < top.length)) top = dir;
-  }
+  const top = rustClimbLimit(file, crateRoots, repoPath);
   for (; path[next] === "super"; next++) {
     if (crateRoots.has(toPosix(file)) || base === "" || base === top) return null;
     base = dirnameOf(base);
@@ -805,6 +813,26 @@ function expandRustUseTree(tree, prefix, out, depth = 0) {
   }
 }
 
+// Tells whether a position lies inside a `mod name { … }` block. Positions must
+// be asked in ascending order, which keeps the walk linear.
+function rustInlineModTracker(source) {
+  const braces = source.matchAll(/(\bmod\s+(?:r#)?\w+\s*\{)|[{}]/g);
+  let next = braces.next();
+  const open = [];
+  let mods = 0;
+  return (position) => {
+    for (; !next.done && next.value.index < position; next = braces.next()) {
+      if (next.value[0] === "}") mods -= open.pop() ? 1 : 0;
+      else {
+        const isMod = next.value[1] !== undefined;
+        open.push(isMod);
+        mods += isMod ? 1 : 0;
+      }
+    }
+    return mods > 0;
+  };
+}
+
 // The `use` statements of a file. Comments and literals are masked first, then
 // each tree runs to the first `;` before the next statement starts, which keeps
 // the whole parse linear.
@@ -813,8 +841,10 @@ const RUST_USE_RE = /^[\t ]*(?:pub(?:\s*\([^()]*\))?\s+)?use\s+/gm;
 function rustUsePaths(content) {
   const source = maskRustCommentsAndStrings(content);
   const starts = [...source.matchAll(RUST_USE_RE)];
+  const inInlineMod = rustInlineModTracker(source);
   const out = [];
   for (let i = 0; i < starts.length; i++) {
+    const first = out.length;
     const statement = source.slice(
       starts[i].index + starts[i][0].length,
       starts[i + 1]?.index ?? source.length,
@@ -823,6 +853,8 @@ function rustUsePaths(content) {
     if (end < 0) continue;
     // Collapsing whitespace keeps the alias pattern below linear.
     expandRustUseTree(statement.slice(0, end).replace(/\s+/g, " ").trim(), [], out);
+    if (!inInlineMod(starts[i].index)) continue;
+    for (let j = first; j < out.length; j++) out[j].inInlineMod = true;
   }
   return out;
 }
@@ -985,7 +1017,10 @@ function parseImports(filePath, ecosystem, ctx) {
       if (!desc.importSyntax[head]) continue;
       for (const path of paths) {
         if (path[0] !== head) continue;
-        const resolved = rustRelativeModule(path, filePath, ctx.crateRoots);
+        // Inside an inline `mod` block the first `super` is the file's own
+        // module, so only the single leading `super::` is resolved there.
+        if (path.inInlineMod && path[1] === "super") continue;
+        const resolved = rustRelativeModule(path, filePath, ctx.crateRoots, ctx.repoPath);
         if (!resolved) continue;
         for (const t of resolveRustPath(resolved.base, resolved.segs, ctx.repoPath))
           add(t, `use-${head}`);
