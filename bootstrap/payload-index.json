@@ -1664,8 +1664,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/api/extractor.mjs",
-        "sha256": "02a51d4707dbf16ced9214364dd815ed1320022417ff668395e72f58fe53986f",
-        "bytes": 53033,
+        "sha256": "ceb17b313b03ff2d2d93991affbea15ad3fe8c94bed29d859198ad320cac79f5",
+        "bytes": 60721,
         "mode": "0644"
       },
       {
@@ -1678,6 +1678,12 @@
         "path": "payload/skills/csm-scan/lib/scan/deep/api/scanner.mjs",
         "sha256": "d9aab4411af037227836319bddc8060cc72d26a767ee027accf2ec5f347eedc7",
         "bytes": 7161,
+        "mode": "0644"
+      },
+      {
+        "path": "payload/skills/csm-scan/lib/scan/deep/api/yaml-outline.mjs",
+        "sha256": "2ba1100de624ddd1059cf9440bf69f3bacb5d1569db12a31370124783cbbf7c4",
+        "bytes": 7935,
         "mode": "0644"
       },
       {
