@@ -5,9 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { execFileSync, spawn as defaultSpawn } from "node:child_process";
-import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { digest, parseJson } from "../../lib/schema-runtime/index.mjs";
+import { scrubChildEnv } from "../../csm-orchestrate/lib/env-scrub.mjs";
 
 // Agent-session executor for instruction-led csm-build dispatch (P3a).
 //
@@ -24,6 +26,11 @@ import { digest, parseJson } from "../../lib/schema-runtime/index.mjs";
 const EXEC_ENV = "CSM_AGENT_SESSION_EXEC";
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
+// How long a child may keep running after its output file is complete, and how
+// long to wait for a killed child to be reaped.
+const DEFAULT_EXIT_GRACE_MS = 30_000;
+const REAP_TIMEOUT_MS = 5000;
+const MAX_SLUG_LENGTH = 60;
 // Hard cap on internal auto-resumes (T007): a timeout can be retried at most
 // this many times before the result is returned as a resumable failure. The
 // loop is OFF unless `autoResume` is explicitly enabled, so a default run is
@@ -98,6 +105,7 @@ function normalizeOptions(options = {}) {
     parentDir = null,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    exitGraceMs = DEFAULT_EXIT_GRACE_MS,
     autoResume = false,
     resumeGuard = null,
     maxResumeAttempts = DEFAULT_MAX_RESUME_ATTEMPTS,
@@ -139,6 +147,11 @@ function normalizeOptions(options = {}) {
     Number.isFinite(pollIntervalMs) && pollIntervalMs > 0,
     "must be a positive number of milliseconds",
   );
+  assertOptions(
+    "exitGraceMs",
+    Number.isFinite(exitGraceMs) && exitGraceMs >= 0,
+    "must be a non-negative number of milliseconds",
+  );
   assertOptions("autoResume", typeof autoResume === "boolean", "must be a boolean");
   assertOptions(
     "resumeGuard",
@@ -167,6 +180,7 @@ function normalizeOptions(options = {}) {
     parentDir: parentDir ? path.resolve(parentDir) : null,
     timeoutMs,
     pollIntervalMs,
+    exitGraceMs,
     autoResume,
     resumeGuard: resumeGuard ?? null,
     maxResumeAttempts,
@@ -174,34 +188,11 @@ function normalizeOptions(options = {}) {
   });
 }
 
-// T018: the tier-1 child inherits the host environment; scrub credential-shaped
-// keys so a compromised worker cannot read deployment secrets. Explicit
-// config.env values are merged after the scrub and remain the caller's choice.
-const SENSITIVE_ENV_PATTERNS = Object.freeze([
-  /^GITHUB_TOKEN$/,
-  /^GH_TOKEN$/,
-  /^NPM_TOKEN$/,
-  /^AWS_/,
-  /_TOKEN$/,
-  /_KEY$/,
-  /_PASSWORD$/,
-  /_PASSWD$/,
-  /_SECRET$/,
-  /^SSH_AUTH_SOCK$/,
-  /^HTTPS?_PROXY$/i,
-  /^ALL_PROXY$/i,
-  /^NO_PROXY$/i,
-]);
-
-export function scrubChildEnv(base = process.env) {
-  const env = {};
-  for (const [key, value] of Object.entries(base ?? {})) {
-    if (value === undefined) continue;
-    if (SENSITIVE_ENV_PATTERNS.some((pattern) => pattern.test(key))) continue;
-    env[key] = value;
-  }
-  return env;
-}
+// T018: the tier-1 child inherits the host environment; scrubChildEnv removes
+// credential-shaped keys so a compromised worker cannot read deployment secrets.
+// Explicit config.env values are merged after the scrub and remain the caller's
+// choice.
+export { scrubChildEnv };
 
 export function isGitWorktree(dir) {
   if (typeof dir !== "string" || dir.length === 0) return false;
@@ -263,10 +254,12 @@ function deriveSlug(request) {
     .toString()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
+    .replace(/^-+|-+$/g, "");
   if (slug === "") return "csm-build-session";
-  return slug;
+  if (slug.length <= MAX_SLUG_LENGTH) return slug;
+  // A bare prefix would give different goals the same worktree.
+  const suffix = digest(slug).slice(-8);
+  return `${slug.slice(0, MAX_SLUG_LENGTH - suffix.length - 1)}-${suffix}`;
 }
 
 function runToCompletion(spawnFn, file, args, options, timeoutMs = 60_000) {
@@ -321,56 +314,123 @@ function launch(spawnFn, file, args, cwd, env) {
   return { child, output };
 }
 
-async function waitForSessionOutput({ child, outputPath, timeoutMs, pollIntervalMs, signal }) {
+function isCompleteJson(file) {
+  try {
+    parseJson(fs.readFileSync(file, "utf8"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function processGroupAlive(child) {
+  if (typeof child.pid !== "number") return false;
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Waits for the session to finish: a complete output file from a child that has
+// exited (or outlived the exit grace). The child's process group is killed and
+// the child reaped before this returns, so nothing keeps writing to the worktree.
+async function waitForSessionOutput({
+  child,
+  outputPath,
+  timeoutMs,
+  pollIntervalMs,
+  exitGraceMs,
+  signal,
+}) {
   let spawnError = null;
-  let closed = false;
+  let exited = false;
   let exitCode = null;
-  let notifyClosed;
-  const closedPromise = new Promise((resolve) => {
-    notifyClosed = resolve;
+  let notifyExited;
+  const exitedPromise = new Promise((resolve) => {
+    notifyExited = resolve;
   });
+  const onExit = (code) => {
+    if (exited) return;
+    exited = true;
+    exitCode = code;
+    notifyExited();
+  };
   child.on("error", (error) => {
     spawnError = error;
   });
-  child.on("close", (code) => {
-    closed = true;
-    exitCode = code;
-    notifyClosed();
-  });
+  // "exit" rather than only "close": a descendant holding the pipes open must
+  // not hide that the agent itself has finished.
+  child.on("exit", onExit);
+  child.on("close", onExit);
   const deadline = Date.now() + timeoutMs;
-  const kill = (sig) => {
-    killTree(child, sig);
+  let completeSince = null;
+  const pause = () => {
+    const now = Date.now();
+    const graceEnd = completeSince === null ? deadline : completeSince + exitGraceMs;
+    return sleep(Math.max(1, Math.min(pollIntervalMs, deadline - now, graceEnd - now)));
   };
-  const timer = setTimeout(() => kill("SIGTERM"), timeoutMs);
-  if (typeof timer.unref === "function") timer.unref();
-  try {
+  const wait = async () => {
     while (Date.now() < deadline) {
-      if (signal?.aborted) {
-        kill("SIGKILL");
-        return { status: "aborted" };
+      if (signal?.aborted) return { status: "aborted" };
+      if (spawnError) return { status: "spawn-error", error: spawnError };
+      const written = fs.existsSync(outputPath);
+      const complete = written && isCompleteJson(outputPath);
+      if (complete) {
+        completeSince ??= Date.now();
+        if (exited || Date.now() - completeSince >= exitGraceMs) return { status: "found" };
       }
-      if (fs.existsSync(outputPath)) return { status: "found" };
-      if (spawnError) {
-        kill("SIGKILL");
-        return { status: "spawn-error", error: spawnError };
-      }
-      if (closed) {
-        if (exitCode !== 0) return { status: "exit-failure", code: exitCode };
+      if (exited) {
+        // Nothing left that could finish the file: report what is there.
+        if (written && !processGroupAlive(child)) return { status: "found" };
+        if (!written && exitCode !== 0) return { status: "exit-failure", code: exitCode };
         // A clean exit that wrote nothing yet gets plain cadence polling from
-        // here (no close-wakeup race, which would busy-spin once resolved).
-        await sleep(Math.min(pollIntervalMs, Math.max(1, deadline - Date.now())));
+        // here (no exit-wakeup race, which would busy-spin once resolved).
+        await pause();
         continue;
       }
-      await Promise.race([
-        sleep(Math.min(pollIntervalMs, Math.max(1, deadline - Date.now()))),
-        closedPromise,
-      ]);
+      await Promise.race([pause(), exitedPromise]);
     }
-    kill("SIGKILL");
-    return { status: "timeout" };
+    return isCompleteJson(outputPath) ? { status: "found" } : { status: "timeout" };
+  };
+  try {
+    return await wait();
   } finally {
-    clearTimeout(timer);
+    killTree(child, "SIGKILL");
+    if (!exited && !spawnError && typeof child.pid === "number")
+      await Promise.race([exitedPromise, sleep(REAP_TIMEOUT_MS)]);
+    child.stdout?.destroy?.();
+    child.stderr?.destroy?.();
   }
+}
+
+function gitValue(cwd, args) {
+  const env = { ...process.env };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete env[key];
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function commonGitDir(cwd) {
+  const dir = gitValue(cwd, ["rev-parse", "--git-common-dir"]);
+  return dir === null ? null : fs.realpathSync(path.resolve(cwd, dir));
+}
+
+function assertOwnedWorktree(worktree, repoRoot, branch) {
+  const own = commonGitDir(worktree);
+  if (own === null || own !== commonGitDir(repoRoot))
+    throw new Error(`existing ${worktree} is not a worktree of ${repoRoot}`);
+  if (gitValue(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]) !== branch)
+    throw new Error(`existing ${worktree} is not on branch ${branch}`);
 }
 
 async function ensureWorktree(config, request) {
@@ -387,14 +447,20 @@ async function ensureWorktree(config, request) {
     parentDir = config.parentDir ?? DEFAULT_WT_BASE;
     worktree = path.join(parentDir, slug);
   }
-  if (isGitWorktree(worktree)) return worktree;
-  const repoRoot = config.repoRoot ?? gitTopLevel(process.cwd());
+  const repoRoot = () => config.repoRoot ?? gitTopLevel(process.cwd());
+  if (isGitWorktree(worktree)) {
+    // An explicit worktreeRoot is the caller's choice; a derived path must not
+    // silently adopt whatever happens to be there.
+    if (!explicit) assertOwnedWorktree(worktree, repoRoot(), `wt/${slug}`);
+    return worktree;
+  }
+  const root = repoRoot();
   const env = { ...scrubChildEnv(process.env), ...config.env };
   const outcome = await runToCompletion(
     config.spawn,
     process.execPath,
-    [config.wtSessionScript, "create", slug, "--root", repoRoot, "--dir", parentDir, "--no-setup"],
-    { cwd: repoRoot, env },
+    [config.wtSessionScript, "create", slug, "--root", root, "--dir", parentDir, "--no-setup"],
+    { cwd: root, env },
   );
   if (outcome.code !== 0)
     throw new Error(
@@ -493,8 +559,8 @@ function buildPrompt({
     "",
     "Requirements for the child output file:",
     "- Echo the envelope identity fields (invocationId/parentRunId/childRunId/phaseId/",
-    "  edgeId/skill) and the inputSchemaDigest/outputSchemaDigest VERBATIM from the",
-    "  envelope at the path above. These are mandatory.",
+    "  edgeId/skill) inside `requestIdentity`, and inputSchemaDigest/outputSchemaDigest",
+    "  at the top level, VERBATIM from the envelope at the path above. These are mandatory.",
     "- `attempt` must equal the attempt value listed above.",
     '- Set `status` to "completed". Put the durable build output under `output`.',
     "- `requestIdentity.digest` and `outputDigest` may be omitted (the orchestrator",
@@ -511,9 +577,15 @@ function validateChildResult(request, child) {
   const identity = identityOf(request);
   if (!child || typeof child !== "object" || Array.isArray(child))
     return "child output is not an object";
-  for (const field of IDENTITY_FIELDS)
-    if (child[field] !== identity[field])
+  // Identity may be echoed under requestIdentity (the prompted shape) or at the
+  // top level; every value given must match and each field must appear once.
+  for (const field of IDENTITY_FIELDS) {
+    const claims = [child[field], child.requestIdentity?.[field]].filter(
+      (value) => value !== undefined,
+    );
+    if (claims.length === 0 || claims.some((value) => value !== identity[field]))
       return `child output ${field} does not match the handoff identity`;
+  }
   if (child.inputSchemaDigest !== request.inputSchemaDigest)
     return "child output inputSchemaDigest does not match the handoff";
   if (child.outputSchemaDigest !== request.outputSchemaDigest)
@@ -545,6 +617,9 @@ function completedResult(request, child) {
 }
 
 async function runAgentSession(config, request, layout) {
+  // Nothing written before this attempt may stand in for its outcome.
+  await rm(layout.childOutputPath, { force: true });
+  await rm(layout.durableOutputPath, { force: true });
   const { child, output } = launch(
     config.spawn,
     config.agentCli,
@@ -564,6 +639,7 @@ async function runAgentSession(config, request, layout) {
     outputPath: layout.childOutputPath,
     timeoutMs: config.timeoutMs,
     pollIntervalMs: config.pollIntervalMs,
+    exitGraceMs: config.exitGraceMs,
     signal: request.signal,
   });
   if (outcome.status === "aborted")
@@ -600,7 +676,9 @@ async function runAgentSession(config, request, layout) {
     });
   let childResult;
   try {
-    childResult = parseJson(await readFile(layout.childOutputPath, "utf8"));
+    const text = await readFile(layout.childOutputPath, "utf8");
+    await rename(layout.childOutputPath, layout.durableOutputPath);
+    childResult = parseJson(text);
   } catch (error) {
     return failedResult(request, {
       class: "runtime",
@@ -706,7 +784,10 @@ async function execute(config, request) {
     worktree,
     evidenceDir,
     envelopePath: path.join(evidenceDir, "handoff-envelope.json"),
-    childOutputPath: path.join(evidenceDir, "child-output.json"),
+    // Unique per session, so a writer left over from an earlier one is ignored.
+    // The output is then kept at the durable child-output.json path.
+    childOutputPath: path.join(evidenceDir, `child-output.${randomUUID()}.json`),
+    durableOutputPath: path.join(evidenceDir, "child-output.json"),
     promptPath: path.join(evidenceDir, "session-prompt.md"),
   };
   try {
