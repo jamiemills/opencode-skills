@@ -1268,7 +1268,7 @@ export function createEgressBrokerRelayServer({
         connections: peers,
         authToken,
         idle: async () => {
-          while (unanswered.size > 0) await Promise.allSettled([...unanswered]);
+          while (unanswered.size > 0) await Promise.allSettled(unanswered);
         },
         // Open connections are dropped: `server.close` alone would wait for a
         // peer that never hangs up.

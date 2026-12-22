@@ -114,13 +114,14 @@ test("B-10: a worker whose parent is killed outright ends its own group", async 
   await gone(pids);
 });
 
+const listeners = () =>
+  ["SIGINT", "SIGTERM", "SIGHUP", "exit"].map((name) => process.listenerCount(name));
+
 test("B-10: signal handlers are removed when the worker ends", async () => {
-  const count = () =>
-    ["SIGINT", "SIGTERM", "SIGHUP", "exit"].map((name) => process.listenerCount(name));
-  const before = count();
+  const before = listeners();
   const adapter = createThinWorkerAdapter({ workerScript });
   await Promise.all([adapter.invoke({}), adapter.invoke({})]);
-  assert.deepEqual(count(), before);
+  assert.deepEqual(listeners(), before);
 });
 
 test("X-Ba-2: the remaining credential names are scrubbed", () => {

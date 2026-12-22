@@ -562,7 +562,7 @@ function trackListener(listener) {
       closed = true;
       const idle = async () => {
         await relayIdle?.();
-        while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+        while (inFlight.size > 0) await Promise.allSettled(inFlight);
       };
       if (await settlesWithin(idle(), boundMs)) return;
       abortInFlight.abort();
