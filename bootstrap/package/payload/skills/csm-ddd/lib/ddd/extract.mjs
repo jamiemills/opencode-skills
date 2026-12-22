@@ -115,11 +115,31 @@ function collectSignals(rel, text) {
     signals.push({ kind: "integration-url", key: redactText(m[0]), locator: "url" });
   const imports =
     /(?:from\s+["']([^"']+)["']|import\s+[^"']*["']([^"']+)["']|(?:import|from)\s+([\w.]+)\s+import)/g;
-  for (const m of text.matchAll(imports)) {
-    const target = m[1] ?? m[2] ?? m[3];
+  const targets = rel.endsWith(".go")
+    ? goImports(text)
+    : [...text.matchAll(imports)].map((m) => m[1] ?? m[2] ?? m[3]);
+  for (const target of targets) {
     if (target) signals.push({ kind: "consumer-import", key: target, locator: `import:${target}` });
   }
   return signals.map((signal) => ({ ...signal, path: rel }));
+}
+
+// Go imports: `import "a"`, or a parenthesised block with one path per spec,
+// optionally named (`alias`, `.` or `_`). Comments may hold quotes or parentheses.
+function goImports(text) {
+  const targets = [];
+  for (const head of text.matchAll(
+    /^[ \t]*import[ \t]*(\(|(?:[\w.]+[ \t]+)?["`]([^"`\n]+)["`])/gm,
+  )) {
+    if (head[1] !== "(") {
+      targets.push(head[2]);
+      continue;
+    }
+    const token = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|["`]([^"`\n]*)["`]|(\))/g;
+    token.lastIndex = head.index + head[0].length;
+    for (let m = token.exec(text); m && !m[2]; m = token.exec(text)) if (m[1]) targets.push(m[1]);
+  }
+  return targets;
 }
 
 async function loadNorms(root, normsPath, claims, evidence, makeClaim) {

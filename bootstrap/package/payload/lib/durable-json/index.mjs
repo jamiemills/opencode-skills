@@ -315,12 +315,15 @@ async function publishOwner(path, token) {
 async function inspectLock(path, staleMs) {
   const info = await lstat(path, { bigint: true }).catch(() => null);
   if (!info) return null;
-  if (!info.isFile()) return { stale: false };
+  // A holder that cannot be read is still identified, so that a queue behind it
+  // can tell it has not changed.
+  const unreadable = () => ({ stale: false, identity: lockIdentity(info, "") });
+  if (!info.isFile()) return unreadable();
   let bytes;
   try {
     bytes = await readDurableBytes(path);
   } catch (error) {
-    return error.code === "ENOENT" ? null : { stale: false };
+    return error.code === "ENOENT" ? null : unreadable();
   }
   let owner = null;
   try {

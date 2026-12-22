@@ -114,6 +114,12 @@ function recordIdentity(record) {
   return null;
 }
 
+// The media type of the record itself. Browse evidence's `contentType` is that
+// of the file it describes.
+function recordContentType(record) {
+  return record.schema === "csm-browse-evidence/1" ? undefined : record.contentType;
+}
+
 function recordOwner(record) {
   return record?.artifact?.owner ?? record?.owner ?? record?.provenance?.producer ?? null;
 }
@@ -263,6 +269,14 @@ export function createArtifactResolver({
   const allowLegacy = migrationMode === true || compatibilityMode === true;
   const limits = resolverLimits(limitOverrides);
 
+  // Browse evidence declares the digest and size of the file it describes; both
+  // are checked against that file, read under the same containment rules.
+  async function evidenceMatches(record) {
+    const evidence = relativePath(rootPath, record.path);
+    const { bytes } = await readStable(rootPath, evidence.absolute, limits.maxPerFileBytes);
+    return bytes.length === record.bytes && digestBytes(bytes) === record.digest;
+  }
+
   async function resolveArtifact(
     path,
     {
@@ -383,6 +397,10 @@ export function createArtifactResolver({
               errors: taxonomy.errors,
             },
           );
+        if (record.schema === "csm-browse-evidence/1" && !(await evidenceMatches(record)))
+          return error("digest-mismatch", "evidence file does not match the declared digest", {
+            path,
+          });
         if (
           expectedSourceDigest &&
           recordSourceDigest(record, legacyResolution) !== expectedSourceDigest
@@ -423,8 +441,8 @@ export function createArtifactResolver({
         });
       if (
         extension === ".json" &&
-        validated[0].contentType !== undefined &&
-        validated[0].contentType !== "application/json"
+        recordContentType(validated[0]) !== undefined &&
+        recordContentType(validated[0]) !== "application/json"
       )
         throw error(
           "content-type-mismatch",
@@ -434,7 +452,8 @@ export function createArtifactResolver({
         extension === ".jsonl" &&
         validated.some(
           (record) =>
-            record.contentType !== undefined && record.contentType !== "application/jsonl",
+            recordContentType(record) !== undefined &&
+            recordContentType(record) !== "application/jsonl",
         )
       )
         throw error(

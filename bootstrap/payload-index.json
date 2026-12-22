@@ -42,8 +42,8 @@
       },
       {
         "path": "payload/skills/csm-build/SKILL.md",
-        "sha256": "1380b63fc817052682bdc18618431b9dc88b024861ab3e95b8955d35ae97b0dd",
-        "bytes": 44013,
+        "sha256": "69cd5a485fd0280481dba79eea02181bb8b59bf77ae10aa0a0bde29dfedcfec5",
+        "bytes": 44156,
         "mode": "0644"
       },
       {
@@ -494,14 +494,14 @@
       },
       {
         "path": "payload/skills/csm-build/lib/loop-guard.mjs",
-        "sha256": "7f608ace58ccf5e384a5b48bfce4b408a2a2d78ef5f7105b5db8238ded5d9266",
-        "bytes": 17008,
+        "sha256": "d31136a150922990235bc52052bf71504c60daf93c9301ed457ba62911ecc3b7",
+        "bytes": 18971,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-build/lib/state.mjs",
-        "sha256": "6c70fe3ef76ba6e392916962148a9fbcd4bcd673c0c19cbe8d7bda203718d9ef",
-        "bytes": 21715,
+        "sha256": "97aa29f98ea9f5f63e699d1fe5c32056e66911f9867a64b54d69a0a71a7d7117",
+        "bytes": 21940,
         "mode": "0644"
       },
       {
@@ -554,8 +554,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/extract.mjs",
-        "sha256": "5188df2786bdfb0701a511295c7f01bdb0f7229c6211251f408fd134fdee771b",
-        "bytes": 18093,
+        "sha256": "6f74b265b8eeb87a90dfd16864b01e7da5a897362c39169a1b219b5a5aa1e0b3",
+        "bytes": 18820,
         "mode": "0644"
       },
       {
@@ -572,8 +572,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "065ca0a89ce84f7ce3ce5ba5a31e6d23e3bb7a7dd2772056f8274514f75b1f1e",
-        "bytes": 5393,
+        "sha256": "3d697092ca0a724ebbf5defa167f7766512d42dedf66020b528896ae91c0db8b",
+        "bytes": 5614,
         "mode": "0644"
       },
       {
@@ -788,7 +788,7 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/capabilities.json",
-        "sha256": "b7a9d8ea25c1eb6df56e90f7f86ab876a52c638bf9a1ba72079d4956a2dc81e9",
+        "sha256": "fe044f8c560b55cf3b213aba365a805db762a00ebc850f7f6bea2bf0efa2016b",
         "bytes": 26286,
         "mode": "0644"
       },
@@ -1472,14 +1472,14 @@
       },
       {
         "path": "payload/skills/csm-plan/lib/loop-evaluator.mjs",
-        "sha256": "18616cc8758317a4df9f435633467b24d30ef70aa0a0a4019d904f190a2812dc",
-        "bytes": 23533,
+        "sha256": "86df9a47b3493dbc3c387a6a2d5a3f00f3eaeb3604abe2ead25fd8e65dcb87cb",
+        "bytes": 23709,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-plan/lib/plan.mjs",
-        "sha256": "a12fb3cee815bd32cddde7c5ba0d5ab2a6621e3de1a8307144a3232865d81011",
-        "bytes": 38093,
+        "sha256": "38436d305e4e5c157ce26fefda6393c597ffb7cbb5326c3b0c393262207b5f2c",
+        "bytes": 38909,
         "mode": "0644"
       },
       {
@@ -2357,8 +2357,8 @@
       },
       {
         "path": "payload/lib/artifact-resolver/index.mjs",
-        "sha256": "2dc1c102504e23a64a6af248f36ebdf39bfbbc23eb289fd2be0bd418ae14822b",
-        "bytes": 26976,
+        "sha256": "36747c15d2a62ce032326accdb788857a6711b68a21753f89bd9adf6b23d5625",
+        "bytes": 27906,
         "mode": "0644"
       },
       {
@@ -2375,14 +2375,14 @@
       },
       {
         "path": "payload/lib/digest-taxonomy/index.mjs",
-        "sha256": "65ebbd2ec9b68625a38f8347d8507ca3ae02641239e42649ff3b3c5cc3d0ea1c",
-        "bytes": 3586,
+        "sha256": "8a48ea24f9b4c32122b4ae3b41bbb9d87385d7aca28a216a8e08bc6b2e3091bf",
+        "bytes": 3951,
         "mode": "0644"
       },
       {
         "path": "payload/lib/durable-json/index.mjs",
-        "sha256": "d383a377c107e38578990b0f891fddcdd366df52b7c5ab818e75134474cbad39",
-        "bytes": 19170,
+        "sha256": "58192464a3a89429a9f4d24d6255f1974deabd244db56678a32c7ef1629f5350",
+        "bytes": 19358,
         "mode": "0644"
       },
       {
@@ -2393,8 +2393,8 @@
       },
       {
         "path": "payload/lib/publication/index.mjs",
-        "sha256": "6d26658138cbd919ece4618d3a2a4cc3b003609a7e6fe038c04bace24c00cafe",
-        "bytes": 25335,
+        "sha256": "2605e470ec881353f24460854c3d754dbcbc1c0145abad8b0fa25248e7239b1a",
+        "bytes": 27095,
         "mode": "0644"
       },
       {

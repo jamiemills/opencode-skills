@@ -421,7 +421,7 @@ authority.
    Exit `0` means no outstanding work remains; exit `2` means work remains —
    an open task, a non-empty `Control.activeTasks`, or a non-terminal lifecycle
    — and the loop must continue or recover. The guard is status-only and fails
-   closed: unreadable or malformed records are treated as not-done. `completeBuild`
+   closed: unreadable or malformed records are treated as not-done. For a build-state record, `--plan` must be its own source plan (matched by plan path, `sourcePlan` or `runId`) with a non-empty `tasks` array. `completeBuild`
    runs the same guard, so the veto does not depend on the model obeying a verdict.
 
 When the evaluator returns `continue` and the guard exits `2`, continue the cycle
