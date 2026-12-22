@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { enumerate } from "./shared/enum.mjs";
 import { readManifest } from "./shared/manifest.mjs";
 import { detectEcosystems } from "./shared/ecosystem.mjs";
 import { commandBroker } from "./shared/command.mjs";
+import { readBoundedFile } from "./shared/reads.mjs";
 
 function safeReporter(reporter) {
   return typeof reporter === "function" ? reporter : console.log;
@@ -80,28 +80,53 @@ function basenameOf(repoPath) {
   return norm.split("/").pop() || String(repoPath);
 }
 
+// True when `repoPath` or an ancestor carries git metadata.
+function hasGitMetadata(repoPath) {
+  for (let dir = resolve(repoPath); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
 export async function survey(repoPath, broker = commandBroker, reporter = console.log) {
   safeReporter(reporter)("  [SURVEY] Scanning <redacted-path>...");
+  const warn = (message) => safeReporter(reporter)(`  [SURVEY] WARNING: ${message}`);
 
-  const { files, extCounts, totalFiles, totalBytes, gitTracked } = await enumerate(
+  const { files, extCounts, totalFiles, totalBytes, gitTracked, incomplete } = await enumerate(
     repoPath,
     broker,
   );
+  if (incomplete) warn("some entries could not be read; the file list is incomplete");
   const languageScores = scoreLanguages(files);
   const languages = detectFromScores(languageScores);
 
   const manifest = readManifest(repoPath);
+  if (manifest.skipped) {
+    warn(
+      `manifest not read (too large, not a regular file, or outside the repository): ${manifest.skipped.join(", ")}`,
+    );
+  }
   const ecosystems = detectEcosystems({ languages, languageScores }, manifest);
 
   let gitRoot = repoPath;
   let isGit = false;
+  let gitFailed = false;
   try {
     const result = await broker.execute("git:rev-parse-toplevel", { cwd: repoPath });
     if (result.ok) {
       gitRoot = result.stdout.trim();
       isGit = true;
+    } else {
+      gitFailed = !/not a (?:git )?repository/i.test(result.stderr);
     }
-  } catch {}
+  } catch {
+    gitFailed = true;
+  }
+  if (gitFailed) {
+    // A broken or missing git is not evidence that this is no git repository.
+    isGit = hasGitMetadata(repoPath);
+    warn("git failed or is unavailable; git facts are incomplete");
+  }
 
   let name = basenameOf(repoPath);
   let description = "";
@@ -109,7 +134,9 @@ export async function survey(repoPath, broker = commandBroker, reporter = consol
   if (manifest.description) description = manifest.description;
   if (!manifest.name) {
     try {
-      const pkg = JSON.parse(await readFile(join(repoPath, "package.json"), "utf-8"));
+      const pkg = JSON.parse(
+        readBoundedFile(join(repoPath, "package.json"), { containmentRoot: repoPath }),
+      );
       if (pkg.name) name = pkg.name;
       if (!description && pkg.description) description = pkg.description;
     } catch {}
@@ -133,6 +160,12 @@ export async function survey(repoPath, broker = commandBroker, reporter = consol
     ecosystems,
     manifest,
   };
+  if (incomplete) overview.enumerationIncomplete = true;
+  if (gitFailed) overview.gitError = true;
+  if (gitTracked && !gitTracked.available) {
+    overview.gitTrackedUnavailable = gitTracked.truncated ? "truncated" : "failed";
+    warn(`the git-tracked file list is unavailable (${overview.gitTrackedUnavailable})`);
+  }
   if (gitTracked && gitTracked.available) {
     overview.gitTrackedTotalFiles = gitTracked.totalFiles;
     overview.gitTrackedExtCounts = gitTracked.extCounts;

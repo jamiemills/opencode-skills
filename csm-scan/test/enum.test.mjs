@@ -128,8 +128,8 @@ test("enumerate reports both rg-scoped and git-tracked scopes on a real git repo
       "hidden paths must be excluded from the rg-scoped scope",
     );
     assert.ok(
-      !result.files.includes("tracked-but-ignored.toml"),
-      "gitignored paths must be excluded from the rg-scoped scope",
+      result.files.includes("tracked-but-ignored.toml"),
+      "a git-tracked file must stay in scope even when .gitignore matches it (F-10)",
     );
 
     assert.ok(

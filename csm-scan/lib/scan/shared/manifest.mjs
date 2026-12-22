@@ -5,26 +5,46 @@
 // ESM only. Zero npm deps. Builtins only.
 // Read-only with respect to the scanned repo.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { deepFreeze } from "../contracts/evidence.mjs";
 import { createProviderResult } from "../providers/base.mjs";
 import { descriptorFor } from "./ecosystem.mjs";
 import { parseToml } from "./parse.mjs";
+import { readBoundedFile } from "./reads.mjs";
 import { expandRepositoryDirectoryPatterns } from "./glob.mjs";
 import { parseJson } from "../../../../lib/schema-runtime/index.mjs";
 
-function readJSON(path) {
+const MANIFEST_BYTE_LIMIT = 4 * 1024 * 1024;
+
+// A manifest is untrusted input: only a regular file of bounded size that
+// resolves inside the repository is opened (F-03, F-07). A refused file that
+// exists is recorded in `skipped`.
+function readManifestText(repoPath, relPath, skipped) {
+  const path = join(repoPath, relPath);
+  const text = readBoundedFile(path, {
+    byteLimit: MANIFEST_BYTE_LIMIT,
+    containmentRoot: repoPath,
+  });
+  if (text === null && lstatSync(path, { throwIfNoEntry: false })) skipped.add(relPath);
+  return text;
+}
+
+function readJSON(repoPath, relPath, skipped) {
+  const text = readManifestText(repoPath, relPath, skipped);
+  if (text === null) return null;
   try {
-    return parseJson(readFileSync(path, "utf-8"));
+    return parseJson(text);
   } catch {
     return null;
   }
 }
 
-function readToml(path) {
+function readToml(repoPath, relPath, skipped) {
+  const text = readManifestText(repoPath, relPath, skipped);
+  if (text === null) return null;
   try {
-    return parseToml(readFileSync(path, "utf-8"));
+    return parseToml(text);
   } catch {
     return null;
   }
@@ -69,6 +89,7 @@ function empty() {
  */
 export function readManifest(repoPath) {
   const result = empty();
+  const skipped = new Set();
 
   const hasPyproject = existsSync(join(repoPath, "pyproject.toml"));
   const hasSetupPy = existsSync(join(repoPath, "setup.py"));
@@ -82,7 +103,7 @@ export function readManifest(repoPath) {
 
   // Python: priority 1 (highest)
   if (hasPyproject) {
-    const pp = readToml(join(repoPath, "pyproject.toml"));
+    const pp = readToml(repoPath, "pyproject.toml", skipped);
     if (pp) {
       if (!result.ecosystems.includes("python")) result.ecosystems.push("python");
       applyPyproject(result, pp);
@@ -93,15 +114,15 @@ export function readManifest(repoPath) {
 
   // Requirements / constraints files (read whenever present, even alongside
   // pyproject). Never throw on a malformed line — skip silently.
-  if (hasRequirementsTxt)
-    parseRequirementsFile(join(repoPath, "requirements.txt"), result.dependencies);
-  if (hasRequirementsDev)
-    parseRequirementsFile(join(repoPath, "requirements-dev.txt"), result.devDependencies);
-  if (hasConstraints) parseRequirementsFile(join(repoPath, "constraints.txt"), result.dependencies);
+  const requirements = (relPath, target) =>
+    parseRequirementsFile(readManifestText(repoPath, relPath, skipped), target);
+  if (hasRequirementsTxt) requirements("requirements.txt", result.dependencies);
+  if (hasRequirementsDev) requirements("requirements-dev.txt", result.devDependencies);
+  if (hasConstraints) requirements("constraints.txt", result.dependencies);
 
   // JS/TS: priority 2
   if (hasPackageJson) {
-    const pkg = readJSON(join(repoPath, "package.json"));
+    const pkg = readJSON(repoPath, "package.json", skipped);
     if (pkg) {
       const isTS = detectTypeScript(pkg, hasTsConfig);
       if (!result.ecosystems.includes(isTS ? "typescript" : "javascript")) {
@@ -113,13 +134,14 @@ export function readManifest(repoPath) {
 
   // Rust: priority 3
   if (hasCargo) {
-    const cargo = readToml(join(repoPath, "Cargo.toml"));
+    const cargo = readToml(repoPath, "Cargo.toml", skipped);
     if (cargo) {
       if (!result.ecosystems.includes("rust")) result.ecosystems.push("rust");
-      applyCargo(result, cargo, repoPath);
+      applyCargo(result, cargo, repoPath, skipped);
     }
   }
 
+  if (skipped.size > 0) result.skipped = [...skipped].toSorted();
   return result;
 }
 
@@ -281,13 +303,8 @@ function parsePythonDep(spec) {
  * the spec. Skips pip option lines (`-r`, `-e`, `-c`, `--hash`...), blank lines,
  * URL/VCS specs, and anything unparseable — never throws.
  */
-function parseRequirementsFile(path, target) {
-  let text;
-  try {
-    text = readFileSync(path, "utf-8");
-  } catch {
-    return;
-  }
+function parseRequirementsFile(text, target) {
+  if (text === null) return;
   const lines = String(text).split(/\r?\n/);
   for (const raw of lines) {
     let s = raw;
@@ -426,7 +443,7 @@ function mergeCargoDependencies(
   }
 }
 
-function applyCargo(result, cargo, repoPath) {
+function applyCargo(result, cargo, repoPath, skipped) {
   const pkg = cargo.package;
   if (pkg) {
     if (pkg.name != null && result.name === null) result.name = String(pkg.name);
@@ -521,7 +538,7 @@ function applyCargo(result, cargo, repoPath) {
     }
     // Best-effort: union dependency classes from each resolved member crate.
     for (const member of resolvedMembers) {
-      const memberCargo = readToml(join(repoPath, member, "Cargo.toml"));
+      const memberCargo = readToml(repoPath, `${member}/Cargo.toml`, skipped);
       if (!memberCargo) continue;
       mergeCargoDependencies(
         result.dependencies,
