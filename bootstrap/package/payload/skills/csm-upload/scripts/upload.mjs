@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
 import { constants as fsc } from "node:fs";
-import { writeFile, mkdir, rm, mkdtemp, readdir, open, lstat } from "node:fs/promises";
+import { writeFile, mkdir, rm, mkdtemp, readdir, open, lstat, readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { join, basename, dirname } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -25,19 +25,35 @@ const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/;
 const CONTENT_SCAN_MAX_BYTES = 1024 * 1024;
 const MAX_INPUT_FILES = 32;
 const MAX_INPUT_BYTES = 64 * 1024 * 1024;
+// Text formats that are scanned and so need no --ack-unscanned-binary.
 const SCANNED_TEXT_EXTENSIONS = new Set([
+  "bash",
   "cjs",
+  "conf",
+  "cfg",
   "css",
   "csv",
+  "diff",
+  "go",
   "html",
   "htm",
   "ini",
+  "java",
   "js",
   "json",
+  "jsonl",
+  "jsx",
   "log",
   "md",
   "mjs",
+  "ndjson",
+  "patch",
   "properties",
+  "py",
+  "rb",
+  "rs",
+  "sh",
+  "sql",
   "svg",
   "toml",
   "ts",
@@ -48,17 +64,55 @@ const SCANNED_TEXT_EXTENSIONS = new Set([
   "xml",
   "yaml",
   "yml",
+  "zsh",
 ]);
-const CONTENT_SECRET_RE =
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+|[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password|credential|private[_-]?key)\s*[=:]\s*[^\s"'<>]+|sk-[A-Za-z0-9]{16,}|gh[pousr]_\w{16,}|AKIA[0-9A-Z]{16}/i;
-const QUOTED_SECRET_KEY_RE =
-  /["'](?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password|credential|private[_-]?key)["']\s*:\s*["']?[^\s"'<>]+/i;
+const SECRET_KEY_WORDS =
+  "(?:api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password|credential|private[_-]?key)";
+// No unbounded prefix before a key word: these tests are unanchored, so
+// "sessionToken=" already matches and a prefix would only make them quadratic.
+const SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/i,
+  /Bearer\s+/i,
+  // The value may be quoted: up to three quotes, each possibly backslash-escaped.
+  new RegExp(`${SECRET_KEY_WORDS}\\s*(?:=>|[=:])\\s*(?:\\\\*["']){0,3}[^\\s"'<>]+`, "i"),
+  // A quoted key, including one inside an escaped JSON string (\\"authToken\\":).
+  new RegExp(`["'][A-Za-z0-9_.-]*${SECRET_KEY_WORDS}\\\\*["']\\s*:\\s*\\\\*["']?[^\\s"'<>]+`, "i"),
+  /sk-(?:(?:ant|proj|svcacct)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})/i,
+  /gh[pousr]_\w{16,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}/i,
+  /xox[abeoprs]-[A-Za-z0-9-]{10,}/i,
+  // JWT: anchored to the start of a word so the scan stays linear.
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/,
+  // Cookie / Set-Cookie headers carrying a name=value pair, as text or JSON.
+  /cookie\\*["']?\s*[:=]\s*\\*["']?[^\s"'<>;=\\]{1,256}=[^\s"'<>;\\]+/i,
+  /["'](?:set-)?(?:cookie|authorization)\\*["']\s*,\s*\\*["']value\\*["']\s*:\s*\\*["'][^"'\\]+/i,
+  /authorization\\*["']?\s*[:=]\s*\\*["']?(?:basic|token|digest|apikey)\s+[^\s"'<>]+/i,
+  /\bBasic\s+(?=[A-Za-z0-9+/]{0,64}[0-9+/=])[A-Za-z0-9+/]{16,}/,
+];
 const CONTENT_PATH_RE = /(?:^|[\s"'(=])(?:\/(?!\/)|[A-Za-z]:[\\/]|\\\\|file:\/\/)[^\s"'<>]+/m;
 const ACTIVE_SVG_RE = /<script\b|\bon[a-z]+\s*=|javascript\s*:/i;
 
+const containsSecretOrPath = (text) =>
+  SECRET_PATTERNS.some((pattern) => pattern.test(text)) || CONTENT_PATH_RE.test(text);
+
+const extensionOf = (path) => basename(path).split(".").pop()?.toLowerCase() ?? "";
+
+// Text is decided by the bytes, not the name: valid UTF-8 without NUL.
+function isText(content) {
+  if (content.includes(0)) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(content);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function scanSupportedContent(path, content) {
-  const extension = basename(path).split(".").pop()?.toLowerCase() ?? "";
-  if (!SCANNED_TEXT_EXTENSIONS.has(extension)) return;
+  const extension = extensionOf(path);
+  // A recognised text format is always scanned (and refused if it is not
+  // text); anything else is scanned whenever its bytes are text, so
+  // --ack-unscanned-binary only ever covers content that cannot be read.
+  if (!SCANNED_TEXT_EXTENSIONS.has(extension) && !isText(content)) return;
   const size = content.byteLength;
   if (size > CONTENT_SCAN_MAX_BYTES) {
     throw new Error(
@@ -69,11 +123,7 @@ async function scanSupportedContent(path, content) {
     throw new Error(`Content scan refused: "${basename(path)}" is not supported text.`);
   }
   const text = content.toString("utf8");
-  if (
-    CONTENT_SECRET_RE.test(text) ||
-    QUOTED_SECRET_KEY_RE.test(text) ||
-    CONTENT_PATH_RE.test(text)
-  ) {
+  if (containsSecretOrPath(text)) {
     throw new Error(
       `Content scan refused: "${basename(path)}" contains a credential or absolute path.`,
     );
@@ -88,12 +138,7 @@ function scanDescription(description) {
   if (Buffer.byteLength(text, "utf8") > CONTENT_SCAN_MAX_BYTES) {
     throw new Error("Description scan refused: description exceeds the supported text limit.");
   }
-  if (
-    text.includes("\0") ||
-    CONTENT_SECRET_RE.test(text) ||
-    QUOTED_SECRET_KEY_RE.test(text) ||
-    CONTENT_PATH_RE.test(text)
-  ) {
+  if (text.includes("\0") || containsSecretOrPath(text)) {
     throw new Error(
       "Description scan refused: description contains a credential or absolute path.",
     );
@@ -143,7 +188,7 @@ async function snapshotInputs(paths) {
         name,
         content,
         ext: name.split(".").pop().toLowerCase(),
-        scanned: SCANNED_TEXT_EXTENSIONS.has(name.split(".").pop()?.toLowerCase() ?? ""),
+        scanned: SCANNED_TEXT_EXTENSIONS.has(extensionOf(name)),
       });
     } finally {
       await handle.close();
@@ -188,6 +233,11 @@ const isolatedGitEnv = () => ({
   GIT_CONFIG_GLOBAL: process.env.CSM_UPLOAD_GIT_CONFIG || "/dev/null",
   GIT_TERMINAL_PROMPT: "0",
 });
+
+// Isolating git from user and system config also removes every credential
+// helper, so name the one the skill requires (an authenticated gh), scoped to
+// github.com so it is never offered to another host.
+const GH_CREDENTIAL_ARGS = ["-c", "credential.https://github.com.helper=!gh auth git-credential"];
 
 // F-048: github/pagesRepo are interpolated into the clone URL and BASE_URL —
 // validate both against their real-world charsets and construct the clone URL
@@ -256,6 +306,7 @@ if (!label) {
 async function loadConfig({ probe = true } = {}) {
   let config = {};
   let configError = null;
+  let absent = false;
   try {
     config = await readDurableJson(CONFIG_PATH);
   } catch (err) {
@@ -265,7 +316,8 @@ async function loadConfig({ probe = true } = {}) {
     // malformed JSON) must NOT be treated as "no config": rebuilding the
     // config and saving it would silently overwrite the user's original
     // bytes. Warn, and never write the file back in that state.
-    if (err.code !== "ENOENT") configError = err;
+    if (err.code === "ENOENT") absent = true;
+    else configError = err;
   }
 
   if (
@@ -328,7 +380,9 @@ async function loadConfig({ probe = true } = {}) {
       } catch {}
     }
 
-    if (!config.github) {
+    // --github answers the question the probe asks, so a failed probe only
+    // stops the run when there is no override.
+    if (!config.github && !ghOverride) {
       console.error("GitHub username still unset — could not determine GitHub username from gh.");
       console.error("Run `gh auth status` manually or pass --github <user>.");
       console.error(
@@ -340,10 +394,21 @@ async function loadConfig({ probe = true } = {}) {
 
   if (!probe) return config;
 
-  // F8-07: never persist a rebuilt config over an unreadable/malformed file.
-  if (!configError) {
+  // F8-07: never persist a rebuilt config over an unreadable/malformed file,
+  // and never persist one that still lacks the account.
+  if (!configError && config.github) {
     await mkdir(dirname(CONFIG_PATH), { recursive: true, mode: 0o700 });
-    await writeDurableJson(CONFIG_PATH, config, { mode: 0o600 });
+    try {
+      // A config that was absent when read is created exclusively: whatever is
+      // at the path now belongs to the user.
+      await writeDurableJson(CONFIG_PATH, config, { mode: 0o600, exclusive: absent });
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      console.error(
+        `${CONFIG_PATH} was created during this run and has been left unchanged; re-run to use it.`,
+      );
+      process.exit(1);
+    }
   }
   return config;
 }
@@ -509,9 +574,22 @@ async function main() {
 
   // F-052: validate every basename before any copy, config write, or network
   // operation — a hostile name is rejected with a clear error up front.
+  // Names are compared case-insensitively, as macOS filesystems do.
+  const names = new Set();
   for (const f of files) {
     try {
-      assertSafeFilename(basename(f));
+      const name = basename(f);
+      assertSafeFilename(name);
+      const folded = name.toLowerCase();
+      if (folded === "index.html") {
+        throw new Error(
+          `Upload refused: "${name}" would be replaced by the generated index.html; rename it.`,
+        );
+      }
+      if (names.has(folded)) {
+        throw new Error(`Upload refused: Duplicate filename "${name}"; rename one of the inputs.`);
+      }
+      names.add(folded);
     } catch (err) {
       console.error(err.message);
       process.exit(1);
@@ -595,7 +673,7 @@ async function main() {
         throw new Error(`Conflict: ${pagesDir} is not empty. Refusing to clone into it.`);
       }
       console.log(`Cloning pages repo: ${PAGES_REPO}...`);
-      await execFileTracked("git", ["clone", PAGES_REPO, pagesDir], {
+      await execFileTracked("git", [...GH_CREDENTIAL_ARGS, "clone", PAGES_REPO, pagesDir], {
         timeout: 120000,
         env: isolatedGitEnv(),
       });
@@ -714,7 +792,11 @@ async function main() {
         await validateRemotes();
         // Pass the validated destination explicitly. Do not let a changed
         // origin, pushurl, or refspec select the final publication target.
-        await execFileTracked("git", ["-C", pagesDir, "push", PAGES_REPO, "HEAD"], gitOptions);
+        await execFileTracked(
+          "git",
+          ["-C", pagesDir, ...GH_CREDENTIAL_ARGS, "push", PAGES_REPO, "HEAD"],
+          gitOptions,
+        );
         console.log("Status: pushed=true deployed=unverified verified=unverified");
         console.log("Pages deployment is not verified; inspect the published URL separately.");
       } else {
@@ -722,9 +804,43 @@ async function main() {
       }
     }
 
+    // An earlier publication under this label and date is never rewritten. An
+    // identical one (for example a push that timed out but landed) is done.
+    async function alreadyPublished() {
+      const existing = await lstat(demoPath).catch((err) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
+      if (!existing) return false;
+      if (existing.isDirectory()) {
+        const expected = [...snapshots.map(({ name }) => name), "index.html"].toSorted();
+        const actual = (await readdir(demoPath)).toSorted();
+        if (JSON.stringify(actual) === JSON.stringify(expected)) {
+          const same = await Promise.all(
+            snapshots.map(async ({ name, content }) => {
+              const path = join(demoPath, name);
+              return (await lstat(path)).isFile() && content.equals(await readFile(path));
+            }),
+          );
+          if (same.every(Boolean)) return true;
+        }
+      }
+      throw new Error(
+        `Conflict: ${demoDir}/ already exists in the pages repository with different content. Choose a different --label.`,
+      );
+    }
+
     const uploaded = [];
     try {
       await ensureRepo();
+      if (await alreadyPublished()) {
+        console.log(
+          `Already published: ${demoDir}/ holds identical files; nothing was changed, including index.html.`,
+        );
+        console.log("Status: pushed=false deployed=unverified verified=unverified");
+        console.log(`${BASE_URL}/${demoDir}/`);
+        return;
+      }
       await mkdir(demoPath, { recursive: true });
 
       for (const snapshot of snapshots) {
