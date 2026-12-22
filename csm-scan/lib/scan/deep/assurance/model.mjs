@@ -93,6 +93,23 @@ export const ASSURANCE_LIMITS = deepFreeze({
   vexes: 64,
 });
 
+// The `ASSURANCE_LIMITS` / summary key of each record category.
+export const CATEGORY_LIMIT_KEYS = Object.freeze({
+  accessibility: "accessibility",
+  attestation: "attestations",
+  configuration: "configurations",
+  license: "licenses",
+  lock: "locks",
+  manifest: "manifests",
+  pin: "pins",
+  sarif: "sarifs",
+  sbom: "sboms",
+  source: "sources",
+  standard: "standards",
+  tool_result: "toolResults",
+  vex: "vexes",
+});
+
 const MANIFEST_DETAILS_KEYS = Object.freeze(["ecosystem", "format"]);
 const LOCK_DETAILS_KEYS = Object.freeze(["format"]);
 const PIN_DETAILS_KEYS = Object.freeze(["package", "scope", "version"]);
@@ -293,10 +310,12 @@ export function recordId(record) {
 }
 
 function normalizeCandidate(candidate) {
+  // SBOM/SARIF projections carry their own, larger bounds (projectionDetails).
+  const projected = candidate?.category === "sbom" || candidate?.category === "sarif";
   assertDataOnly(candidate, AssuranceModelError, {
-    maxArray: 512,
+    maxArray: projected ? 4096 : 512,
     maxDepth: 6,
-    maxNodes: 4096,
+    maxNodes: projected ? 20_000 : 4096,
     maxObjectKeys: 16,
     maxString: 512,
   });
@@ -450,21 +469,7 @@ export function buildAssuranceModel({
       : uniqueDiagnostics;
   const summaryCounts = { diagnostics: boundedDiagnostics.length };
   for (const category of ASSURANCE_CATEGORIES) {
-    const limitKey = {
-      accessibility: "accessibility",
-      attestation: "attestations",
-      configuration: "configurations",
-      license: "licenses",
-      lock: "locks",
-      manifest: "manifests",
-      pin: "pins",
-      sarif: "sarifs",
-      sbom: "sboms",
-      source: "sources",
-      standard: "standards",
-      tool_result: "toolResults",
-      vex: "vexes",
-    }[category];
+    const limitKey = CATEGORY_LIMIT_KEYS[category];
     const { records: cappedList, capped: hit } = capRecords(
       grouped[category],
       ASSURANCE_LIMITS[limitKey],
