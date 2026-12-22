@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -206,7 +206,9 @@ function verifyCacheManifest(manifest, tarballData, { expectedToolchain } = {}) 
 }
 
 async function makeSandbox() {
-  const dir = await mkdtemp(sandboxPrefix);
+  // npm records canonical paths on replay; a sandbox reached through a symlink
+  // (macOS /tmp) would make the warm and replay lockfiles differ.
+  const dir = await realpath(await mkdtemp(sandboxPrefix));
   await chmod(dir, 0o700);
   const paths = {};
   for (const name of ["home", "cache", "tmp", "cwd"]) {

@@ -46,9 +46,10 @@ async function cacheVerify(sandbox, transcripts) {
 
 async function runFixtureMode() {
   const pack = await packBootstrap();
-  const sandbox = await makeSandbox();
+  let sandbox = null;
   const transcripts = [];
   try {
+    sandbox = await makeSandbox();
     const warmArgs = [
       ...grammar.onlineFlags,
       ...grammar.requiredFlags,
@@ -78,7 +79,9 @@ async function runFixtureMode() {
     console.log(JSON.stringify(transcripts, null, 1));
     return 0;
   } finally {
-    await rm(sandbox.dir, { recursive: true, force: true });
+    // packBootstrap hands its staging directory to the caller.
+    await rm(pack.dir, { recursive: true, force: true });
+    if (sandbox) await rm(sandbox.dir, { recursive: true, force: true });
   }
 }
 
