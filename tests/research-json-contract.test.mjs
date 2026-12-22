@@ -159,8 +159,9 @@ test("blocked journal terminal state remains blocked and incomplete", async () =
   assert.equal(envelope.lifecycleStatus, "blocked");
   assert.equal(envelope.verificationStatus, "incomplete");
   assert.equal(envelope.journal.at(-1).data.state, "BLOCKED");
-  assert.throws(() => resumeResearchArtifact(artifact), /terminal/);
-  assert.throws(() => resumeResearchArtifact(envelope), /terminal/);
+  // BLOCKED is a recoverable stop, not a terminal state (SKILL.md).
+  assert.deepEqual(resumeResearchArtifact(artifact), artifact);
+  assert.deepEqual(resumeResearchArtifact(envelope), envelope);
 });
 
 test("SAVED journal terminal state is the evidence for completed verification", async () => {
