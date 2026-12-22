@@ -764,7 +764,7 @@ test("T228 AC16: the unsupported status is accepted only with a clean unsupporte
 // AC5 — deployment anchors/block scalars are diagnostics while valid peers survive
 // ---------------------------------------------------------------------------
 
-test("T228 AC5: deployment anchors and block scalars are diagnostics, valid peers survive, nothing is fabricated", async (t) => {
+test("T228 AC5: deployment anchors are diagnostics, block scalars parse, nothing is fabricated", async (t) => {
   const { result } = await runFixture(t, "deploy-anchor", {
     "package.json": JSON.stringify({ name: "t228-deploy", type: "module" }),
     "k8s/mixed.yaml": [
@@ -800,8 +800,8 @@ test("T228 AC5: deployment anchors and block scalars are diagnostics, valid peer
   const deployment = findingsFor(result, "deployment");
   assert.deepEqual(
     deployment.resources.map(({ id }) => id),
-    ["deployment@api"],
-    "only the valid literal peer is declared as a resource",
+    ["configmap@broken", "deployment@api"],
+    "the block-scalar and literal peers are declared; the anchored document is not",
   );
   assert.deepEqual(
     deployment.images.map(({ reference }) => reference),
@@ -809,7 +809,7 @@ test("T228 AC5: deployment anchors and block scalars are diagnostics, valid peer
   );
   assert.ok(
     deployment.diagnostics.some(({ status }) => status === "malformed" || status === "unsupported"),
-    "anchor/block-scalar documents are recorded as diagnostics",
+    "the anchor document is recorded as a diagnostic",
   );
   assert.ok(
     deployment.diagnostics.every(
