@@ -38,6 +38,7 @@ import { expandRepositoryDirectoryPatterns } from "../shared/glob.mjs";
 import { readJsonc } from "../shared/jsonc.mjs";
 import { parseIniSections } from "../shared/declarations.mjs";
 import { compareAscii, deepFreeze } from "../contracts/evidence.mjs";
+import { redactArtifactValue } from "../shared/privacy.mjs";
 import { sanitizeText, sanitizeStructuredText } from "../report/reporter.mjs";
 import {
   computeBounds,
@@ -400,6 +401,16 @@ const TS_EMITTED_SOURCES = Object.freeze({
   ".cjs": [".cts"],
 });
 
+// A file specifier, relative or aliased, including the TS emitted-name form.
+function probeSpecifier(base, specifier, importer) {
+  const cand = probeJs(base);
+  if (cand) return cand;
+  const emitted = extOf(specifier);
+  if (!/\.[cm]?tsx?$/i.test(importer) || !Object.hasOwn(TS_EMITTED_SOURCES, emitted)) return null;
+  const stem = base.slice(0, -emitted.length);
+  return TS_EMITTED_SOURCES[emitted].map((ext) => stem + ext).find(isFile) ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Import parsing — one resolver family per ecosystem.
 // Each returns repo-relative target files (or directory markers); the caller
@@ -509,12 +520,7 @@ function resolveJsRelative(file, imp, repoPath) {
     const index = probeJsDirectory(repoPath, base.replace(/\/$/, ""));
     return index ? toRel(repoPath, index) : null;
   }
-  let cand = probeJs(base);
-  const emitted = extOf(imp);
-  if (!cand && /\.[cm]?tsx?$/i.test(file) && Object.hasOwn(TS_EMITTED_SOURCES, emitted)) {
-    const stem = base.slice(0, -emitted.length);
-    cand = TS_EMITTED_SOURCES[emitted].map((ext) => stem + ext).find(isFile) ?? null;
-  }
+  const cand = probeSpecifier(base, imp, file);
   return cand ? toRel(repoPath, cand) : null;
 }
 
@@ -545,7 +551,7 @@ function readAliasConfig(repoPath) {
   return { baseUrl: "", entries: [] };
 }
 
-function resolveAliased(spec, alias, repoPath) {
+function resolveAliased(spec, alias, repoPath, file) {
   for (const e of alias.entries) {
     let rest;
     if (e.wild) {
@@ -557,7 +563,7 @@ function resolveAliased(spec, alias, repoPath) {
     else rest = "";
     const targetPath = e.tBase ? (rest ? `${e.tBase}/${rest}` : e.tBase) : rest;
     const baseAbs = join(repoPath, alias.baseUrl || "", targetPath);
-    const cand = probeJs(baseAbs);
+    const cand = probeSpecifier(baseAbs, spec, file);
     if (cand) return toRel(repoPath, cand);
   }
   return null;
@@ -969,7 +975,8 @@ function parseImports(filePath, ecosystem, ctx) {
         for (const t of resolveRustPath(base, path.slice(1), ctx.repoPath)) add(t, "use-super");
       }
     }
-    const modRe = new RegExp(`^\\s*${VIS}mod\\s+(\\w+)`, "gm");
+    // Indentation only: `\s*` under `m` rescans a blank-line run from every line.
+    const modRe = new RegExp(`^[^\\S\\r\\n\\u2028\\u2029]*${VIS}mod\\s+(\\w+)`, "gm");
     let mm;
     while ((mm = modRe.exec(content))) {
       for (const t of resolveRustMod(mm[1], filePath, ctx.crateRoots, ctx.repoPath)) add(t, "mod");
@@ -1006,7 +1013,7 @@ function resolveJsSpecifier(spec, filePath, ctx) {
     return resolveJsRelative(filePath, spec, ctx.repoPath);
   }
   if (ctx.alias.entries.length) {
-    const aliased = resolveAliased(spec, ctx.alias, ctx.repoPath);
+    const aliased = resolveAliased(spec, ctx.alias, ctx.repoPath, filePath);
     if (aliased) return aliased;
   }
   return resolveBare(spec, ctx.workspaceMap);
@@ -1220,6 +1227,27 @@ function detectNodes(manifest, ecosystems) {
   return { dbs, apis };
 }
 
+// A path is redacted before an id or label is derived from it: once `.` and `/`
+// become `_`, an email or a JWT no longer matches any redaction pattern. Paths
+// that differ only in redacted parts get numbered ids.
+function c4Namer() {
+  const names = new Map();
+  const taken = new Set();
+  return (file) => {
+    if (names.has(file)) return names.get(file);
+    const path = redactArtifactValue(file);
+    let base = path.replace(/[/.]/g, "_");
+    if (path !== file) base = base.replace(/[^A-Za-z0-9_-]+/g, "_");
+    base = base.replace(/^_+|_+$/g, "");
+    let id = base;
+    for (let index = 2; taken.has(id); index += 1) id = `${base}_${index}`;
+    taken.add(id);
+    const name = { id, path, stem: basenameOf(path).replace(/\.[^.]+$/, "") };
+    names.set(file, name);
+    return name;
+  };
+}
+
 function generateC4Context(repoName, manifest, technology, nodes) {
   // T005/R1: the manifest name is repo-controlled and npm's name grammar
   // admits token-shaped names (ghp_...), so it passes the scoped-name-aware
@@ -1250,9 +1278,8 @@ function generateC4Context(repoName, manifest, technology, nodes) {
 function generateC4Container(repoName, layers, technology, nodes) {
   const lines = ["C4Container", `  title Containers — ${repoName}`];
   if (layers.entryPoints.length) {
-    const epNames = layers.entryPoints
-      .slice(0, 3)
-      .map((f) => basenameOf(f).replace(/\.[^.]+$/, ""));
+    const name = c4Namer();
+    const epNames = layers.entryPoints.slice(0, 3).map((f) => name(f).stem);
     lines.push(
       `  Container(entry, "Entry Points", "${technology}", "${escapeMermaid(epNames.join(", "))}")`,
     );
@@ -1286,10 +1313,10 @@ function generateC4Component(repoName, layers) {
       ? dirnameRelative(layers.entryPoints[0])
       : "src";
   lines.push(`  title Components — ${mainModule}/`);
+  const name = c4Namer();
   const comp = (mod) => {
-    const cName = mod.replace(/[/.]/g, "_").replace(/^_+|_+$/g, "");
-    const label = basenameOf(mod).replace(/\.[^.]+$/, "");
-    lines.push(`  Component(${cName}, "${escapeMermaid(label)}", "${escapeMermaid(mod)}")`);
+    const { id, path, stem } = name(mod);
+    lines.push(`  Component(${id}, "${escapeMermaid(stem)}", "${escapeMermaid(path)}")`);
   };
   const shownModules = layers.libModules.slice(0, 8);
   const shownShared = layers.shared.slice(0, 5);
@@ -1297,8 +1324,8 @@ function generateC4Component(repoName, layers) {
   shownShared.forEach(comp);
   for (let i = 0; i < shownModules.length; i++) {
     for (let j = i + 1; j < Math.min(i + 2, shownModules.length); j++) {
-      const a = shownModules[i].replace(/[/.]/g, "_").replace(/^_+|_+$/g, "");
-      const b = shownModules[j].replace(/[/.]/g, "_").replace(/^_+|_+$/g, "");
+      const a = name(shownModules[i]).id;
+      const b = name(shownModules[j]).id;
       lines.push(`  Rel(${a}, ${b}, "May use")`);
     }
   }
@@ -1458,13 +1485,11 @@ function generateC4Code(repoName, layers) {
     all: "A",
   };
   const lines = ["C4Code"];
+  const name = c4Namer();
   for (const mod of exports) {
-    const simpleName = basenameOf(mod.file).replace(/\.[^.]+$/, "");
-    const cName = mod.file.replace(/[/.]/g, "_").replace(/^_+|_+$/g, "");
+    const { id: cName, path, stem: simpleName } = name(mod.file);
     lines.push(`  title ${escapeMermaid(simpleName)} — ${repoName}`);
-    lines.push(
-      `  Component(${cName}, "${escapeMermaid(simpleName)}", "${escapeMermaid(mod.file)}")`,
-    );
+    lines.push(`  Component(${cName}, "${escapeMermaid(simpleName)}", "${escapeMermaid(path)}")`);
     let n = 0;
     for (const exp of mod.exports.slice(0, 10)) {
       const expId = `${cName}_${exp.name.replace(/[^a-zA-Z0-9_]/g, "")}`;

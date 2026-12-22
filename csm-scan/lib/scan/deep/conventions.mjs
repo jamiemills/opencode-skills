@@ -107,7 +107,7 @@ function resolveManifest(repoPath, overview) {
 
 function readCargoEdition(repoPath) {
   const txt = readContent(join(repoPath, "Cargo.toml"), repoPath);
-  const m = txt == null ? null : txt.match(/^\s*edition\s*=\s*"([^"]+)"/m);
+  const m = txt == null ? null : txt.match(/^[^\S\r\n\u2028\u2029]*edition\s*=\s*"([^"]+)"/m);
   if (m) return m[1];
   return "2015"; // Rust default edition when unspecified
 }
@@ -186,7 +186,7 @@ function detectImportStyle(repoPath, overview, files) {
   for (const eco of all) {
     const desc = descriptorFor(eco);
     if (!desc) continue;
-    const subset = filterByExt(files, desc.extensions).slice(0, 30);
+    const subset = filterByExt(files, desc.extensions);
     if (subset.length === 0) continue;
 
     if (eco === "python") {
@@ -388,47 +388,51 @@ function detectSymbolNaming(repoPath, overview, files) {
       if (!content) continue;
 
       if (eco === "python") {
-        for (const m of content.matchAll(/^[^\S\n]*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm)) {
+        for (const m of content.matchAll(
+          /^[^\S\r\n\u2028\u2029]*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm,
+        )) {
           counts[classifySymbolName(m[1], def)]++;
         }
-        for (const m of content.matchAll(/^[^\S\n]*class\s+([A-Za-z_]\w*)/gm)) {
+        for (const m of content.matchAll(/^[^\S\r\n\u2028\u2029]*class\s+([A-Za-z_]\w*)/gm)) {
           counts[classifySymbolName(m[1], def)]++;
         }
-        for (const m of content.matchAll(/^[^\S\n]*([A-Z][A-Z0-9]*_[A-Z0-9_]*)\s*=/gm)) {
+        for (const m of content.matchAll(
+          /^[^\S\r\n\u2028\u2029]*([A-Z][A-Z0-9]*_[A-Z0-9_]*)\s*=/gm,
+        )) {
           counts[classifySymbolName(m[1], def)]++;
         }
       } else if (eco === "javascript" || eco === "typescript") {
         for (const m of content.matchAll(
-          /^[^\S\n]*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm,
+          /^[^\S\r\n\u2028\u2029]*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gm,
         )) {
           counts[classifySymbolName(m[1], def)]++;
         }
         for (const m of content.matchAll(
-          /^[^\S\n]*(?:export\s+)?(?:abstract\s+)?(?:class|interface)\s+([A-Za-z_$][\w$]*)/gm,
+          /^[^\S\r\n\u2028\u2029]*(?:export\s+)?(?:abstract\s+)?(?:class|interface)\s+([A-Za-z_$][\w$]*)/gm,
         )) {
           counts[classifySymbolName(m[1], def)]++;
         }
-        for (const m of content.matchAll(/^[^\S\n]*type\s+([A-Za-z_$][\w$]*)/gm)) {
+        for (const m of content.matchAll(/^[^\S\r\n\u2028\u2029]*type\s+([A-Za-z_$][\w$]*)/gm)) {
           counts[classifySymbolName(m[1], def)]++;
         }
         for (const m of content.matchAll(
-          /^[^\S\n]*(?:const|var|let)\s+([A-Z][A-Z0-9]*_[A-Z0-9_]*)\s*=/gm,
+          /^[^\S\r\n\u2028\u2029]*(?:const|var|let)\s+([A-Z][A-Z0-9]*_[A-Z0-9_]*)\s*=/gm,
         )) {
           counts[classifySymbolName(m[1], def)]++;
         }
       } else if (eco === "rust") {
         for (const m of content.matchAll(
-          /^[^\S\n]*(?:pub\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/gm,
+          /^[^\S\r\n\u2028\u2029]*(?:pub\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/gm,
         )) {
           counts[classifySymbolName(m[1], def)]++;
         }
         for (const m of content.matchAll(
-          /^[^\S\n]*(?:pub\s+)?(?:struct|enum|trait|type)\s+([A-Za-z_]\w*)/gm,
+          /^[^\S\r\n\u2028\u2029]*(?:pub\s+)?(?:struct|enum|trait|type)\s+([A-Za-z_]\w*)/gm,
         )) {
           counts[classifySymbolName(m[1], def)]++;
         }
         for (const m of content.matchAll(
-          /^[^\S\n]*(?:pub\s+)?const\s+([A-Z][A-Z0-9]*_[A-Z0-9_]*)/gm,
+          /^[^\S\r\n\u2028\u2029]*(?:pub\s+)?const\s+([A-Z][A-Z0-9]*_[A-Z0-9_]*)/gm,
         )) {
           counts[classifySymbolName(m[1], def)]++;
         }
@@ -463,12 +467,12 @@ function detectErrorHandling(repoPath, overview, files) {
       for (const f of subset) {
         const c = readContent(join(repoPath, f));
         if (!c) continue;
-        bump("try", (c.match(/^[^\S\n]*try\s*:/gm) || []).length);
-        bump("except", (c.match(/^[^\S\n]*except\b/gm) || []).length);
-        bump("raise", (c.match(/^[^\S\n]*raise\b/gm) || []).length);
+        bump("try", (c.match(/^[^\S\r\n\u2028\u2029]*try\s*:/gm) || []).length);
+        bump("except", (c.match(/^[^\S\r\n\u2028\u2029]*except\b/gm) || []).length);
+        bump("raise", (c.match(/^[^\S\r\n\u2028\u2029]*raise\b/gm) || []).length);
         bump(
           "custom exceptions",
-          (c.match(/^[^\S\n]*class\s+\w+\([^)]*Exception[^)]*\)/gm) || []).length,
+          (c.match(/^[^\S\r\n\u2028\u2029]*class\s+\w+\([^)]*Exception[^)]*\)/gm) || []).length,
         );
       }
     } else if (eco === "javascript" || eco === "typescript") {
@@ -499,7 +503,7 @@ function detectErrorHandling(repoPath, overview, files) {
       for (const f of subset) {
         const c = readContent(join(repoPath, f));
         if (!c) continue;
-        bump("trap", (c.match(/^[^\S\n]*trap\b/gm) || []).length);
+        bump("trap", (c.match(/^[^\S\r\n\u2028\u2029]*trap\b/gm) || []).length);
         bump("set -e", (c.match(/\bset\s+-[A-Za-z]*e\b/g) || []).length);
       }
     }
@@ -550,7 +554,7 @@ function detectAsyncUsage(repoPath, overview, files) {
       const c = readContent(join(repoPath, f));
       if (!c) continue;
       if (eco === "python") {
-        asyncCount += (c.match(/^\s*async\s+def\s+/gm) || []).length;
+        asyncCount += (c.match(/^[^\S\r\n\u2028\u2029]*async\s+def\s+/gm) || []).length;
         awaitCount += (c.match(/\bawait\b/g) || []).length;
       } else if (eco === "javascript" || eco === "typescript") {
         asyncCount += (maskJsComments(c).match(JS_ASYNC_RE) || []).length;
@@ -606,7 +610,7 @@ function detectUnsafe(repoPath, overview, files) {
 function readPyrightMode(repoPath) {
   const pyprojectText = readContent(join(repoPath, "pyproject.toml"), repoPath);
   if (pyprojectText != null) {
-    const header = pyprojectText.match(/^\s*\[tool\.pyright\]\s*$/m);
+    const header = pyprojectText.match(/^[^\S\r\n\u2028\u2029]*\[tool\.pyright\]\s*$/m);
     if (header) {
       const body = pyprojectText.slice(header.index + header[0].length).split(/\r?\n/);
       for (const line of body) {
@@ -638,8 +642,11 @@ function detectPythonTypeHints(repoPath, overview, files) {
   for (const f of subset) {
     const c = readContent(join(repoPath, f));
     if (!c) continue;
-    if (/^\s*from\s+__future__\s+import\s+[^\n]*annotations/m.test(c)) futureAnnotations = true;
-    const defRe = /^\s*(?:async\s+)?def\s+(\w+)\s*\(([^)]*)\)\s*(->\s*[^:]+)?\s*:/gm;
+    if (/^[^\S\r\n\u2028\u2029]*from\s+__future__\s+import\s+[^\n]*annotations/m.test(c))
+      futureAnnotations = true;
+    // No two adjacent whitespace runs: either `->annotation:` or `:` follows.
+    const defRe =
+      /^[^\S\r\n\u2028\u2029]*(?:async\s+)?def\s+(\w+)\s*\(([^)]*)\)\s*(?:(->[^:]+):|:)/gm;
     let m;
     while ((m = defRe.exec(c)) !== null) {
       totalDefs++;
@@ -681,7 +688,7 @@ function detectPythonTypeHints(repoPath, overview, files) {
 function detectTsAnnotations(repoPath, overview, files) {
   const { all } = resolveEcosystems(repoPath, overview);
   if (!all.includes("typescript")) return null;
-  const subset = filterByExt(files, descriptorFor("typescript").extensions).slice(0, 40);
+  const subset = filterByExt(files, descriptorFor("typescript").extensions);
 
   let interfaceCount = 0;
   let typeCount = 0;
@@ -691,8 +698,9 @@ function detectTsAnnotations(repoPath, overview, files) {
   for (const f of subset) {
     const c = readContent(join(repoPath, f));
     if (!c) continue;
-    interfaceCount += (c.match(/^\s*(?:export\s+)?interface\s+\w+/gm) || []).length;
-    typeCount += (c.match(/^\s*(?:export\s+)?type\s+\w+\s*=/gm) || []).length;
+    interfaceCount += (c.match(/^[^\S\r\n\u2028\u2029]*(?:export\s+)?interface\s+\w+/gm) || [])
+      .length;
+    typeCount += (c.match(/^[^\S\r\n\u2028\u2029]*(?:export\s+)?type\s+\w+\s*=/gm) || []).length;
     for (const line of c.split("\n")) {
       if (line.trim() === "") continue;
       codeLines++;
@@ -738,7 +746,7 @@ function detectShellHygiene(repoPath, overview, files) {
       /pipefail/.test(c)
     ) {
       filesWithPipefail++;
-    } else if (/^\s*set\s+-[A-Za-z]*euo\s+pipefail\b/m.test(c)) {
+    } else if (/^[^\S\r\n\u2028\u2029]*set\s+-[A-Za-z]*euo\s+pipefail\b/m.test(c)) {
       filesWithPipefail++;
     }
     const first =
@@ -843,7 +851,7 @@ function estimateCommentDensity(repoPath, overview, files) {
     if (!desc) continue;
     // Only ecosystems the shared helper understands count toward density.
     if (!["python", "javascript", "typescript", "rust", "shell"].includes(eco)) continue;
-    const subset = filterByExt(files, desc.extensions).slice(0, 20);
+    const subset = filterByExt(files, desc.extensions);
     for (const f of subset) {
       const content = readContent(join(repoPath, f));
       if (!content) continue;
@@ -931,17 +939,20 @@ const RUST_DOC_ATTR_RE = /^#\[\s*doc\s*=/;
 // send every item to the top of the file.
 const RUST_ATTR_WALK_LIMIT = 256;
 
-// Per-line facts, computed once so the walk never rescans a long line.
-function rustDocLines(lines) {
-  return lines.map((line) => {
+// Per-line facts, computed once so the walk never rescans a long line. Brackets
+// are read from the masked code: a `]` in a comment or string closes nothing.
+function rustDocLines(content) {
+  const code = maskRustCommentsAndStrings(content).split("\n");
+  return content.split("\n").map((line, index) => {
     const t = line.trim();
+    const bare = (code[index] ?? "").trim();
     return {
       blank: t === "",
       doc: t.startsWith("///") || RUST_DOC_ATTR_RE.test(t),
       comment: t.startsWith("//"),
       attrStart: t.startsWith("#["),
-      closes: t.endsWith("]"),
-      delta: t.split("]").length - t.split("[").length,
+      closes: bare.endsWith("]"),
+      delta: bare.split("]").length - bare.split("[").length,
     };
   });
 }
@@ -1076,7 +1087,7 @@ function detectDocstrings(repoPath, overview, files) {
       const content = readContent(join(repoPath, filePath));
       if (!content) continue;
       const lines = content.split("\n");
-      const info = rustDocLines(lines);
+      const info = rustDocLines(content);
       for (let i = 0; i < lines.length; i++) {
         if (/^\s*(pub\s+)?(fn|struct|enum|trait|impl)\s+\w+/.test(lines[i])) {
           itemsTotal++;
@@ -1158,7 +1169,7 @@ function configProbe(repoPath, entries) {
       if (
         txt != null &&
         new RegExp(
-          `^\\s*\\[tool\\.${key.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}\\]`,
+          `^[^\\S\\r\\n\\u2028\\u2029]*\\[tool\\.${key.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}\\]`,
           "m",
         ).test(txt)
       )
@@ -1507,7 +1518,7 @@ function detectEnforcedConventionsBlock(repoPath, overview, files) {
     if (text == null) continue;
     const hasHeading = CONVENTIONS_BLOCK_HEADINGS.some((re) => re.test(text));
     if (!hasHeading) continue;
-    const numbered = text.match(/^\s*\d+\.\s+/gm) || [];
+    const numbered = text.match(/^[^\S\r\n\u2028\u2029]*\d+\.\s+/gm) || [];
     if (numbered.length < 5) continue;
     return { ruleCount: numbered.length, sourcePath: rel };
   }
