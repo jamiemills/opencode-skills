@@ -58,29 +58,48 @@ function writeJson(dir, name, value) {
 test("csm-build loop-guard traces one action + one decision without changing its exit code", async () => {
   await withTempRepo(async ({ dir, traceFile }) => {
     const pendingRecord = writeJson(dir, "pending.json", {
+      runId: "run-trace-build",
       status: "in_progress",
       tasks: [{ taskId: "T001", status: "pending" }],
     });
     const completeRecord = writeJson(dir, "complete.json", {
+      runId: "run-trace-build",
       status: "complete",
       tasks: [{ taskId: "T001", status: "completed" }],
     });
 
-    const pending = runCli("csm-build/lib/loop-guard.mjs", ["--record", pendingRecord], {
-      dir,
-      traceFile,
+    const plan = writeJson(dir, "plan.json", {
+      runId: "run-trace-build",
+      tasks: [{ taskId: "T001", status: "completed" }],
     });
-    const complete = runCli("csm-build/lib/loop-guard.mjs", ["--record", completeRecord], {
-      dir,
-      traceFile,
-    });
+
+    const pending = runCli(
+      "csm-build/lib/loop-guard.mjs",
+      ["--record", pendingRecord, "--plan", plan],
+      {
+        dir,
+        traceFile,
+      },
+    );
+    const complete = runCli(
+      "csm-build/lib/loop-guard.mjs",
+      ["--record", completeRecord, "--plan", plan],
+      {
+        dir,
+        traceFile,
+      },
+    );
     assert.equal(pending.status, 2, pending.stderr);
     assert.equal(complete.status, 0, complete.stderr);
 
-    const baseline = runCli("csm-build/lib/loop-guard.mjs", ["--record", pendingRecord], {
-      dir,
-      traceFile: null,
-    });
+    const baseline = runCli(
+      "csm-build/lib/loop-guard.mjs",
+      ["--record", pendingRecord, "--plan", plan],
+      {
+        dir,
+        traceFile: null,
+      },
+    );
     assert.equal(baseline.status, pending.status, "tracing must not change the guard exit code");
 
     const records = readRecords(traceFile);
