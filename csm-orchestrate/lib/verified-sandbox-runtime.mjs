@@ -449,6 +449,30 @@ export function createDefaultSandboxExecutor() {
   };
 }
 
+// The sandbox worker has no host mount, so it cannot produce artifacts itself,
+// and refs it claims are not forwarded. A host-supplied `publishOutput` turns
+// its output into artifacts; orchestrate() still validates every ref it returns.
+async function publishSandboxResult(publishOutput, request, result) {
+  try {
+    const published = await publishOutput({ request, output: result.output ?? null });
+    const { outputArtifactRefs = [], evidence = [] } = published ?? {};
+    if (!published || !Array.isArray(outputArtifactRefs) || !Array.isArray(evidence))
+      throw new TypeError("publishOutput must return outputArtifactRefs/evidence arrays");
+    return { ...result, outputArtifactRefs, evidence };
+  } catch (error) {
+    const { childReceipt: _unpublished, ...rest } = result;
+    return {
+      ...rest,
+      status: "failed",
+      failure: sessionError(
+        "infrastructure",
+        "sandbox-publication-failed",
+        `sandbox output publication failed: ${String(error?.message ?? error)}`,
+      ),
+    };
+  }
+}
+
 // T003: the live runtime. `provider`/`egressEnforcer` may be injected (tests);
 // otherwise the Docker provider + network enforcer are constructed from config.
 // `defaults` carries the configuration-supplied plumbing (policy, ledger
@@ -680,6 +704,9 @@ export function createLiveVerifiedSandboxRuntime({
               ? { degraded: dropCapture.degraded === true, reason: dropCapture.reason ?? null }
               : null,
           };
+        // Last, so that a run refused by any gate above publishes nothing.
+        if (base.publishOutput && result?.status === "completed")
+          result = await publishSandboxResult(base.publishOutput, request, result);
         return result;
       } catch (error) {
         failure = error;
@@ -766,6 +793,10 @@ export function createVerifiedSandboxRuntime(config = {}) {
             timeoutMs: config.forwardTimeoutMs ?? null,
             maxBytes: config.forwardMaxBytes ?? null,
           });
+  if (config.publishOutput !== undefined && typeof config.publishOutput !== "function")
+    throw Object.assign(new TypeError("verified-sandbox publishOutput must be a function"), {
+      code: "verified-sandbox-config",
+    });
   // A persisted chain can only be re-verified with the key that wrote it.
   if (config.ledgerFilePath && !config.ledgerKey)
     throw Object.assign(new TypeError("verified-sandbox ledgerFilePath requires a ledgerKey"), {
@@ -804,6 +835,7 @@ export function createVerifiedSandboxRuntime(config = {}) {
     forward,
     sandboxExecutor,
     workerSource: config.workerSource ?? null,
+    publishOutput: config.publishOutput ?? null,
     credentials: config.credentials ?? {},
     policyDigest: config.policyDigest ?? digest(policy),
     ledgerFactory,

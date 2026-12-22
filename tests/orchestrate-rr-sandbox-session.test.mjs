@@ -312,3 +312,55 @@ test("B-15: a persisted chain without a configured key is refused up front", () 
     { code: "verified-sandbox-config" },
   );
 });
+
+test("B-12: a completed run records a worker that could not be removed", async () => {
+  const runtime = createLiveVerifiedSandboxRuntime({
+    provider: {
+      start: async () => ({ id: "cid-rr", egress: null }),
+      inspect: async () => ({}),
+      stop: async () => {
+        throw new Error("daemon unreachable");
+      },
+    },
+    defaults: { sandboxExecutor: async () => ({ status: "completed" }), workerSource: "x" },
+  });
+  const result = await runtime.invoke({ request });
+  assert.equal(result.status, "completed");
+  assert.deepEqual(result.teardown, { removed: false, reason: "daemon unreachable" });
+});
+
+const doneProvider = (exitCode) => ({
+  start: async () => ({ id: "cid-rr", egress: null }),
+  session: async ({ onResponse }) => {
+    await onResponse({ type: "done", output: { ok: true } });
+    return { exitCode };
+  },
+  stop: async () => {},
+});
+
+test("B-17: publishOutput is not called for a failed session", async () => {
+  let published = 0;
+  const runtime = createVerifiedSandboxRuntime({
+    enabled: true,
+    provider: doneProvider(1),
+    workerSource: "x",
+    publishOutput: async () => {
+      published += 1;
+      return {};
+    },
+  });
+  const result = await runtime.invoke({ request });
+  assert.equal(result.status, "failed");
+  assert.equal(published, 0);
+});
+
+test("B-17: an invalid publishOutput is refused", async () => {
+  const config = { enabled: true, provider: doneProvider(0), workerSource: "x" };
+  assert.throws(() => createVerifiedSandboxRuntime({ ...config, publishOutput: "out.json" }), {
+    code: "verified-sandbox-config",
+  });
+  const runtime = createVerifiedSandboxRuntime({ ...config, publishOutput: async () => null });
+  const result = await runtime.invoke({ request });
+  assert.equal(result.failure.code, "sandbox-publication-failed");
+  assert.equal(result.childReceipt, undefined);
+});
