@@ -276,3 +276,84 @@ for (const [label, plant] of UNSAFE.slice(0, 4)) {
     assert.ok(readFileSync(out, "utf8").includes("a.py"), "the other files are scanned");
   });
 }
+
+// The scan root may be a subdirectory: rg opens the ignore files of every
+// directory above it too, even with --no-ignore-parent.
+function subdirectoryFixture(t) {
+  const fixture = ignoreFixture(t);
+  const root = join(fixture.repo, "pkg");
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "a.py"), "x = 1\n");
+  return { ...fixture, root };
+}
+
+function replaceExclude(repo, plant) {
+  const exclude = join(repo, ".git", "info", "exclude");
+  mkdirSync(join(repo, ".git", "info"), { recursive: true });
+  rmSync(exclude, { force: true });
+  plant(exclude);
+}
+
+const UNSAFE_ABOVE = [
+  ["a FIFO .gitignore at the repository root", ({ repo }) => mkfifo(join(repo, ".gitignore"))],
+  ["a FIFO .git/info/exclude of the repository", ({ repo }) => replaceExclude(repo, mkfifo)],
+  [
+    "a device-linked .gitignore at the repository root",
+    ({ repo }) => symlinkSync("/dev/zero", join(repo, ".gitignore")),
+  ],
+  ["a FIFO .gitignore above the repository", ({ base }) => mkfifo(join(base, ".gitignore"))],
+  [
+    "a root .gitignore linked outside the repository",
+    ({ base, repo }) => {
+      writeFileSync(join(base, "outside"), "*.log\n");
+      symlinkSync(join(base, "outside"), join(repo, ".gitignore"));
+    },
+  ],
+];
+
+for (const [label, plant] of UNSAFE_ABOVE) {
+  test(`X-F-1 from a subdirectory, rg is told not to read ${label}`, async (t) => {
+    const fixture = subdirectoryFixture(t);
+    plant(fixture);
+    for (const id of ["rg:files", "rg:json"]) {
+      const { argv, unread } = await rgArgs(fixture.root, id);
+      assert.ok(argv.includes("--no-ignore-vcs"), id);
+      assert.ok(unread, id);
+    }
+  });
+}
+
+test("X-F-1 from a subdirectory, ordinary ignore files above change nothing", async (t) => {
+  const { base, repo, root } = subdirectoryFixture(t);
+  writeFileSync(join(repo, "rules"), "*.log\n");
+  symlinkSync("rules", join(repo, ".gitignore"));
+  replaceExclude(repo, (path) => writeFileSync(path, "*.tmp\n"));
+  // Above the repository the files are the host user's: a link may lead anywhere.
+  const elsewhere = mkdtempSync(join(tmpdir(), "rr-shared-dotfiles-"));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  writeFileSync(join(elsewhere, "gitignore"), "*.bak\n");
+  symlinkSync(join(elsewhere, "gitignore"), join(base, ".gitignore"));
+  const { argv, unread } = await rgArgs(root);
+  assert.ok(!argv.includes("--no-ignore-vcs"));
+  assert.equal(unread, false);
+});
+
+for (const [label, plant] of UNSAFE_ABOVE.slice(0, 3)) {
+  test(`X-F-1 the CLI scans a subdirectory below ${label}`, async (t) => {
+    const fixture = subdirectoryFixture(t);
+    plant(fixture);
+    const out = join(fixture.base, "NORMS.json");
+    const run = await guardedScan(fixture.root, out);
+    assert.equal(run.killed, null);
+    assert.equal(run.status, 0);
+    assert.ok(run.ms < 28_000, `${run.ms} ms`);
+    const { dimensions } = JSON.parse(readFileSync(out, "utf8")).payload.repositories[0];
+    for (const entry of dimensions) {
+      assert.ok(
+        entry.findings.diagnostics.some(({ reason }) => reason === "IGNORE_RULES_UNREAD"),
+        entry.dimension,
+      );
+    }
+    assert.ok(readFileSync(out, "utf8").includes("a.py"), "the files are scanned");
+  });
+}

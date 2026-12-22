@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve as resolvePath, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { IGNORE_DIRS, rgIgnoreArgs } from "./ignore.mjs";
 
 export const COMMAND_LIMITS = Object.freeze({
@@ -144,11 +144,36 @@ function unsafeExclude(directory) {
   return boundedRegularFile(exclude, COMMAND_LIMITS.ignoreFileMaxBytes) === "unsafe";
 }
 
+function unsafeIgnoreRules(directory, within) {
+  // Looked up by name, not in a listing: rg opens these even where the
+  // directory cannot be listed, and whatever their case on disk.
+  const ignoreFile = join(directory, ".gitignore");
+  const state = boundedRegularFile(ignoreFile, COMMAND_LIMITS.ignoreFileMaxBytes, within);
+  return state === "unsafe" || unsafeExclude(directory);
+}
+
+// rg opens the ignore files of every directory above its working directory too;
+// `--no-ignore-parent` only drops their rules. Those inside the enclosing
+// repository are confined to it, as when it is the root; higher ones are the
+// host user's, whose links may lead anywhere bounded.
+function unsafeAbove(root) {
+  const directories = [root];
+  while (dirname(directories.at(-1)) !== directories.at(-1)) {
+    directories.push(dirname(directories.at(-1)));
+  }
+  const top = directories.findIndex((directory) => existsSync(join(directory, ".git")));
+  return directories
+    .slice(1)
+    .some((directory, above) =>
+      unsafeIgnoreRules(directory, above < top ? directories[top] : undefined),
+    );
+}
+
 /**
  * True when rg could read an ignore file without a bound: a `.gitignore` or
  * `.git/info/exclude` that is not a bounded regular file (rg reads them itself,
- * so a FIFO stalls it and /dev/zero grows it without limit). Also true when the
- * bounded search for such files could not finish.
+ * so a FIFO stalls it and /dev/zero grows it without limit), at, below or above
+ * `root`. Also true when the bounded search below it could not finish.
  */
 export function hasUnsafeIgnoreFile(root, maxEntries = COMMAND_LIMITS.ignoreSearchMaxEntries) {
   let realRoot;
@@ -157,15 +182,12 @@ export function hasUnsafeIgnoreFile(root, maxEntries = COMMAND_LIMITS.ignoreSear
   } catch {
     return false; // rg fails on such a root itself
   }
+  if (unsafeAbove(realRoot)) return true;
   const pending = [realRoot];
   let seen = 0;
   while (pending.length > 0) {
     const directory = pending.pop();
-    // Looked up by name, not in the listing: rg opens these even where the
-    // directory cannot be listed, and whatever their case on disk.
-    const ignoreFile = join(directory, ".gitignore");
-    const state = boundedRegularFile(ignoreFile, COMMAND_LIMITS.ignoreFileMaxBytes, realRoot);
-    if (state === "unsafe" || unsafeExclude(directory)) return true;
+    if (unsafeIgnoreRules(directory, realRoot)) return true;
     let entries;
     try {
       entries = readdirSync(directory, { withFileTypes: true });
