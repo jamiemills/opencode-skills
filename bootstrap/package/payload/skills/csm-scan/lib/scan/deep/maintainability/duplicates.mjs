@@ -134,6 +134,18 @@ function blockLength(values, refF, refS, otherF, otherS) {
   };
 }
 
+function firstPerOtherFile(bucket, file, limit) {
+  const seen = new Set([file]);
+  const found = [];
+  for (const occurrence of bucket) {
+    if (found.length >= limit) break;
+    if (seen.has(occurrence.f)) continue;
+    seen.add(occurrence.f);
+    found.push(occurrence);
+  }
+  return found;
+}
+
 function regionKey(region) {
   return `${region.f}:${region.s}:${region.e}`;
 }
@@ -251,23 +263,30 @@ export function findDuplicateGroups(files, options = DUPLICATE_LIMITS) {
     if (bucket.length > limits.maxOccurrencesPerGroup) occurrencesCapped = true;
     const occurrences = bucket.slice(0, limits.maxOccurrencesPerGroup);
     const reference = occurrences[0];
-    if (occurrences.some((candidate) => !occurrencesEqual(values, reference, candidate))) continue;
+    // The cap must not hide other files: when one repetitive file fills the
+    // whole sample, each other file is still paired with it once.
+    const unrepresented = occurrences.every((occurrence) => occurrence.f === reference.f)
+      ? firstPerOtherFile(bucket, reference.f, limits.maxOccurrencesPerGroup - 1)
+      : [];
+    if (
+      [...occurrences, ...unrepresented].some(
+        (candidate) => !occurrencesEqual(values, reference, candidate),
+      )
+    )
+      continue;
+    const pairs = unrepresented.map((candidate) => [reference, candidate]);
     for (let left = 0; left < occurrences.length; left++) {
       for (let right = left + 1; right < occurrences.length; right++) {
-        if (blocks.length >= limits.maxBlocks) {
-          blocksCapped = true;
-          break;
-        }
-        const block = blockLength(
-          values,
-          occurrences[left].f,
-          occurrences[left].s,
-          occurrences[right].f,
-          occurrences[right].s,
-        );
-        if (block !== null) blocks.push(block);
+        pairs.push([occurrences[left], occurrences[right]]);
       }
-      if (blocksCapped) break;
+    }
+    for (const [left, right] of pairs) {
+      if (blocks.length >= limits.maxBlocks) {
+        blocksCapped = true;
+        break;
+      }
+      const block = blockLength(values, left.f, left.s, right.f, right.s);
+      if (block !== null) blocks.push(block);
     }
     if (blocksCapped) break;
   }

@@ -15,7 +15,7 @@
 //     markers, filename markers, and header comments) — never guessing.
 //   - Branch points are a disclosed lexical keyword-token approximation, never
 //     semantic branch counts and never a quality score.
-//   - Per-function cyclomatic complexity (`complexityRecords`) is a disclosed
+//   - Per-function branch complexity (`complexityRecords`, no base of 1) is a disclosed
 //     lexical count of branch-keyword tokens plus boolean operators inside each
 //     function scope, with a per-file min/median/p95/max distribution. It is
 //     an enrichment of the branch-complexity claim, never a semantic metric.
@@ -1063,7 +1063,7 @@ const TS_CONFIG_PATHS = Object.freeze(["tsconfig.json", "jsconfig.json"]);
 const ESLINT_CONFIG_PATHS = TOOL_CONFIG_FILES.eslint;
 
 // Declared `[tool.vulture]` / `[vulture]` section inside an INI-style manifest.
-const VULTURE_SECTION_PATTERN = /^\s*\[(?:tool\.)?vulture\]\s*$/m;
+const VULTURE_SECTION_PATTERN = /^[^\S\r\n\u2028\u2029]*\[(?:tool\.)?vulture\]\s*$/m;
 
 // `no-unused-vars` rule presence/suppression inside an eslint-disable comment
 // (source-file unused-import marker).
@@ -1074,16 +1074,36 @@ const NO_UNUSED_VARS_MARKER_PATTERN =
 // an eslint config file (declaration presence).
 const NO_UNUSED_VARS_RULE_PATTERN = /(?:@typescript-eslint\/)?no-unused-vars/g;
 
-// `#[allow(dead_code)]` / `#![allow(dead_code)]` attribute counts (rust).
-const RUST_ALLOW_DEAD_CODE_PATTERN = /^\s*#!?\[[^\]]*\bdead_code\b[^\]]*\]/gm;
+// Line-anchored markers skip only same-line indentation: a leading `\s*` also
+// consumes newlines and turns a run of blank lines quadratic.
+
+// Start of a line-anchored rust attribute; its body runs to the next `]`.
+const RUST_ATTRIBUTE_OPEN_PATTERN = /^[^\S\r\n\u2028\u2029]*#!?\[/gm;
+
+// Count rust attributes, of any length, whose body matches `marker`. Each body
+// is read once: an opener inside an already-read body cannot match anything the
+// outer body did not, so unclosed `#[` lines stay linear.
+function countRustAttributes(source, marker) {
+  let count = 0;
+  let readTo = 0;
+  for (const opener of source.matchAll(RUST_ATTRIBUTE_OPEN_PATTERN)) {
+    if (opener.index < readTo) continue;
+    const bodyStart = opener.index + opener[0].length;
+    const close = source.indexOf("]", bodyStart);
+    if (close === -1) break;
+    if (marker.test(source.slice(bodyStart, close))) count++;
+    readTo = close + 1;
+  }
+  return count;
+}
 
 // Unused-import lexical markers per dialect. Shell is intentionally absent:
 // shell has no import construct, so no unused-import marker exists for it.
 const UNUSED_IMPORT_MARKERS = Object.freeze({
-  python: /^\s*(?:import|from)\b[^\n]*#\s*noqa\b.*$/gm,
+  python:
+    /^[^\S\r\n\u2028\u2029]*(?:import|from)\b[^\n#]*(?:#(?![^\S\r\n]*noqa\b)[^\n#]*)*#[^\S\r\n]*noqa\b.*$/gm,
   javascript: NO_UNUSED_VARS_MARKER_PATTERN,
   typescript: NO_UNUSED_VARS_MARKER_PATTERN,
-  rust: /^\s*#!?\[[^\]]*\bunused_imports\b[^\]]*\]/gm,
 });
 
 /**
@@ -1097,14 +1117,14 @@ export function detectDeadCodeSourceSignals({ path, dialect: dialectName, text =
   const entries = [];
   const source = String(text ?? "");
   if (dialectName === "rust") {
-    const deadCount = (source.match(RUST_ALLOW_DEAD_CODE_PATTERN) ?? []).length;
+    const deadCount = countRustAttributes(source, /\bdead_code\b/);
     if (deadCount > 0) entries.push({ kind: "allow_dead_code", path, count: deadCount });
   }
   const unusedPattern = UNUSED_IMPORT_MARKERS[dialectName];
-  if (unusedPattern !== undefined) {
-    const unusedCount = (source.match(unusedPattern) ?? []).length;
-    if (unusedCount > 0) entries.push({ kind: "unused_import", path, count: unusedCount });
-  }
+  let unusedCount = 0;
+  if (dialectName === "rust") unusedCount = countRustAttributes(source, /\bunused_imports\b/);
+  else if (unusedPattern !== undefined) unusedCount = (source.match(unusedPattern) ?? []).length;
+  if (unusedCount > 0) entries.push({ kind: "unused_import", path, count: unusedCount });
   return entries;
 }
 
