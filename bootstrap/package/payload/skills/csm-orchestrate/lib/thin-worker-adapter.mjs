@@ -35,8 +35,8 @@ function killGroup(child) {
   child.kill?.("SIGKILL");
 }
 
-// A detached worker does not get the signals the parent's group gets, and would
-// outlive it, so the parent passes them on. One handler serves all workers.
+// A detached child does not get the signals the parent's group gets, and would
+// outlive it, so the parent passes them on. One handler serves all of them.
 const liveWorkers = new Set();
 const PASSED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -52,7 +52,9 @@ function onParentSignal(name) {
   process.kill(process.pid, name);
 }
 
-function trackWorker(stop) {
+// Runs `stop` if the parent is signalled or exits before the returned function
+// is called.
+export function trackWorker(stop) {
   if (liveWorkers.size === 0) {
     // First, so that no other listener has removed itself before the count.
     for (const name of PASSED_SIGNALS) process.prependListener(name, onParentSignal);

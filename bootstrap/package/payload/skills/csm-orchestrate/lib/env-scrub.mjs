@@ -8,7 +8,7 @@
 const SENSITIVE_ENV_PATTERNS = Object.freeze([
   /^GH_TOKEN$/i,
   /^AWS_/i,
-  /(^|[^a-z0-9])(key|keys|secret|password|passwd|pass|pwd|pat|auth|oauth|authorization|bearer|cookie|cookies|credential|credentials|creds|dsn|proxy|webhook)($|[^a-z0-9])/i,
+  /(^|[^a-z0-9])(key|keys|secret|password|passwd|pass|pwd|pat|sk|auth|oauth|authorization|bearer|cookie|cookies|credential|credentials|creds|dsn|proxy|webhook)($|[^a-z0-9])/i,
   // Also run together with a prefix, as in GITHUBTOKEN or ACCESSTOKEN.
   /tokens?($|[^a-z0-9])/i,
   /privatekey|accesskey|signingkey|masterkey|encryptionkey/i,

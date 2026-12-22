@@ -6,7 +6,11 @@ import { publishPublicationDescriptor } from "../../csm-upload/lib/publication.m
 import { assertSchema } from "./contracts.mjs";
 import { digest } from "../../../lib/schema-runtime/index.mjs";
 import { skillExecutorContractDigest } from "./skill-executor-registry.mjs";
-import { csmBuildOwnedSkills, createAllBuildHandoffs } from "./csm-build-handoff.mjs";
+import {
+  csmBuildOwnedSkills,
+  createAllBuildHandoffs,
+  isDefaultBuildHandoff,
+} from "./csm-build-handoff.mjs";
 import { createThinWorkerAdapter } from "./thin-worker-adapter.mjs";
 import canonicalCapabilities from "../capabilities.json" with { type: "json" };
 
@@ -15,6 +19,10 @@ const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const ID = /^[a-z][a-z0-9-]{1,127}$/;
 
 const failure = (code, message) => ({ class: "policy", code, message });
+
+// Handlers bound to a default handoff. They cannot run a session.
+const defaultSessionHandlers = new WeakSet();
+export const isDefaultSessionHandler = (handler) => defaultSessionHandlers.has(handler);
 
 function contextOf(input) {
   const context = input?.context;
@@ -333,7 +341,7 @@ export function createExecutorHandlers({
     if (typeof handoff?.execute !== "function")
       throw new TypeError("csm-build handoff adapter is required");
     for (const skill of csmBuildOwnedSkills())
-      if (handoff.skill === skill)
+      if (handoff.skill === skill) {
         handlers.set(skill, async ({ input, signal, context }) => {
           const result = await handoff.execute(
             {
@@ -366,6 +374,8 @@ export function createExecutorHandlers({
             failure: result.failure ?? null,
           };
         });
+        if (isDefaultBuildHandoff(handoff)) defaultSessionHandlers.add(handlers.get(skill));
+      }
   }
   // T001: register default csmBuildHandoff adapters for all csm-build-owned
   // skills that don't have an explicit handoff, so every skill in
@@ -381,7 +391,7 @@ export function createExecutorHandlers({
     if (typeof handoff?.execute !== "function")
       throw new TypeError("csm-build handoff adapter is required");
     for (const skill of csmBuildOwnedSkills())
-      if (handoff.skill === skill && !handlers.has(skill))
+      if (handoff.skill === skill && !handlers.has(skill)) {
         handlers.set(skill, async ({ input, signal, context }) => {
           const result = await handoff.execute(
             {
@@ -414,6 +424,8 @@ export function createExecutorHandlers({
             failure: result.failure ?? null,
           };
         });
+        if (isDefaultBuildHandoff(handoff)) defaultSessionHandlers.add(handlers.get(skill));
+      }
   }
   return Object.freeze(handlers);
 }

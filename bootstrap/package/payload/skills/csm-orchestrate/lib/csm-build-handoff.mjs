@@ -170,9 +170,16 @@ export function csmBuildOwnedSkills() {
   return [...BUILD_OWNED];
 }
 
+export const agentSessionRequiredMessage = (skill) =>
+  `${skill} requires an agent session running its SKILL.md lifecycle. Direct function dispatch is not available for instruction-led skills.`;
+
+// The handoffs made below, which can only report that a session is needed.
+const defaultHandoffs = new WeakSet();
+export const isDefaultBuildHandoff = (handoff) => defaultHandoffs.has(handoff);
+
 export function createAllBuildHandoffs() {
-  return [...BUILD_OWNED].map((skill) =>
-    createCsmBuildHandoff({
+  return [...BUILD_OWNED].map((skill) => {
+    const handoff = createCsmBuildHandoff({
       skill,
       execute: async () => ({
         status: "blocked",
@@ -182,11 +189,13 @@ export function createAllBuildHandoffs() {
         failure: {
           class: "policy",
           code: "agent-session-required",
-          message: `${skill} requires an agent session running its SKILL.md lifecycle. Direct function dispatch is not available for instruction-led skills.`,
+          message: agentSessionRequiredMessage(skill),
         },
       }),
-    }),
-  );
+    });
+    defaultHandoffs.add(handoff);
+    return handoff;
+  });
 }
 
 export { identityOf as csmBuildRequestIdentity, identityDigest as csmBuildRequestIdentityDigest };

@@ -9,6 +9,7 @@ import {
   validateDurableTerminalRecords,
   validateHandoffRef,
   wasNotDispatched,
+  authorizeDispatch,
 } from "./invocation.mjs";
 import { aggregateGates, reconcileRequirementEvidence } from "./evidence-gates.mjs";
 import {
@@ -74,6 +75,27 @@ import {
 import { saveCursor } from "./run-cursor.mjs";
 
 const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
+
+// The run receipt records an approval in a closed shape. A refused approval may
+// not fit it: it is then recorded as invalid, or (when a field cannot be written
+// at all) as not supplied, so that the refusal still ends in a receipt.
+function receiptableApproval(approval) {
+  if (!approval) return approval;
+  const { approvalId, scope, approvedDigest, approvedAt, expiresAt, status } = approval;
+  const writable =
+    /^approval-[a-z0-9][a-z0-9-]{1,127}$/.test(approvalId) &&
+    Array.isArray(scope) &&
+    scope.length > 0 &&
+    new Set(scope).size === scope.length &&
+    scope.every((item) => typeof item === "string" && item) &&
+    /^sha256:[a-f0-9]{64}$/.test(approvedDigest) &&
+    !Number.isNaN(Date.parse(approvedAt)) &&
+    !Number.isNaN(Date.parse(expiresAt));
+  if (!writable) return null;
+  return ["pending", "approved", "expired", "consumed", "invalid"].includes(status)
+    ? approval
+    : { ...approval, status: "invalid" };
+}
 
 // RK7: a resolver that holds artifacts only in its own process (it says so with
 // `processLocal: true`) knows nothing of them on a later resume. For such a
@@ -581,6 +603,7 @@ async function runOrchestrationInternal({
   const capabilityForSkill = (skill) =>
     capabilityEntries.find((capability) => capability.skill === skill) ?? null;
   const verifiedSandboxInvocable = typeof verifiedSandboxRuntime?.invoke === "function";
+  const sandboxApprovals = new Set();
   // T004/T003: resolve the effective isolation for a node from the executor
   // adapter's per-invocation report (precedence adapter > declared > refuse).
   // T003: on the executor-adapter dispatch seam the absence of a report must
@@ -668,6 +691,14 @@ async function runOrchestrationInternal({
     if (signal) invocationOptions.signal = signal;
     if (dispatchIntentId) invocationOptions.dispatchIntentId = dispatchIntentId;
     if (routing?.action === "sandbox") {
+      const refused = await authorizeDispatch(request, {
+        now: now(),
+        consumed: sandboxApprovals,
+        cursorStore,
+        cursorId,
+        signal,
+      });
+      if (refused) return refused;
       try {
         return await verifiedSandboxRuntime.invoke(
           {
@@ -1587,7 +1618,7 @@ async function runOrchestrationInternal({
         }
         for (const item of results) {
           pending.delete(item.node.nodeId);
-          terminalApproval = item.approval;
+          terminalApproval = receiptableApproval(item.approval);
           if (item.receipt && !item.failure) childReceipts.push(item.receipt);
           phaseEvidence.push(...(item.evidence ?? []));
           phaseTechnical.push(...(item.technical ?? []));

@@ -153,10 +153,14 @@ async function assertRequest(request, { requireExecutableIdentity = false } = {}
 
 function approvalFailure(approval, request, now, consumed) {
   if (!approval) return ["missing-approval", "approval is required"];
+  // Single use is keyed on the id, so an approval without one is refused.
+  if (typeof approval.approvalId !== "string" || !approval.approvalId)
+    return ["approval-invalid", "approval has no approvalId"];
   if (approval.status === "revoked") return ["approval-revoked", "approval was revoked"];
   if (approval.status === "consumed" || consumed.has(approval.approvalId))
     return ["approval-consumed", "approval was already consumed"];
-  if (new Date(approval.expiresAt).getTime() <= now.getTime())
+  // Negated so that an unparseable expiresAt (NaN) is refused too.
+  if (!(new Date(approval.expiresAt).getTime() > now.getTime()))
     return ["approval-expired", "approval has expired"];
   if (approval.status !== "approved") return ["approval-not-approved", "approval is not approved"];
   if (approval.approvedDigest !== request.skillDigest)
@@ -170,11 +174,77 @@ function approvalFailure(approval, request, now, consumed) {
   if (Object.keys(expected).some((key) => approval.binding?.[key] !== expected[key]))
     return ["approval-binding-mismatch", "approval binding does not match invocation"];
   if (
+    !Array.isArray(approval.scope) ||
+    !Array.isArray(request.permissions) ||
     approval.scope.length !== request.permissions.length ||
     request.permissions.some((permission) => !approval.scope.includes(permission))
   )
     return ["approval-scope-mismatch", "approval scope does not cover permissions"];
   return null;
+}
+
+const defaultCursorId = (request) =>
+  `cursor-${request.parentRunId}-${request.phaseId}-${request.edgeId.replace(/^edge-/, "")}`;
+
+function approvalRefusal(request, now, consumed) {
+  const error = approvalFailure(request.approval, request, now, consumed);
+  return error ? preDispatchFailure("blocked", "policy", ...error) : null;
+}
+
+// Single use: the id is taken in memory before the first await, so two dispatches
+// cannot both pass, and then in the durable store when it can record it.
+async function claimApproval(request, { consumed, cursorStore, cursorId }) {
+  const { approvalId } = request.approval;
+  const refused = () =>
+    preDispatchFailure("blocked", "policy", "approval-consumed", "approval was already consumed");
+  if (consumed.has(approvalId)) return refused();
+  consumed.add(approvalId);
+  if (typeof cursorStore?.consumeApproval !== "function") return null;
+  try {
+    await cursorStore.consumeApproval(approvalId, cursorId ?? defaultCursorId(request));
+  } catch {
+    return refused();
+  }
+  return null;
+}
+
+const cancelledRefusal = (request, signal) =>
+  request.cancellation?.requested || signal?.aborted
+    ? preDispatchFailure(
+        "rejected",
+        "timeout",
+        "cancelled",
+        "invocation was cancelled before dispatch",
+      )
+    : null;
+
+// The approval check for a route that does not go through the durable adapter
+// (the verified sandbox). Returns null when the dispatch may start, and the
+// approval is then consumed; otherwise the refusal, marked as not dispatched.
+export async function authorizeDispatch(
+  request,
+  { now = new Date(), consumed, cursorStore = null, cursorId, signal } = {},
+) {
+  const refused = approvalRefusal(request, new Date(now), consumed);
+  if (refused) return refused;
+  // The durable adapter validates the whole request; hold the approval to the
+  // same shape here.
+  const { approval } = request;
+  const current =
+    approval.schema === "csm-orchestrate-approval/1"
+      ? { ...approval, schema: "csm-orchestrate-approval/2" }
+      : approval;
+  if (!(await validSchema("csm-orchestrate-approval/2", current)))
+    return preDispatchFailure(
+      "blocked",
+      "policy",
+      "approval-invalid",
+      "approval does not match the approval schema",
+    );
+  return (
+    cancelledRefusal(request, signal) ??
+    (await claimApproval(request, { consumed, cursorStore, cursorId }))
+  );
 }
 
 export function childIdentityFailure(result, request) {
@@ -329,8 +399,9 @@ export function createHostInvocationAdapter({
   now = () => new Date(),
   terminalInvocations = new Map(),
   requireExecutableIdentity = false,
+  consumedApprovals = new Set(),
+  dispatchRefusal = null,
 } = {}) {
-  const consumedApprovals = new Set();
   const manifest = Array.isArray(capabilities) ? capabilities : capabilities?.skills;
   const capabilityBySkill = new Map((manifest ?? []).map((item) => [item.skill, item]));
   return Object.freeze({
@@ -414,13 +485,9 @@ export function createHostInvocationAdapter({
           "terminal invocation already exists",
         );
       }
-      const durableCursorId =
-        cursorId ??
-        `cursor-${request.parentRunId}-${request.phaseId}-${request.edgeId.replace(/^edge-/, "")}`;
-      const current = new Date(now());
-      const approvalError = approvalFailure(request.approval, request, current, consumedApprovals);
-      if (approvalError)
-        return preDispatchFailure("blocked", "policy", approvalError[0], approvalError[1]);
+      const durableCursorId = cursorId ?? defaultCursorId(request);
+      const refused = approvalRefusal(request, new Date(now()), consumedApprovals);
+      if (refused) return refused;
       if (!host || typeof host.invokeSiblingSkill !== "function")
         return preDispatchFailure(
           "blocked",
@@ -428,20 +495,18 @@ export function createHostInvocationAdapter({
           "unavailable-host",
           "host invocation API is unavailable",
         );
-      if (request.cancellation.requested || signal?.aborted)
-        return preDispatchFailure(
-          "rejected",
-          "timeout",
-          "cancelled",
-          "invocation was cancelled before dispatch",
-        );
-      if (cursorStore && typeof cursorStore.consumeApproval === "function") {
-        try {
-          await cursorStore.consumeApproval(request.approval.approvalId, durableCursorId);
-        } catch {
-          return failure("blocked", "policy", "approval-consumed", "approval was already consumed");
-        }
-      }
+      const cancelled = cancelledRefusal(request, signal);
+      if (cancelled) return cancelled;
+      // Asked last, so that nothing is consumed when the route cannot start.
+      const unstartable = dispatchRefusal?.(request);
+      if (unstartable)
+        return preDispatchFailure("blocked", "policy", unstartable.code, unstartable.message);
+      const unclaimed = await claimApproval(request, {
+        consumed: consumedApprovals,
+        cursorStore,
+        cursorId: durableCursorId,
+      });
+      if (unclaimed) return unclaimed;
       if (cursorStore && typeof cursorStore.recordIdempotency === "function") {
         try {
           await cursorStore.recordIdempotency(key, durableCursorId);
@@ -454,7 +519,6 @@ export function createHostInvocationAdapter({
           );
         }
       }
-      consumedApprovals.add(request.approval.approvalId);
       const controller = new AbortController();
       const attemptRecord = {
         attemptId: `attempt-${request.retry.idempotencyKey.replace(/[^a-z0-9-]/gi, "-")}-${request.retry.attempt}`,

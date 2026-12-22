@@ -309,6 +309,14 @@ function firstFinite(...values) {
   return null;
 }
 
+// The number a ledger row may carry: the schema wants a whole number of at least
+// 0, or null. Rounded up, so a row never reads lower than what was compared with
+// the budget.
+function wholeOrNull(value) {
+  const numeric = finiteNonNegative(value);
+  return numeric === null ? null : Math.ceil(numeric);
+}
+
 function measuredRequestBytes(target, meta) {
   const bytesIn = firstFinite(target.bytesIn, meta.bytesIn);
   const bytesOut = firstFinite(target.bytesOut, meta.bytesOut);
@@ -594,22 +602,22 @@ export function createEgressLedger({
       previousHash,
       runId,
       decision: input.decision,
-      scheme: input.scheme ?? null,
+      scheme: textOrNull(input.scheme),
       targetHost: input.targetHost,
-      targetOrigin: input.targetOrigin ?? null,
+      targetOrigin: textOrNull(input.targetOrigin),
       targetPort: input.targetPort,
-      requestMethod: input.requestMethod ?? null,
-      requestPath: input.requestPath ?? null,
-      bytesIn: input.bytesIn ?? null,
-      bytesOut: input.bytesOut ?? null,
-      latencyMs: input.latencyMs ?? null,
+      requestMethod: textOrNull(input.requestMethod),
+      requestPath: textOrNull(input.requestPath),
+      bytesIn: wholeOrNull(input.bytesIn),
+      bytesOut: wholeOrNull(input.bytesOut),
+      latencyMs: wholeOrNull(input.latencyMs),
       reasonCode: input.reasonCode ?? null,
       policyDigest: input.policyDigest ?? `sha256:${"0".repeat(64)}`,
       credentialRef: input.credentialRef ?? null,
-      taskId: input.taskId ?? null,
-      workerId: input.workerId ?? null,
-      invocationId: input.invocationId ?? null,
-      attempt: input.attempt ?? 0,
+      taskId: textOrNull(input.taskId),
+      workerId: textOrNull(input.workerId),
+      invocationId: textOrNull(input.invocationId),
+      attempt: wholeOrNull(input.attempt) ?? 0,
       timestamp: input.timestamp ?? now(),
     };
     const recordHash = digest(base);
