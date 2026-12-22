@@ -698,6 +698,18 @@ export function serializeDecisionPoints() {
   };
 }
 
+// The route-classification answer must name a skill, so its choice options are
+// the candidates carried in the run state, not the point's criteria labels.
+// "none" lets the model decline; it is never a selectable skill.
+export function pointForState(point, state) {
+  if (point.id !== "route-classification" || !Array.isArray(state?.candidates)) return point;
+  const skills = state.candidates.filter((skill) => typeof skill === "string" && skill.length > 0);
+  if (skills.length === 0) return point;
+  const criteria = Object.fromEntries(skills.map((skill) => [skill, skill]));
+  criteria.none = "no listed skill fits the request";
+  return { ...point, question: { ...point.question, criteria } };
+}
+
 export default {
   DECISION_POINT_SCHEMA,
   DECISION_POINT_SCHEMA_REVISION,

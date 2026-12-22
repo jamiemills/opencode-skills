@@ -854,8 +854,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/csm-autoresearch-adapter.mjs",
-        "sha256": "fbba0a70588c13129a667807e683ac1d8a3e36acd6cfb40c5bd24ab6b231cd16",
-        "bytes": 14352,
+        "sha256": "93f1d6e151eff704cd91418d46753ba1e95c457eeb9808dc73037714c6aa6b6a",
+        "bytes": 16976,
         "mode": "0644"
       },
       {
@@ -872,8 +872,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/decision-adapter/artifact.mjs",
-        "sha256": "d390691d6ffb5cb10eebbcb8843cf44de11e7b3341df439c7a7b1ce5c8dee4c1",
-        "bytes": 19055,
+        "sha256": "a8c0971466307312391688a32342dd7326fac65f809ae9a9711f7ee15684c4d7",
+        "bytes": 19366,
         "mode": "0644"
       },
       {
@@ -896,14 +896,14 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/decision-adapter/consult.mjs",
-        "sha256": "36cf410d79b8bfdfdbdee4f842c5dcac53befe72f932e7967cfdeeb3c83ba4d1",
-        "bytes": 5499,
+        "sha256": "d898d9180650ef075a34542916a6ce63ab7728a2548d7673dd822c0f0e43c4dc",
+        "bytes": 5505,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/decision-adapter/index.mjs",
-        "sha256": "67d211c3f97133935eba1d5b541f2f93c9ffadc5e19c3daceed6968c80925d4b",
-        "bytes": 23348,
+        "sha256": "fcc5a83f1a1b0f72411987361264f339812b5b2e4e5541e958773a5c45237a87",
+        "bytes": 24266,
         "mode": "0644"
       },
       {
@@ -914,8 +914,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/decision-adapter/points.mjs",
-        "sha256": "9850ff9b8c8099efd12a7803ba69464ddd1bcc74109b6eabdc2645e24287088c",
-        "bytes": 25695,
+        "sha256": "7c94688e605b4586ce737961d45f829bc062601fc562033374f140ed5bf60d14",
+        "bytes": 26400,
         "mode": "0644"
       },
       {
@@ -943,9 +943,15 @@
         "mode": "0644"
       },
       {
+        "path": "payload/skills/csm-orchestrate/lib/decision-adapter/redaction.mjs",
+        "sha256": "cd1fbea689471620ddb1e750718f7e055151167c8a2faa24eb0f8f8ce0367dca",
+        "bytes": 842,
+        "mode": "0644"
+      },
+      {
         "path": "payload/skills/csm-orchestrate/lib/decision-adapter/service.mjs",
-        "sha256": "3ae4b0fb7936df74c5cf55b743fb27e2122451617cdcd5e858dca19836faacc5",
-        "bytes": 3133,
+        "sha256": "87a8337cbc5f796a263ffab18d5a6af5bc5a627e831c3c9521403d2c848f3f68",
+        "bytes": 3437,
         "mode": "0644"
       },
       {
@@ -1028,8 +1034,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/phase-compiler.mjs",
-        "sha256": "f66646d861b500feae876ce70629cc71ea99446cea7e1d17bfbaae230efc047a",
-        "bytes": 24602,
+        "sha256": "73ca70a409a083a168661de36268878c63a5d39cdac4936501d5f21c7b257120",
+        "bytes": 24610,
         "mode": "0644"
       },
       {
