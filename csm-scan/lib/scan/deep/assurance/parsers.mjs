@@ -115,23 +115,20 @@ const ACCESSIBILITY_FILES = Object.freeze({
 });
 
 const LICENSE_STEM = /^(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE|UNLICENSE)(?=$|[._-])/i;
-const LICENSE_DOC_EXTENSION = /\.(?:md|markdown|txt|rst|adoc|html)$/i;
-// Variant suffixes such as `-MIT`, `.APACHE2`, `_1_0` or `.LESSER`.
-const LICENSE_VARIANT =
-  /^(?:mit|apache\d*|bsd\d*|a?gpl\d*|lgpl\d*|mpl\d*|isc|cc0|cc|by|sa|bsl|boost|zlib|unicode|lesser|clause|exception|third|party|thirdparty|notices?|commercial|v?\d+)$/i;
+const SOURCE_EXTENSION =
+  /\.(?:[cm]?[jt]sx?|pyi?|go|rs|java|kts?|scala|rb|php|pl|c|h|cc|cpp|hpp|cs|mm?|swift|dart|lua|exs?|erl|cljs?|sh|bash|zsh|ps1|sql|vue|svelte|s?css|less)$/i;
+// Nested pages such as `docs/copyright.md` are prose about the subject.
+const PROSE_PAGE = /\.(?:md|markdown|rst|adoc|html)$/i;
 
-// A licence file is the stem alone, optionally followed by a licence variant
-// and a prose extension. Source files (`license.js`) do not qualify, and the
-// ordinary words "copyright"/"notice" count only when written in capitals.
-function isLicenseFile(base) {
+// A licence file is the stem with any suffix (`-binary`, `.en.md`, `.OpenSSL`)
+// except a source-code extension. A nested, lower-case "copyright"/"notice"
+// documentation page does not count either.
+function isLicenseFile(path) {
+  const base = basenameOf(path);
   const stem = base.match(LICENSE_STEM)?.[1];
-  if (stem === undefined) return false;
-  if (/^(?:copyright|notice)$/i.test(stem) && stem !== stem.toUpperCase()) return false;
-  return base
-    .slice(stem.length)
-    .replace(LICENSE_DOC_EXTENSION, "")
-    .split(/[._-]/)
-    .every((part) => part === "" || /^[A-Z0-9+]+$/.test(part) || LICENSE_VARIANT.test(part));
+  if (stem === undefined || SOURCE_EXTENSION.test(base)) return false;
+  const nestedProse = path.includes("/") && PROSE_PAGE.test(base);
+  return !(nestedProse && (stem === "copyright" || stem === "notice"));
 }
 
 const MANIFEST_DEEP = new Set([
@@ -201,7 +198,7 @@ export function classifyAssurancePath(path) {
   if (Object.hasOwn(TOOL_CONFIG_FILES, base)) return { kind: "configuration", format: "text" };
   if (Object.hasOwn(TOOL_RESULT_FILES, base)) return { kind: "tool_result", format: "text" };
   if (Object.hasOwn(ACCESSIBILITY_FILES, base)) return { kind: "accessibility", format: "text" };
-  if (isLicenseFile(base)) return { kind: "license", format: "text" };
+  if (isLicenseFile(path)) return { kind: "license", format: "text" };
 
   if (
     /\.sbom\.json$/i.test(base) ||
@@ -1118,8 +1115,7 @@ function parseAttestation(path) {
 }
 
 function parseLicense(path) {
-  const base = basenameOf(path);
-  if (!isLicenseFile(base)) {
+  if (!isLicenseFile(path)) {
     return { records: [], diagnostics: [diagnostic(path, "unsupported", "UNSUPPORTED")] };
   }
   return {

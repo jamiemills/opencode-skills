@@ -311,6 +311,8 @@ test("G2-18: source files and prose are not licence files", () => {
     "app/notice-banner.tsx",
     "docs/copyright.md",
     "src/licence-manager.go",
+    "LICENSE.PY",
+    "src/NOTICE.TS",
   ]) {
     assert.equal(classifyAssurancePath(path), null, path);
   }
@@ -326,6 +328,21 @@ test("G2-18: source files and prose are not licence files", () => {
     "COPYRIGHT.md",
     "UNLICENSE",
     "LICENCE.rst",
+    "LICENSE-binary",
+    "NOTICE-binary",
+    "LICENSE.en.md",
+    "LICENSE-dual",
+    "LICENSE-dual.md",
+    "LICENSE.OpenSSL",
+    "LICENSE-docs",
+    "LICENSE_font.txt",
+    "Notice.txt",
+    "notice.txt",
+    "Copyright.txt",
+    "copyright",
+    "notice.md",
+    "debian/copyright",
+    "vendor/x/Notice.txt",
   ]) {
     assert.equal(classifyAssurancePath(path)?.kind, "license", path);
   }
