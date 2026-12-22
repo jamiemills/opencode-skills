@@ -1,0 +1,174 @@
+// Regression tests for the import-graph defects G1-04, G1-05, G1-10b, G1-20
+// and G1-21(a).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { withFixture, makeFixture, cleanupFixture } from "./harness.mjs";
+import { scan, analyzeGraphFacts } from "../lib/scan/deep/architecture.mjs";
+
+async function graphOf(name, files) {
+  return withFixture(name, files, async (dir) => {
+    const result = await scan(dir);
+    return result.findings.importGraph.graph;
+  });
+}
+
+const deps = (graph, file) => [...(graph[file] || [])].toSorted();
+
+test("G1-04: directory, '.' and '..' specifiers resolve to the directory index", async () => {
+  const graph = await graphOf("rr-dirindex", {
+    "package.json": '{"name":"x","type":"module"}',
+    "src/main.js": "import a from './utils';\nrequire('./lib');\n",
+    "src/utils/index.js": "export default 1;\n",
+    "src/lib/index.js": "export default 2;\n",
+    "src/pkg/index.js": "export default 3;\n",
+    "src/pkg/self.js": "import p from '.';\n",
+    "src/pkg/sub/up.js": "import p from '..';\n",
+    // A sibling file named like the directory must not win over '.'.
+    "src/pkg.js": "export default 4;\n",
+  });
+  assert.deepEqual(deps(graph, "src/main.js"), ["src/lib/index.js", "src/utils/index.js"]);
+  assert.deepEqual(deps(graph, "src/pkg/self.js"), ["src/pkg/index.js"]);
+  assert.deepEqual(deps(graph, "src/pkg/sub/up.js"), ["src/pkg/index.js"]);
+});
+
+test("G1-04: TypeScript NodeNext .js/.mjs/.cjs specifiers resolve to TS sources", async () => {
+  const graph = await graphOf("rr-nodenext", {
+    "package.json": '{"name":"x"}',
+    "tsconfig.json": "{}",
+    "src/main.ts":
+      "import {a} from './util.js';\nimport b from './m.mjs';\nimport c from './c.cjs';\nimport d from './view.jsx';\nimport e from './real.js';\n",
+    "src/util.ts": "export const a = 1;\n",
+    "src/m.mts": "export default 1;\n",
+    "src/c.cts": "export default 1;\n",
+    "src/view.tsx": "export default 1;\n",
+    "src/real.js": "export default 1;\n",
+    "src/real.ts": "export default 1;\n",
+  });
+  assert.deepEqual(deps(graph, "src/main.ts"), [
+    "src/c.cts",
+    "src/m.mts",
+    "src/util.ts",
+    "src/view.tsx",
+  ]);
+});
+
+test("G1-05: parenthesized Python imports keep every name, comments included", async () => {
+  const graph = await graphOf("rr-pyparens", {
+    "pyproject.toml": '[project]\nname="p"\n',
+    "pkg/__init__.py": "",
+    "pkg/a.py": "from pkg import (\n    b,  # noqa (see\n    c,\n)\n",
+    "pkg/m.py": "from . import (b, c, d)\n",
+    "pkg/n.py": "from . import (  # noqa\n    c,\n    d,\n)\n",
+    "pkg/b.py": "x=1\n",
+    "pkg/c.py": "x=1\n",
+    "pkg/d.py": "x=1\n",
+  });
+  assert.deepEqual(deps(graph, "pkg/a.py"), ["pkg/b.py", "pkg/c.py"]);
+  assert.deepEqual(deps(graph, "pkg/m.py"), ["pkg/b.py", "pkg/c.py", "pkg/d.py"]);
+  assert.deepEqual(deps(graph, "pkg/n.py"), ["pkg/c.py", "pkg/d.py"]);
+});
+
+test("G1-05: submodule imports fabricate no __init__ self-loop or cycle", async () => {
+  const files = {
+    "pyproject.toml": '[project]\nname="p"\n',
+    "pkg/__init__.py": "from . import a\nfrom . import VERSION\n",
+    "pkg/a.py": "from . import b\n",
+    "pkg/b.py": "from pkg import c\n",
+    "pkg/c.py": "from . import VERSION\n",
+  };
+  await withFixture("rr-pyinit", files, async (dir) => {
+    const facts = await analyzeGraphFacts(dir, {});
+    assert.deepEqual(facts.selfLoops, []);
+    const graph = (await scan(dir)).findings.importGraph.graph;
+    assert.deepEqual(deps(graph, "pkg/__init__.py"), ["pkg/a.py"]);
+    assert.deepEqual(deps(graph, "pkg/a.py"), ["pkg/b.py"]);
+    assert.deepEqual(deps(graph, "pkg/b.py"), ["pkg/c.py"]);
+    // A name that is not a submodule still depends on the package itself.
+    assert.deepEqual(deps(graph, "pkg/c.py"), ["pkg/__init__.py"]);
+  });
+});
+
+test("G1-05: Rust grouped use declarations produce edges", async () => {
+  const graph = await graphOf("rr-rustgroups", {
+    "Cargo.toml": '[package]\nname="r"\nversion="0.1.0"\n',
+    "src/lib.rs": "mod a;\nmod b;\nmod c;\nmod d;\nmod e;\n",
+    "src/a.rs": "use crate::{b::Thing, c};\n",
+    "src/b.rs": "use crate::a::X;\n",
+    "src/c.rs": "",
+    "src/d.rs": "pub use crate::{\n    b::{self, Thing}, // keep; really\n    c as other,\n};\n",
+    "src/e.rs": "use super::{b::Thing, c};\nuse self::{inner::Y};\nmod inner;\n",
+    "src/e/inner.rs": "use super::super::{a};\n",
+  });
+  assert.deepEqual(deps(graph, "src/a.rs"), ["src/b.rs", "src/c.rs"]);
+  assert.deepEqual(deps(graph, "src/d.rs"), ["src/b.rs", "src/c.rs"]);
+  assert.deepEqual(deps(graph, "src/e.rs"), ["src/b.rs", "src/c.rs", "src/e/inner.rs"]);
+});
+
+test("G1-10b: semicolon-less export lines parse in linear time", async () => {
+  const files = {
+    "package.json": '{"name":"x"}',
+    "src/c.js": `import b from './b'\n${"export const a = 1\n".repeat(40000)}`,
+    "src/b.js": "export default 1\n",
+  };
+  await withFixture("rr-quadratic", files, async (dir) => {
+    const started = performance.now();
+    const graph = (await scan(dir)).findings.importGraph.graph;
+    const elapsed = performance.now() - started;
+    assert.deepEqual(deps(graph, "src/c.js"), ["src/b.js"]);
+    // Quadratic parsing takes well over 10s on this input; linear is far under.
+    assert.ok(elapsed < 6000, `scan took ${Math.round(elapsed)}ms`);
+  });
+});
+
+test("G1-10b: a preceding semicolon-less 'export type' does not swallow the next import", async () => {
+  const graph = await graphOf("rr-typeswallow", {
+    "package.json": '{"name":"x"}',
+    "tsconfig.json": "{}",
+    "src/a.ts": "export type N = number\nimport b from './b'\nimport type { T } from './t'\n",
+    "src/b.ts": "export default 1\n",
+    "src/t.ts": "export type T = 1\n",
+  });
+  assert.deepEqual(deps(graph, "src/a.ts"), ["src/b.ts"]);
+});
+
+test("G1-20: config symlinks that leave the repository are not read", async () => {
+  const outside = makeFixture("rr-outside", {
+    "contracts.ini":
+      "[importlinter:contract:1]\nname = OUTSIDE-SECRET-NAME\ntype = forbidden\nsource_modules =\n    outside.module\nforbidden_modules =\n    x\n",
+    "architecture.toml": '[[layers]]\nname = "OUTSIDE-LAYER-NAME"\nmodules = ["m"]\n',
+  });
+  try {
+    await withFixture("rr-symlink", { "src/a.js": "1\n" }, async (dir) => {
+      fs.symlinkSync(path.join(outside, "contracts.ini"), path.join(dir, ".importlinter"));
+      fs.symlinkSync(path.join(outside, "architecture.toml"), path.join(dir, "architecture.toml"));
+      const { findings } = await scan(dir);
+      assert.equal(findings.importContracts, undefined);
+      assert.equal(findings.canonical, undefined);
+      assert.doesNotMatch(JSON.stringify(findings), /OUTSIDE/);
+    });
+  } finally {
+    cleanupFixture(outside);
+  }
+});
+
+test("G1-21: quotes inside regex literals do not revive commented-out imports", async () => {
+  const graph = await graphOf("rr-regexquote", {
+    "package.json": '{"name":"x"}',
+    "src/main.js": [
+      "const q = s.replace(/'/g, '');",
+      "// const old = require('./dead');",
+      "/* import('./dead2') */",
+      'if (/["`]/.test(s)) x = a / 2; // require("./dead")',
+      "return /[/']/.test(s);",
+      "// require('./dead')",
+      "const ratio = (a) / b; const r = require('./live');",
+      "",
+    ].join("\n"),
+    "src/dead.js": "",
+    "src/dead2.js": "",
+    "src/live.js": "",
+  });
+  assert.deepEqual(deps(graph, "src/main.js"), ["src/live.js"]);
+});

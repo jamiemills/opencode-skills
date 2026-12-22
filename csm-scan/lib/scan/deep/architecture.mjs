@@ -27,7 +27,7 @@
 //
 // ESM only. Zero npm deps. node: builtins only. Read-only.
 
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { descriptorFor, detectEcosystems } from "../shared/ecosystem.mjs";
 import { readManifest } from "../shared/manifest.mjs";
@@ -49,6 +49,8 @@ import {
 } from "./architecture/graph-facts.mjs";
 import { detectDynamicIndicators } from "./architecture/indicators.mjs";
 import { scanCanonicalLayerModel } from "./architecture/canonical.mjs";
+import { maskJsComments } from "./architecture/js-mask.mjs";
+import { readBoundedFile } from "../shared/reads.mjs";
 
 // ---------------------------------------------------------------------------
 // Low-level helpers
@@ -358,13 +360,43 @@ const JS_EXTS = [
   "/index.cts",
 ];
 
+function isFile(absPath) {
+  try {
+    return statSync(absPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function probeJs(baseAbs) {
   for (const ext of JS_EXTS) {
     const cand = baseAbs + ext;
-    if (existsSync(cand)) return cand;
+    if (isFile(cand)) return cand;
   }
   return null;
 }
+
+// "." / ".." / "dir/" name a directory: its package.json `main`, then index.
+function probeJsDirectory(dirAbs) {
+  const main = readJson(join(dirAbs, "package.json"))?.main;
+  if (typeof main === "string") {
+    const cand = probeJs(join(dirAbs, main));
+    if (cand) return cand;
+  }
+  for (const ext of JS_EXTS) {
+    if (ext.startsWith("/") && isFile(dirAbs + ext)) return dirAbs + ext;
+  }
+  return null;
+}
+
+// TypeScript NodeNext: a TS source imports the emitted name (`./util.js`) of a
+// sibling TS module (`util.ts`).
+const TS_EMITTED_SOURCES = Object.freeze({
+  ".js": [".ts", ".tsx"],
+  ".jsx": [".tsx"],
+  ".mjs": [".mts"],
+  ".cjs": [".cts"],
+});
 
 // ---------------------------------------------------------------------------
 // Import parsing — one resolver family per ecosystem.
@@ -399,7 +431,10 @@ function joinParenLines(content) {
   const out = [];
   let buf = "";
   let depth = 0;
-  for (const raw of physical) {
+  for (const physicalLine of physical) {
+    // Comments are removed line by line: once lines are joined, a `#` would
+    // otherwise swallow every name that follows it.
+    const raw = physicalLine.replace(/('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|#.*$/g, "$1");
     const noStr = raw.replace(/(?:#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")/g, "");
     for (const ch of noStr) {
       if (ch === "(") depth++;
@@ -415,45 +450,65 @@ function joinParenLines(content) {
   return out;
 }
 
-function resolvePythonAbsolute(modulePath, names, topPackages, repoPath) {
+// `from package import names`: a name that is a submodule depends on that
+// submodule only. The package itself is a dependency only when some name is
+// not a submodule (or there are no names), so importing siblings does not
+// fabricate edges to, and cycles through, `__init__.py`.
+function resolvePythonImport(base, baseTarget, names, repoPath) {
   const out = [];
-  const segs = String(modulePath || "")
-    .split(".")
-    .filter(Boolean);
-  if (!segs.length) return out;
-  const pkgRel = topPackages.get(segs[0]);
-  if (!pkgRel) return out; // external / unknown top-level package
-  const pkgRootAbs = join(repoPath, pkgRel);
-  const sub = segs.slice(1).join("/");
-  const base = sub ? join(pkgRootAbs, sub) : pkgRootAbs;
-  const baseTarget = probePython(base);
-  if (baseTarget) out.push(toRel(repoPath, baseTarget));
+  let needsBase = names.length === 0;
   for (const name of names) {
-    if (!name) continue;
-    const nf = probePython(join(base, name));
-    if (nf) out.push(toRel(repoPath, nf));
+    const submodule = probePython(join(base, name));
+    if (submodule) out.push(toRel(repoPath, submodule));
+    else needsBase = true;
   }
+  const baseIsPackage =
+    baseTarget && (baseTarget.endsWith("/") || basenameOf(baseTarget) === "__init__.py");
+  if (baseTarget && (needsBase || !baseIsPackage)) out.unshift(toRel(repoPath, baseTarget));
   return out;
 }
 
+function resolvePythonAbsolute(modulePath, names, topPackages, repoPath) {
+  const segs = String(modulePath || "")
+    .split(".")
+    .filter(Boolean);
+  if (!segs.length) return [];
+  const pkgRel = topPackages.get(segs[0]);
+  if (!pkgRel) return []; // external / unknown top-level package
+  const pkgRootAbs = join(repoPath, pkgRel);
+  const sub = segs.slice(1).join("/");
+  const base = sub ? join(pkgRootAbs, sub) : pkgRootAbs;
+  return resolvePythonImport(base, probePython(base), names, repoPath);
+}
+
+// The package in directory `base` itself (`from . import x`).
+function probePythonPackage(base) {
+  const init = join(base, "__init__.py");
+  if (existsSync(init)) return init;
+  return isDirectory(base) ? `${toPosix(base)}/` : null;
+}
+
 function resolvePythonRelative(file, dots, module, names, repoPath) {
-  const out = [];
   let base = dirname(join(repoPath, file));
   for (let i = 1; i < dots; i++) base = dirname(base);
   if (module) base = join(base, module.replace(/\./g, "/"));
-  const bf = probePython(base);
-  if (bf) out.push(toRel(repoPath, bf));
-  for (const name of names) {
-    if (!name) continue;
-    const nf = probePython(join(base, name));
-    if (nf) out.push(toRel(repoPath, nf));
-  }
-  return out;
+  const baseTarget = module ? probePython(base) : probePythonPackage(base);
+  return resolvePythonImport(base, baseTarget, names, repoPath);
 }
 
 function resolveJsRelative(file, imp, repoPath) {
   const fromDir = dirname(join(repoPath, file));
-  const cand = probeJs(join(fromDir, imp));
+  const base = join(fromDir, imp);
+  if (/(?:^|\/)\.{0,2}$/.test(imp)) {
+    const index = probeJsDirectory(base.replace(/\/$/, ""));
+    return index ? toRel(repoPath, index) : null;
+  }
+  let cand = probeJs(base);
+  const emitted = extOf(imp);
+  if (!cand && /\.[cm]?tsx?$/i.test(file) && Object.hasOwn(TS_EMITTED_SOURCES, emitted)) {
+    const stem = base.slice(0, -emitted.length);
+    cand = TS_EMITTED_SOURCES[emitted].map((ext) => stem + ext).find(isFile) ?? null;
+  }
   return cand ? toRel(repoPath, cand) : null;
 }
 
@@ -676,14 +731,72 @@ function resolveShellRelative(file, imp, repoPath) {
   return null;
 }
 
+// Rust `use` trees ----------------------------------------------------------
+
+// Split the body of a `{…}` group at its top-level commas.
+function splitRustGroup(body) {
+  const items = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "{") depth++;
+    else if (body[i] === "}") depth--;
+    else if (body[i] === "," && depth === 0) {
+      items.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  items.push(body.slice(start));
+  return items;
+}
+
+// Expand `a::{b::C, d::{self, e}}` into the segment lists it imports.
+function expandRustUseTree(tree, prefix, out, depth = 0) {
+  if (depth > 16) return;
+  const open = tree.indexOf("{");
+  const head = (open < 0 ? tree : tree.slice(0, open)).replace(/\s+as\s+[\s\S]*$/, "");
+  const segments = [...prefix];
+  for (const segment of head.split("::")) {
+    const name = segment.trim();
+    if (name && name !== "*") segments.push(name);
+  }
+  if (open < 0) {
+    // `{self, …}` names the prefix itself.
+    if (prefix.length && segments.length > prefix.length && segments.at(-1) === "self")
+      segments.pop();
+    if (segments.length) out.push(segments);
+    return;
+  }
+  const body = tree.slice(open + 1, tree.lastIndexOf("}"));
+  for (const item of splitRustGroup(body)) {
+    if (item.trim()) expandRustUseTree(item.trim(), segments, out, depth + 1);
+  }
+}
+
+function rustUsePaths(content, visibility) {
+  // The tree ends at the first `;` that is not inside a comment.
+  const useRe = new RegExp(
+    `^[\\t ]*${visibility}use\\s+((?:[^;/]|//[^\\n]*|/\\*[\\s\\S]*?\\*/)+);`,
+    "gm",
+  );
+  const out = [];
+  for (const match of content.matchAll(useRe)) {
+    const tree = match[1].replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ").trim();
+    expandRustUseTree(tree, [], out);
+  }
+  return out;
+}
+
 // JS/TS type-only detection -------------------------------------------------
 
 // A named-specifier clause `{ … }` is fully type-only when every specifier is
 // prefixed with `type` (e.g. `{ type T }`, `{ type A, type B }`).
 function isClauseAllType(clause) {
-  const m = clause && clause.match(/\{([^}]*)\}/);
-  if (!m) return false;
-  const specs = m[1]
+  const open = clause ? clause.indexOf("{") : -1;
+  const close = open < 0 ? -1 : clause.indexOf("}", open);
+  if (close < 0) return false;
+  const specs = clause
+    .slice(open + 1, close)
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -691,71 +804,29 @@ function isClauseAllType(clause) {
   return specs.every((s) => /^type\b/.test(s));
 }
 
-function maskJsComments(content) {
-  const chars = String(content).split("");
-  let state = "code";
-  let escaped = false;
-  for (let i = 0; i < chars.length; i++) {
-    const char = chars[i];
-    const next = chars[i + 1];
-    if (state === "line-comment") {
-      if (char === "\n" || char === "\r") state = "code";
-      else chars[i] = " ";
-      continue;
-    }
-    if (state === "block-comment") {
-      if (char === "*" && next === "/") {
-        chars[i] = " ";
-        chars[i + 1] = " ";
-        i++;
-      } else if (char !== "\n" && char !== "\r") {
-        chars[i] = " ";
-      }
-      if (char === "*" && next === "/") state = "code";
-      continue;
-    }
-    if (state !== "code") {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (
-        (state === "single" && char === "'") ||
-        (state === "double" && char === '"') ||
-        (state === "template" && char === "`")
-      )
-        state = "code";
-      continue;
-    }
-    if (char === "'") {
-      state = "single";
-      continue;
-    }
-    if (char === '"') {
-      state = "double";
-      continue;
-    }
-    if (char === "`") {
-      state = "template";
-      continue;
-    }
-    if (char === "/" && next === "/") {
-      chars[i] = " ";
-      chars[i + 1] = " ";
-      i++;
-      state = "line-comment";
-    } else if (char === "/" && next === "*") {
-      chars[i] = " ";
-      chars[i + 1] = " ";
-      i++;
-      state = "block-comment";
-    }
-  }
-  return chars.join("");
-}
+// Static statements are parsed after comments are position-masked. A clause
+// runs from its `import`/`export` keyword to the first quote or semicolon, and
+// never past the next line that opens another statement. That bounds the work
+// to one pass over the file (no rescanning on semicolon-less code) and stops an
+// unterminated statement from swallowing the import that follows it.
+const JS_STATEMENT_START_RE = /^[\t ]*(?:import|export)(?=\s)/gm;
+const JS_CLAUSE_END_RE = /[;'"`]/;
+const JS_SPECIFIER_RE = /['"]([^'"\n]+)['"]/y;
 
-// Static statements are parsed after comments are position-masked. Requiring
-// `from` for clauses prevents unrelated later strings from being consumed.
-const JS_FROM_RE =
-  /^[\t ]*(import|export)\s+(type\s+)?([^;'"`]*?\bfrom\s*)['"]([^'"\n]+)['"][\t ]*;?/gm;
+function* jsFromClauses(source) {
+  const starts = [...source.matchAll(JS_STATEMENT_START_RE)];
+  for (let i = 0; i < starts.length; i++) {
+    const from = starts[i].index + starts[i][0].length;
+    const statement = source.slice(from, starts[i + 1]?.index ?? source.length);
+    const end = statement.search(JS_CLAUSE_END_RE);
+    if (end < 0) continue;
+    const clause = statement.slice(0, end).trim();
+    if (!/\bfrom$/.test(clause.slice(-5))) continue;
+    JS_SPECIFIER_RE.lastIndex = end;
+    const specifier = JS_SPECIFIER_RE.exec(statement);
+    if (specifier) yield { clause, specifier: specifier[1] };
+  }
+}
 const JS_SIDE_EFFECT_RE = /^[\t ]*import[\t ]*['"]([^'"\n]+)['"][\t ]*;?/gm;
 const JS_DYN_RE = /\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g;
 const JS_REQUIRE_RE = /\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g;
@@ -807,7 +878,7 @@ function parseImports(filePath, ecosystem, ctx) {
       if (relRe.test(line)) {
         const m = line.match(/^\s*from\s+(\.+)([\w.]*)\s+import\s+(.+)$/);
         if (m) {
-          const names = splitNames(m[3]);
+          const names = splitNames(m[3].replace(/[()]/g, ""));
           for (const t of resolvePythonRelative(
             filePath,
             m[1].length,
@@ -815,7 +886,7 @@ function parseImports(filePath, ecosystem, ctx) {
             names,
             ctx.repoPath,
           ))
-            add(t, "from-import");
+            if (t !== filePath) add(t, "from-import");
         }
         continue;
       }
@@ -824,7 +895,7 @@ function parseImports(filePath, ecosystem, ctx) {
         if (m) {
           const names = splitNames(m[2].replace(/[()]/g, ""));
           for (const t of resolvePythonAbsolute(m[1], names, ctx.topPackages, ctx.repoPath))
-            add(t, "from-import");
+            if (t !== filePath) add(t, "from-import");
           continue;
         }
         m = line.match(/^\s*import\s+([\w.,\s]+)$/);
@@ -838,14 +909,11 @@ function parseImports(filePath, ecosystem, ctx) {
     }
   } else if (ecosystem === "javascript" || ecosystem === "typescript") {
     const importSource = maskJsComments(content);
-    JS_FROM_RE.lastIndex = 0;
-    let m;
-    while ((m = JS_FROM_RE.exec(importSource))) {
-      const clause = m[3] || "";
-      if (m[2] || isClauseAllType(clause)) continue; // type-only: no edge
-      const spec = m[4];
-      add(resolveJsSpecifier(spec, filePath, ctx), "import");
+    for (const { clause, specifier } of jsFromClauses(importSource)) {
+      if (/^type\s/.test(clause) || isClauseAllType(clause)) continue; // type-only: no edge
+      add(resolveJsSpecifier(specifier, filePath, ctx), "import");
     }
+    let m;
     JS_SIDE_EFFECT_RE.lastIndex = 0;
     while ((m = JS_SIDE_EFFECT_RE.exec(importSource)))
       add(resolveJsSpecifier(m[1], filePath, ctx), "side-effect");
@@ -861,29 +929,24 @@ function parseImports(filePath, ecosystem, ctx) {
     // pub-aware superset of the descriptor regexes (handles `pub use`/`pub mod`
     // re-exports, which the `^\s*(?:use|mod)` descriptor anchors would miss).
     const VIS = "(?:pub(?:\\s*\\([^)]*\\))?\\s+)?";
-    const crateRe = new RegExp(`^\\s*${VIS}use\\s+crate::([\\w:]+)`, "gm");
-    let m;
-    while ((m = crateRe.exec(content))) {
-      const segs = m[1].split("::").filter(Boolean);
-      for (const t of resolveRustCrate(segs, filePath, ctx.crateRoots, ctx.repoPath))
+    const paths = rustUsePaths(content, VIS);
+    for (const path of paths) {
+      if (path[0] !== "crate") continue;
+      for (const t of resolveRustCrate(path.slice(1), filePath, ctx.crateRoots, ctx.repoPath))
         add(t, "use-crate");
     }
     if (desc.importSyntax.self) {
-      const selfRe = new RegExp(`^\\s*${VIS}use\\s+self::([\\w:]+)`, "gm");
-      let sm;
-      while ((sm = selfRe.exec(content))) {
-        const segs = sm[1].split("::").filter(Boolean);
+      for (const path of paths) {
+        if (path[0] !== "self") continue;
         const base = rustModuleBaseDir(filePath, ctx.crateRoots);
-        for (const t of resolveRustPath(base, segs, ctx.repoPath)) add(t, "use-self");
+        for (const t of resolveRustPath(base, path.slice(1), ctx.repoPath)) add(t, "use-self");
       }
     }
     if (desc.importSyntax.super) {
-      const superRe = new RegExp(`^\\s*${VIS}use\\s+super::([\\w:]+)`, "gm");
-      let sup;
-      while ((sup = superRe.exec(content))) {
-        const segs = sup[1].split("::").filter(Boolean);
+      for (const path of paths) {
+        if (path[0] !== "super") continue;
         const base = dirnameOf(rustModuleBaseDir(filePath, ctx.crateRoots));
-        for (const t of resolveRustPath(base, segs, ctx.repoPath)) add(t, "use-super");
+        for (const t of resolveRustPath(base, path.slice(1), ctx.repoPath)) add(t, "use-super");
       }
     }
     const modRe = new RegExp(`^\\s*${VIS}mod\\s+(\\w+)`, "gm");
@@ -892,13 +955,8 @@ function parseImports(filePath, ecosystem, ctx) {
       for (const t of resolveRustMod(mm[1], filePath, ctx.crateRoots, ctx.repoPath)) add(t, "mod");
     }
     // Bare `use crate-name::…`: emit an edge only for local crate names.
-    const bareRe = new RegExp(
-      `^\\s*${VIS}use\\s+(?!crate::|self::|super::)([A-Za-z_][\\w]*(?:::[\\w]+)*)`,
-      "gm",
-    );
-    let bm;
-    while ((bm = bareRe.exec(content))) {
-      const head = bm[1].split("::")[0];
+    for (const [head] of paths) {
+      if (head === "crate" || head === "self" || head === "super") continue;
       const root = ctx.localCrateRoots.get(head);
       if (root) add(root, "use-bare");
     }
@@ -920,7 +978,6 @@ function parseImports(filePath, ecosystem, ctx) {
 }
 
 function resolveJsSpecifier(spec, filePath, ctx) {
-  if (spec === "." || spec === "..") return null;
   if (spec.startsWith(".") || spec.startsWith("/")) {
     if (spec.startsWith("/")) {
       const cand = probeJs(join(ctx.repoPath, spec.slice(1)));
@@ -1482,10 +1539,12 @@ const IMPORT_CONTRACT_MODULE_CAP = 32;
 
 function readImportContracts(repoPath) {
   const file = join(repoPath, ".importlinter");
-  if (!existsSync(file)) return null;
+  // Contained read: a symlink that leaves the repository is never followed.
+  const content = readBoundedFile(file, { containmentRoot: repoPath });
+  if (content == null) return null;
   let parsed;
   try {
-    parsed = parseIniSections(readContent(file));
+    parsed = parseIniSections(content);
   } catch {
     return null;
   }
