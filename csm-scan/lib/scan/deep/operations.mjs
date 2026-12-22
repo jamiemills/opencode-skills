@@ -78,10 +78,70 @@ function stripComment(value) {
   return value.replace(/("[^"]*"|'[^']*')|(^|\s)#.*$/g, (_match, quoted) => quoted ?? "").trim();
 }
 
+// A flow collection longer than this is left as written.
+const FLOW_JOIN_LINE_LIMIT = 200;
+
+// One line of a flow collection: its text without the comment, and the bracket
+// depth after it. Brackets inside quoted scalars do not count.
+function scanFlowLine(text, depth) {
+  let quote = null;
+  let end = 0;
+  for (; end < text.length; end++) {
+    const char = text[end];
+    if (quote !== null) {
+      if (quote === '"' && char === "\\") end++;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    const boundary = end === 0 || /[\s[{,:]/.test(text[end - 1]);
+    if ((char === '"' || char === "'") && boundary) quote = char;
+    else if (char === "#" && (end === 0 || /\s/.test(text[end - 1]))) break;
+    else if (char === "[" || char === "{") depth++;
+    else if (char === "]" || char === "}") depth--;
+  }
+  return { code: text.slice(0, end).trim(), depth };
+}
+
+// The value of a `key:`, `- ` or `- key:` line that opens a flow collection.
+const FLOW_VALUE_RE =
+  /^(?:-[ \t]+)?(?:(?:"[^"\n]*"|'[^'\n]*'|[^'"#[{\s][^#:]*(?::(?![ \t])[^#:]*)*):[ \t]+)?[[{]/;
+
+// Join the flow collection that starts on `lines[start]` (or, for a bare
+// `key:`, on the next line) into one line. Returns null when there is none, or
+// when its brackets never balance.
+function joinFlow(lines, start) {
+  const first = lines[start].trimStart();
+  const indent = lines[start].length - first.length;
+  let next = start;
+  let head = "";
+  let opening = first;
+  if (/:[ \t]*(?:#.*)?$/.test(first)) {
+    do next++;
+    while (next < lines.length && /^[ \t]*(?:#.*)?$/.test(lines[next]));
+    opening = lines[next]?.trimStart() ?? "";
+    if (!/^[[{]/.test(opening) || lines[next].length - opening.length <= indent) return null;
+    head = `${scanFlowLine(first, 0).code} `;
+  } else if (!FLOW_VALUE_RE.test(first)) {
+    return null;
+  }
+  let { code, depth } = scanFlowLine(opening, 0);
+  const parts = [code];
+  let last = next;
+  while (depth > 0 && last + 1 < lines.length && last - start < FLOW_JOIN_LINE_LIMIT) {
+    const text = lines[++last].trimStart();
+    if (text !== "" && lines[last].length - text.length <= indent && !/^[\]}]/.test(text)) break;
+    ({ code, depth } = scanFlowLine(text, depth));
+    parts.push(code);
+  }
+  if (depth !== 0 || last === start) return null;
+  return { text: head + parts.filter(Boolean).join(" "), end: last };
+}
+
 // G2-15: YAML allows any indent width and list items level with their key. The
 // line parsers below expect one shape (two spaces per level, list items one
 // level below their key), so re-indent to it. Full-line comments are blanked;
-// block-scalar bodies keep their relative indentation.
+// block-scalar bodies keep their relative indentation. Flow collections that
+// span lines are joined, and quoted keys are unquoted.
 export function normalizeYamlIndent(content) {
   const out = [];
   const stack = [];
@@ -96,8 +156,10 @@ export function normalizeYamlIndent(content) {
     stack.push({ indent, dash, level });
     return level;
   };
-  for (const line of String(content).split(/\r?\n/)) {
-    const text = line.trimStart();
+  const lines = String(content).split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    let text = line.trimStart();
     const indent = line.length - text.length;
     if (block && (text === "" || indent > block.indent)) {
       if (text !== "") block.body ??= indent;
@@ -110,6 +172,12 @@ export function normalizeYamlIndent(content) {
       out.push("");
       continue;
     }
+    const flow = joinFlow(lines, index);
+    if (flow !== null) {
+      text = flow.text;
+      index = flow.end;
+    }
+    text = text.replace(/^((?:-[ \t]+)?)(["'])([\w.-]+)\2(?=:(?:\s|$))/, "$1$3");
     const item = text.match(/^-(?:[ \t]+|$)/);
     let level = open(indent, item !== null);
     out.push("  ".repeat(level) + (item ? `- ${text.slice(item[0].length)}` : text));
@@ -514,9 +582,17 @@ function collectUsesRefs(content) {
 // sha (or declared tag ref) + the version comment. Full SHAs and URLs never
 // reach the model.
 function parsePin(rawUses) {
-  const commentMatch = rawUses.match(/#[ \t]*([^\s]+)[ \t]*$/);
-  const version = commentMatch ? commentMatch[1] : null;
-  const refPart = stripQuotes(commentMatch ? rawUses.slice(0, commentMatch.index) : rawUses);
+  // The comment may be several words and the ref may be quoted: split off the
+  // comment first, then take the version-like word (or the only word) from it.
+  const value = stripComment(rawUses);
+  const words = rawUses
+    .slice(rawUses.indexOf(value) + value.length)
+    .replace(/^\s*#/, "")
+    .split(/\s+/)
+    .filter(Boolean);
+  const version =
+    words.find((word) => /^v?\d[\w.+-]*$/.test(word)) ?? (words.length === 1 ? words[0] : null);
+  const refPart = stripQuotes(value);
   const at = refPart.lastIndexOf("@");
   if (at <= 0) return null;
   const action = refPart.slice(0, at).trim();
@@ -675,7 +751,8 @@ function analyzeDockerfile(repoPath) {
         if (baseImages.length > 1) isMultiStage = true;
       }
       const userMatch = trimmed.match(/^USER\s+(\S+)/i);
-      if (userMatch) user = userMatch[1];
+      // `USER "root"` is still root.
+      if (userMatch) user = userMatch[1].replace(/["']/g, "");
       const portMatch = trimmed.match(/^EXPOSE\s+(\d+)/i);
       if (portMatch) {
         exposedPorts.push(parseInt(portMatch[1], 10));

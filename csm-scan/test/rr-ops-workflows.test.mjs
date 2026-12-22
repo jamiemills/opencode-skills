@@ -152,3 +152,96 @@ test("G2-16: process.on('exit') handlers are detected", async () => {
   const f = await scanFiles({ "s.js": "process.on('exit', () => {});\n" });
   assert.deepEqual(f.gracefulShutdown, [{ pattern: "Process exit handler", fileCount: 1 }]);
 });
+
+test("G2-15: quoted job ids, keys and scopes keep their jobs and steps", async () => {
+  const f = await scanFiles({
+    ".github/workflows/a.yml": `"on":
+  "push":
+"jobs":
+  "a":
+    "runs-on": x
+    'permissions':
+      "contents": write # c
+    "steps":
+      - "run": ruff check
+  'b-2':
+    runs-on: y
+    needs: ["a"]
+    steps:
+      - run: mypy .
+`,
+  });
+  const ci = github(f);
+  assert.deepEqual(ci.jobs, ["a", "b-2"]);
+  assert.deepEqual(ci.triggers, ["push"]);
+  assert.deepEqual(ci.stepTools, ["mypy", "ruff"]);
+  assert.deepEqual(
+    ci.workflows[0].jobs.map(({ id, runsOn, needs }) => [id, runsOn, needs]),
+    [
+      ["a", ["x"], []],
+      ["b-2", ["y"], ["a"]],
+    ],
+  );
+  assert.deepEqual(ci.workflows[0].jobs[0].permissions, { contents: "write" });
+});
+
+test("G2-15: pins with quotes or a multi-word comment give action, ref and short sha", async () => {
+  const f = await scanFiles({
+    ".github/workflows/a.yml": `on: push
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - uses: actions/checkout@${SHA} # v4 pinned by renovate
+      - uses: "actions/cache@v4" # tag: v4.1
+      - uses: 'actions/setup-node@v4' # don't bump
+      - uses: actions/upload-artifact@v4 # v4.3.1
+`,
+  });
+  assert.deepEqual(github(f).workflows[0].pins, [
+    { action: "actions/checkout", sha: "aaaaaaaa", version: "v4" },
+    { action: "actions/cache", ref: "v4", version: "v4.1" },
+    { action: "actions/setup-node", ref: "v4", version: null },
+    { action: "actions/upload-artifact", ref: "v4", version: "v4.3.1" },
+  ]);
+});
+
+test("G2-15: flow lists spanning several lines give triggers, needs and labels", async () => {
+  for (const on of [
+    "on:\n  [push,\n   pull_request]\n",
+    "on: [push, # a ] in a comment\n  pull_request]\n",
+    "on:\n  [\n    push,\n    pull_request\n  ]\n",
+    "on: {push: {branches: [main]},\n  pull_request: {}}\n",
+  ]) {
+    const f = await scanFiles({
+      ".github/workflows/a.yml": `${on}jobs:\n  a:\n    runs-on: [self-hosted,\n      linux]\n    needs:\n      [b,\n       c]\n    steps:\n      - run: |\n          x=[\n          ruff check\n      - run: mypy .\n`,
+    });
+    const ci = github(f);
+    assert.deepEqual(ci.triggers, ["push", "pull_request"], on);
+    assert.deepEqual(ci.workflows[0].jobs[0].runsOn, ["self-hosted", "linux"], on);
+    assert.deepEqual(ci.workflows[0].jobs[0].needs, ["b", "c"], on);
+    assert.deepEqual(ci.stepTools, ["mypy", "ruff"], on);
+  }
+});
+
+test("W22: a quoted USER root is still root", async () => {
+  for (const [user, expected] of [
+    ['"root"', false],
+    ["'0:0'", false],
+    ['"root":"root"', false],
+    ['"app"', true],
+  ]) {
+    const f = await scanFiles({ Dockerfile: `FROM node:20\nUSER ${user}\n` });
+    assert.equal(f.dockerfiles[0].hasUser, expected, user);
+  }
+});
+
+test("W22: multi-line GitLab stages and compose depends_on flow lists are joined", async () => {
+  const f = await scanFiles({
+    ".gitlab-ci.yml": 'stages: [build,\n  "test"]\nimage: x\n',
+    "compose.yaml":
+      "services:\n  web:\n    depends_on: [db,\n      cache]\n  db: {image: x}\n  cache: {image: y}\n",
+  });
+  assert.deepEqual(f.ci.find((c) => c.platform === "GitLab CI").stages, ["build", "test"]);
+  assert.deepEqual(f.dockerCompose.services[0].dependencies.web, ["db", "cache"]);
+});
