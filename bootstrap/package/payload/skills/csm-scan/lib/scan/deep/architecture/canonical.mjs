@@ -23,9 +23,10 @@
 //
 // ESM only. Zero npm deps. node: builtins only. Read-only.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseToml } from "../../shared/parse.mjs";
+import { readBoundedFile } from "../../shared/reads.mjs";
 import { compareAscii } from "../../contracts/evidence.mjs";
 
 const MAX_LAYERS = 32;
@@ -140,12 +141,14 @@ function scanSeamWirings(repoPath, files) {
   for (const file of files) {
     let content;
     try {
-      const buffer = readFileSync(join(repoPath, file));
-      if (buffer.byteLength > MAX_SEAM_SOURCE_BYTES) continue;
-      content = buffer.toString("utf-8");
+      content = readBoundedFile(join(repoPath, file), {
+        byteLimit: MAX_SEAM_SOURCE_BYTES,
+        containmentRoot: repoPath,
+      });
     } catch {
       continue;
     }
+    if (content == null) continue;
     SEAM_CALL_RE.lastIndex = 0;
     let match;
     while ((match = SEAM_CALL_RE.exec(content)) && wirings.length < MAX_SEAM_WIRINGS) {
@@ -185,7 +188,10 @@ export function scanCanonicalLayerModel(repoPath, context = {}) {
 
   let parsed;
   try {
-    parsed = parseToml(readFileSync(join(repoPath, source), "utf-8"));
+    // Contained read: a symlink that leaves the repository is never followed.
+    const text = readBoundedFile(join(repoPath, source), { containmentRoot: repoPath });
+    if (text == null) return null;
+    parsed = parseToml(text);
   } catch {
     return null;
   }

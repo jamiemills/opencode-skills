@@ -416,10 +416,9 @@ export async function scan(repoPath, overview, broker = commandBroker) {
 
   const scripts = (pkg && pkg.scripts) || {};
 
-  const hasDocker =
-    existsSync(join(repoPath, "Dockerfile")) ||
-    existsSync(join(repoPath, "docker-compose.yml")) ||
-    existsSync(join(repoPath, "docker-compose.yaml"));
+  const hasDocker = [...CONTAINER_PATHS, ...COMPOSE_PATHS].some((path) =>
+    existsSync(join(repoPath, path)),
+  );
 
   const hasCI = existsSync(join(repoPath, ".github", "workflows"));
 

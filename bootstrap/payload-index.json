@@ -1688,14 +1688,14 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/architecture.mjs",
-        "sha256": "8fa25c907ffa89b3a5b612c34320719a28ac67ee832f615950c2b239f62caee7",
-        "bytes": 58074,
+        "sha256": "5ce619c608de0921cb0dac3f70c7019c6c14d92afc2f687c0973ca4e7de0d30a",
+        "bytes": 62105,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/architecture/canonical.mjs",
-        "sha256": "c6f67469f7d5701dd9002a8ee515b464f0dbf7b27ec7560023a34a78d4dda000",
-        "bytes": 8347,
+        "sha256": "9dbff1048084775089f46bc9fc2e1abc59dabcb065bbb3502d2387a4081f1347",
+        "bytes": 8569,
         "mode": "0644"
       },
       {
@@ -1714,6 +1714,18 @@
         "path": "payload/skills/csm-scan/lib/scan/deep/architecture/indicators.mjs",
         "sha256": "d9e8333b1a9a6710ac699c86e71cb0ba0f9df7b36d2bfc242e49852400f3d210",
         "bytes": 17297,
+        "mode": "0644"
+      },
+      {
+        "path": "payload/skills/csm-scan/lib/scan/deep/architecture/js-mask.mjs",
+        "sha256": "c489883781d66f2fd1f3df89e48f5b2c8ad12b1c5813bb0a64def68b05feaec0",
+        "bytes": 4469,
+        "mode": "0644"
+      },
+      {
+        "path": "payload/skills/csm-scan/lib/scan/deep/architecture/rust-mask.mjs",
+        "sha256": "e5756218173f26728f3b6425f0f87604f30ab2169e7175c978879018c291783c",
+        "bytes": 1884,
         "mode": "0644"
       },
       {
@@ -1742,8 +1754,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/conventions.mjs",
-        "sha256": "4b2af833eca93f5adef5cd916ce78dbbdce737725410bc46fb48907b8d3f46dc",
-        "bytes": 54904,
+        "sha256": "5de644e64741c7ecc229fc66728a07c3dd82f549f3003720ad42ea9e308ae954",
+        "bytes": 57028,
         "mode": "0644"
       },
       {
@@ -1790,8 +1802,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/git.mjs",
-        "sha256": "cc0e61904a575ac4de6bcf95cc6c2a923c5542a71c0a676ee84c484514d3c2d2",
-        "bytes": 10469,
+        "sha256": "c376a41f17f2848b1928e2498544ae2059cbaa961eb0ab1cd92d5b1aafddfa24",
+        "bytes": 10943,
         "mode": "0644"
       },
       {
@@ -1874,8 +1886,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/stack.mjs",
-        "sha256": "09bf94201c87ab8e8411243e3bcb90239c025eacd9f1df579d7697d04cf32a28",
-        "bytes": 17476,
+        "sha256": "5b5fa078dfa433ceb8aaa92f741a8acc42053f64fdbae444e5bfa069a5bf4630",
+        "bytes": 17414,
         "mode": "0644"
       },
       {
