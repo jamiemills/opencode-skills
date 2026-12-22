@@ -31,7 +31,8 @@
 //       rebase, another branch) is refused; --force removes it, unsaved work
 //       included.
 //   node scripts/wt-session.mjs prune [--force] [--root <repo>]
-//   node scripts/wt-session.mjs cleanup [--apply] [--root <repo>]
+//   node scripts/wt-session.mjs cleanup [--apply] [--remove-kept <dir>]...
+//       [--root <repo>]
 //   node scripts/wt-session.mjs leftover [--strict] [--root <repo>]
 //
 // `leftover` is READ-ONLY: it REPORTS (never deletes) managed wt/<slug>
@@ -45,7 +46,10 @@
 // managed worktree under the managed root (branch ^wt/, clean, not the current
 // directory, its own work merged into main) and a registered temp dir under
 // /tmp/csm-* or /tmp/opencode/csm-*;
-// everything else is refused and skipped. See scripts/lib/temp-registry.mjs.
+// everything else is refused and skipped. A temp dir whose owner process is
+// still running is left alone, and so is one kept on purpose (pack
+// `--keep-staging`/`--release`) unless `--remove-kept <dir>` names it; neither
+// is a failure. See scripts/lib/temp-registry.mjs.
 //
 // `prune` reaps worktree registrations the helper does not manage: detached
 // HEAD checkouts (e.g. safety holders left by history rewrites), foreign
@@ -67,6 +71,8 @@ import { fileURLToPath } from "node:url";
 import {
   canonicalPath,
   list as listRegistry,
+  lookup as lookupTemp,
+  ownerAlive,
   register as registerTemp,
   unregister as unregisterTemp,
 } from "./lib/temp-registry.mjs";
@@ -231,6 +237,7 @@ function parseArgs(argv) {
     apply: false,
     strict: false,
     reconcile: false,
+    removeKept: [],
   };
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -245,6 +252,7 @@ function parseArgs(argv) {
     else if (a === "--strict") args.strict = true;
     else if (a === "--reconcile") args.reconcile = true;
     else if (a === "--no-setup") args.setup = false;
+    else if (a === "--remove-kept") args.removeKept.push(argv[++i]);
     else rest.push(a);
   }
   args.action = rest[0] || null;
@@ -915,7 +923,8 @@ export function pruneWorktrees(root, { force = false, managedRoot = MANAGED_WORK
 //      current process directory, and whose own work is merged into main;
 //   2. a registry "tempdir" entry whose path resolves under the allowlist
 //      (/tmp/csm-… or /tmp/opencode/csm-…) and that is not the current process
-//      directory (or an ancestor of it).
+//      directory (or an ancestor of it), whose owner process is no longer
+//      running, and that is not kept on purpose (or is named to be removed).
 // Everything else is REFUSED, never guessed. Removal uses no --force, tolerates
 // paths that already vanished, is idempotent, and traces each removal/refusal.
 
@@ -968,7 +977,7 @@ function worktreeRecords(root) {
 
 export function cleanup(
   root,
-  { apply = false, managedRoot = MANAGED_WORKTREE_ROOT, tempDirs = true } = {},
+  { apply = false, managedRoot = MANAGED_WORKTREE_ROOT, tempDirs = true, removeKept = [] } = {},
 ) {
   const mainRoot = path.resolve(root);
   const mRoot = path.resolve(managedRoot);
@@ -977,7 +986,15 @@ export function cleanup(
   const removed = [];
   const refused = [];
   const tolerated = [];
+  const skipped = [];
+  if (removeKept.some((dir) => typeof dir !== "string" || dir === ""))
+    throw new Error("--remove-kept needs a directory");
+  const namedKept = new Set(removeKept.map((dir) => canonicalPath(dir)));
 
+  const skip = (entry, target, reason) => {
+    skipped.push({ kind: entry.kind, path: target, reason });
+    appendSessionTrace(root, "cleanup-skip", target, `${entry.kind} skipped: ${reason}`, "skipped");
+  };
   const refuse = (entry, target, reason) => {
     refused.push({ kind: entry.kind, path: target, reason });
     appendSessionTrace(
@@ -1081,8 +1098,27 @@ export function cleanup(
       refuse(entry, target, "current process directory");
       continue;
     }
+    // Before the existence check: an owner registers its directory first.
+    const named = namedKept.delete(canonicalPath(target));
+    let current = entry;
+    if (!ownerAlive(current)) {
+      // An owner marks what it keeps before it exits: look again once it has.
+      current = lookupTemp(target, root) ?? current;
+    }
+    if (ownerAlive(current)) {
+      skip(entry, target, `owner process ${current.pid} is still running`);
+      continue;
+    }
     if (!fs.existsSync(target)) {
       clear(entry, target, "already-missing");
+      continue;
+    }
+    if (current.kept === true && !named) {
+      skip(
+        entry,
+        target,
+        `kept on purpose; remove it with: node scripts/wt-session.mjs cleanup --apply --remove-kept ${target}`,
+      );
       continue;
     }
     if (!apply) {
@@ -1100,7 +1136,10 @@ export function cleanup(
     appendSessionTrace(root, "cleanup-remove", target, "allowlisted temp dir", "removed");
   }
 
-  return { apply, removed, refused, tolerated };
+  for (const dir of namedKept)
+    refuse({ kind: "tempdir" }, dir, "--remove-kept names no registered temp dir");
+
+  return { apply, removed, refused, tolerated, skipped };
 }
 
 // T008: `create` auto-sweeps stale managed worktrees before allocating a new
@@ -1306,7 +1345,11 @@ async function main() {
       }
       console.log(kept);
     } else if (args.action === "cleanup") {
-      const result = cleanup(root, { apply: args.apply, managedRoot });
+      const result = cleanup(root, {
+        apply: args.apply,
+        managedRoot,
+        removeKept: args.removeKept,
+      });
       for (const r of result.removed)
         console.log(`${args.apply ? "removed" : "would remove"} ${r.kind} ${r.path}`);
       for (const r of result.tolerated)
@@ -1314,8 +1357,10 @@ async function main() {
           `${args.apply ? "tolerated" : "would tolerate"} missing ${r.kind} ${r.path}` +
             (args.apply ? " (registry entry cleared)" : " (registry entry left intact)"),
         );
+      for (const r of result.skipped) console.log(`skipped ${r.kind} ${r.path}: ${r.reason}`);
       for (const r of result.refused) console.log(`refused ${r.kind} ${r.path}: ${r.reason}`);
       if (
+        result.skipped.length === 0 &&
         result.removed.length === 0 &&
         result.refused.length === 0 &&
         result.tolerated.length === 0

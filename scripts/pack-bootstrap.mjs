@@ -26,7 +26,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import skillManifest from "../bootstrap/skill-manifest.json" with { type: "json" };
-import { makeSessionTempDir, unregister } from "./lib/temp-registry.mjs";
+import { keep, makeSessionTempDir, unregister } from "./lib/temp-registry.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -866,7 +866,9 @@ async function main() {
     entries,
   } = await packBootstrap({ outputRoot, holdStaging: true });
   const files = entries.filter((entry) => entry.type === "0" || entry.type === "\0");
-  if (!keepStaging) await removeStaging(dir);
+  // A kept tarball must outlive this process: `cleanup` then leaves it alone.
+  if (keepStaging) keep(dir, root);
+  else await removeStaging(dir);
   console.log(`tarball: ${keepStaging ? tarball : "(removed; --keep-staging retains it)"}`);
   console.log(`sha256: ${pkgSha256}`);
   console.log(`bytes: ${bytes}`);

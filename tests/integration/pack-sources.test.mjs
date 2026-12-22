@@ -105,10 +105,15 @@ test("D-20a: a library caller takes over an unregistered staging directory", asy
   }
 });
 
-test("D-20a: a killed pack leaves registered directories that cleanup reaps", async () => {
+// Runs `body` while a real pack is held by a stub npm, at the point where both of
+// its directories exist. `kill` kills it outright. However `body` ends, the
+// processes, the lock, the registry entries, the directories and the fixture are
+// cleaned up.
+async function withStalledPack(body) {
   // A stub npm holds the pack at the point where both directories exist.
-  const bin = join(fixture.sandbox, "stub-bin");
-  const started = join(fixture.sandbox, "npm-started");
+  const stub = await mkdtemp(join(fixture.sandbox, "stub-"));
+  const bin = join(stub, "bin");
+  const started = join(stub, "npm-started");
   await mkdir(bin);
   await writeFile(join(bin, "npm"), `#!/bin/sh\n: > "${started}"\nexec sleep 60\n`);
   await chmod(join(bin, "npm"), 0o755);
@@ -120,31 +125,91 @@ test("D-20a: a killed pack leaves registered directories that cleanup reaps", as
     detached: true,
   });
   const exited = new Promise((done) => child.on("exit", done));
+  const kill = async () => {
+    // The process group this test started: the packer and its stub npm.
+    if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, "SIGKILL");
+    await exited;
+  };
   try {
     for (let i = 0; i < 6000 && !existsSync(started); i += 1) await delay(10);
     assert.ok(existsSync(started), "stub npm never ran");
+    await body({ kill });
   } finally {
-    // The process group this test started: the packer and its stub npm.
-    process.kill(-child.pid, "SIGKILL");
-    await exited;
+    await kill();
+    for (const { path } of registered()) {
+      await rm(path, { recursive: true, force: true });
+      unregister(path, fixture.repo);
+    }
+    await rm(source(join("bootstrap", ".pack-lock")), { force: true });
+    await restore();
   }
-  const paths = registered().map((entry) => entry.path);
-  try {
+}
+
+function cleanupFixture(options = {}) {
+  // Keep the removal traces in the fixture whatever the user's config says.
+  process.env.CSM_TRACE_LOG = join(fixture.sandbox, "trace.jsonl");
+  return cleanup(fixture.repo, {
+    apply: true,
+    managedRoot: join(fixture.sandbox, "managed"),
+    ...options,
+  });
+}
+
+test("D-20a: a killed pack leaves registered directories that cleanup reaps", async () => {
+  await withStalledPack(async ({ kill }) => {
+    await kill();
+    const paths = registered().map((entry) => entry.path);
     assert.equal(paths.length, 2, JSON.stringify(paths));
     for (const path of paths) assert.equal(existsSync(path), true, path);
-    // Keep the removal traces in the fixture whatever the user's config says.
-    process.env.CSM_TRACE_LOG = join(fixture.sandbox, "trace.jsonl");
-    const report = cleanup(fixture.repo, {
-      apply: true,
-      managedRoot: join(fixture.sandbox, "managed"),
-    });
+    const report = cleanupFixture();
     assert.deepEqual(report.removed.map((entry) => entry.path).toSorted(), paths.toSorted());
     for (const path of paths) assert.equal(existsSync(path), false, path);
     assert.deepEqual(registered(), []);
+  });
+});
+
+test("X-D-1: cleanup leaves the directories of a running pack alone", async () => {
+  await withStalledPack(async () => {
+    const paths = registered().map((entry) => entry.path);
+    assert.equal(paths.length, 2, JSON.stringify(paths));
+    for (const apply of [false, true]) {
+      const report = cleanupFixture({ apply });
+      assert.deepEqual(report.removed, []);
+      assert.deepEqual(report.refused, []);
+      assert.deepEqual(report.skipped.map((entry) => entry.path).toSorted(), paths.toSorted());
+      for (const entry of report.skipped) assert.match(entry.reason, /still running/);
+    }
+    for (const path of paths) assert.equal(existsSync(path), true, path);
+    assert.equal(registered().length, 2);
+  });
+});
+
+test("X-D-1: cleanup keeps a --keep-staging tarball until --remove-kept names it", async () => {
+  const result = await pack(fixture.repo, "--keep-staging");
+  assert.equal(result.status, 0, result.stderr);
+  const workdir = workdirOf(result.stdout);
+  const tarball = /^tarball: (.+)$/m.exec(result.stdout)[1];
+  const cli = (...args) =>
+    run(
+      process.execPath,
+      [source("scripts/wt-session.mjs"), "cleanup", "--root", fixture.repo, ...args],
+      fixture.sandbox,
+    );
+  try {
+    const plain = await cli("--apply");
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.equal(existsSync(tarball), true, "cleanup removed a kept tarball");
+    assert.match(plain.stdout, /skipped tempdir .*kept on purpose.*--remove-kept/);
+    const dry = await cli("--remove-kept", workdir);
+    assert.match(dry.stdout, /would remove tempdir/);
+    assert.equal(existsSync(tarball), true);
+    const removed = await cli("--apply", "--remove-kept", workdir);
+    assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+    assert.equal(existsSync(workdir), false);
+    assert.deepEqual(registered(), []);
   } finally {
-    for (const path of paths) await rm(path, { recursive: true, force: true });
-    await rm(source(join("bootstrap", ".pack-lock")), { force: true });
-    await restore();
+    await rm(workdir, { recursive: true, force: true });
+    unregister(workdir, fixture.repo);
   }
 });
 

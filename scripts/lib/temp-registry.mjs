@@ -10,12 +10,16 @@
 //
 // File name: `<sha256hex(canonical path)>.json` (full digest, never
 // truncated). Entry shape: { kind: "worktree" | "tempdir", path (absolute),
-// branch?, runId, ts (UTC ISO, ends with Z) }. Entries are deduplicated by
-// resolved path — re-registering a path overwrites its single file in place.
+// branch?, runId, ts (UTC ISO, ends with Z), pid?, started?, kept? }. Entries are
+// deduplicated by resolved path — re-registering a path overwrites its single
+// file in place. `pid` (with `started`, the process start time, to detect pid
+// reuse) names the process that still owns the resource; `kept` marks one that
+// was retained on purpose.
 //
 // This module never deletes anything on its own; `unregister` is the only
 // remover and it only unlinks a registry entry file.
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -83,6 +87,44 @@ function randomToken() {
   return randomBytes(6).toString("hex");
 }
 
+// Zero and negative values address process groups, so they never name an owner.
+function isPid(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+// When a process started, as an opaque token; null when it cannot be told.
+function processStart(pid) {
+  try {
+    if (process.platform === "linux") {
+      // Field 22; the command name (field 2) may itself hold spaces and ")".
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || null;
+    }
+    const started = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return started || null;
+  } catch {
+    return null;
+  }
+}
+
+// Is the process that owns this entry still running? An entry without an owner
+// has none. Whatever cannot be disproved counts as running.
+export function ownerAlive(entry) {
+  if (!isPid(entry?.pid)) return false;
+  try {
+    process.kill(entry.pid, 0);
+  } catch (err) {
+    if (err.code === "ESRCH") return false;
+  }
+  if (typeof entry.started !== "string") return true;
+  const started = processStart(entry.pid);
+  return started === null || started === entry.started;
+}
+
 function isValidEntry(entry) {
   return (
     entry &&
@@ -138,6 +180,12 @@ function normalize(entry) {
   if (entry.branch !== undefined && entry.branch !== null && entry.branch !== "") {
     normalized.branch = String(entry.branch);
   }
+  if (isPid(entry.pid)) {
+    normalized.pid = entry.pid;
+    if (typeof entry.started === "string" && entry.started !== "")
+      normalized.started = entry.started;
+  }
+  if (entry.kept === true) normalized.kept = true;
   return normalized;
 }
 
@@ -233,20 +281,57 @@ export function unregister(target, root = process.cwd()) {
   return removed;
 }
 
-// Create a temp dir inside the `cleanup` allowlist and register it, so a run
-// that dies before removing it leaves something `wt-session cleanup` can reap.
-// Returns the canonical path.
+// The stored entry for a path, or null.
+export function lookup(target, root = process.cwd()) {
+  for (const id of entryIds(target)) {
+    try {
+      const file = path.join(registryDir(root), `${id}.json`);
+      const entry = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (isValidEntry(entry)) return entry;
+    } catch {
+      // absent or unreadable: try the other spelling
+    }
+  }
+  return null;
+}
+
+// Mark a registered resource as retained on purpose, so that `cleanup` leaves it
+// after its owner has exited. Returns false when the path is not registered.
+export function keep(target, root = process.cwd()) {
+  const entry = lookup(target, root);
+  if (entry === null) return false;
+  register({ ...entry, kept: true }, root);
+  return true;
+}
+
+const NAME_ATTEMPTS = 16;
+let ownStart;
+
+// Create a temp dir inside the `cleanup` allowlist, registered to this process.
+// The entry is written BEFORE the directory exists, so a run that dies at any
+// point leaves nothing that `wt-session cleanup` cannot see. Returns the
+// canonical path.
 export function makeSessionTempDir(label, { root = process.cwd(), runId } = {}) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(label))
     throw new Error("temp dir label must be lowercase letters, digits and hyphens");
-  const dir = fs.realpathSync(fs.mkdtempSync(`/tmp/csm-${label}-`));
-  try {
-    register({ kind: "tempdir", path: dir, runId }, root);
-  } catch (err) {
-    fs.rmdirSync(dir);
-    throw err;
+  ownStart ??= processStart(process.pid);
+  const base = fs.realpathSync("/tmp");
+  for (let attempt = 1; ; attempt += 1) {
+    const dir = path.join(base, `csm-${label}-${randomToken()}`);
+    // Registering an existing name would take over someone else's entry.
+    if (fs.existsSync(dir) || lookup(dir, root) !== null) continue;
+    register(
+      { kind: "tempdir", path: dir, runId, pid: process.pid, started: ownStart ?? undefined },
+      root,
+    );
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      return dir;
+    } catch (err) {
+      unregister(dir, root);
+      if (err.code !== "EEXIST" || attempt >= NAME_ATTEMPTS) throw err;
+    }
   }
-  return dir;
 }
 
 // List the live entries. Only `*.json` files are considered (`*.tmp` writes and

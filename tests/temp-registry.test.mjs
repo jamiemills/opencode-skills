@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import * as registry from "../scripts/lib/temp-registry.mjs";
 import {
@@ -315,6 +315,119 @@ test("D-20a: makeSessionTempDir creates a registered, canonical /tmp/csm- dir", 
     const [entry] = listRegistry(root);
     assert.deepEqual([entry.kind, entry.path, entry.runId], ["tempdir", dir, "r1"]);
     assert.throws(() => registry.makeSessionTempDir("../x", { root }), /label/);
+  } finally {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Runs makeSessionTempDir in a child that SIGKILLs itself just before or just
+// after the directory is created (whichever call creates it).
+function killAtCreation(root, label, when) {
+  const script = `
+    import fs from "node:fs";
+    import { makeSessionTempDir } from ${JSON.stringify(MODULE_URL)};
+    for (const name of ["mkdirSync", "mkdtempSync"]) {
+      const real = fs[name];
+      fs[name] = (target, ...rest) => {
+        const hit = String(target).includes("csm-${label}-");
+        if (hit && ${JSON.stringify(when)} === "before") process.kill(process.pid, "SIGKILL");
+        const made = real(target, ...rest);
+        if (hit) process.kill(process.pid, "SIGKILL");
+        return made;
+      };
+    }
+    makeSessionTempDir(${JSON.stringify(label)}, { root: ${JSON.stringify(root)} });
+  `;
+  return spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    env: { ...GIT_ENV, XDG_STATE_HOME: process.env.XDG_STATE_HOME },
+    encoding: "utf8",
+  });
+}
+
+const leftInTmp = (label) =>
+  fs
+    .readdirSync("/tmp")
+    .filter((name) => name.startsWith(`csm-${label}-`))
+    .map((name) => path.join(fs.realpathSync("/tmp"), name));
+
+for (const when of ["before", "after"]) {
+  test(`X-D-2: a kill just ${when} the directory is created leaves nothing unregistered`, () => {
+    const root = makeRepo();
+    const label = `xd2-${when}-${process.pid}`;
+    try {
+      const child = killAtCreation(root, label, when);
+      assert.equal(child.signal, "SIGKILL", child.stderr);
+      const registered = listRegistry(root).map((entry) => entry.path);
+      assert.equal(registered.length, 1, "the entry is written first");
+      assert.deepEqual(leftInTmp(label), when === "before" ? [] : registered);
+    } finally {
+      for (const dir of leftInTmp(label)) fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("X-D-2: a taken name is retried and a failed creation leaves no entry", (t) => {
+  const root = makeRepo();
+  const label = `xd2-retry-${process.pid}`;
+  const real = fs.mkdirSync;
+  const tried = [];
+  let failure = "EEXIST";
+  t.mock.method(fs, "mkdirSync", (target, options) => {
+    if (!String(target).includes(`csm-${label}-`)) return real(target, options);
+    tried.push(target);
+    if (tried.length === 1 || failure === "EACCES")
+      throw Object.assign(new Error(failure), { code: failure });
+    return real(target, options);
+  });
+  let dir;
+  try {
+    dir = registry.makeSessionTempDir(label, { root });
+    assert.equal(tried.length, 2);
+    assert.notEqual(tried[0], tried[1]);
+    assert.equal(dir, tried[1]);
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    assert.deepEqual(
+      listRegistry(root).map((entry) => entry.path),
+      [dir],
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.equal(unregister(dir, root), true);
+
+    failure = "EACCES";
+    assert.throws(() => registry.makeSessionTempDir(label, { root }), { code: "EACCES" });
+    assert.deepEqual(listRegistry(root), []);
+  } finally {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("X-D-1: an owner is alive until proved gone, and a reused pid is not the owner", (t) => {
+  const root = makeRepo();
+  let dir;
+  try {
+    dir = registry.makeSessionTempDir("owner", { root });
+    const [entry] = listRegistry(root);
+    assert.equal(entry.pid, process.pid);
+    assert.equal(typeof entry.started, "string");
+    assert.equal(registry.ownerAlive(entry), true);
+    assert.equal(registry.ownerAlive({ ...entry, started: "another time" }), false, "pid reused");
+
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    assert.equal(registry.ownerAlive({ ...entry, pid: exited }), false);
+    for (const pid of [undefined, 0, -1, "1"])
+      assert.equal(registry.ownerAlive({ ...entry, pid }), false, String(pid));
+
+    assert.equal(registry.keep(dir, root), true);
+    assert.equal(listRegistry(root)[0].kept, true);
+    assert.equal(listRegistry(root)[0].pid, process.pid, "keeping preserves the owner");
+
+    t.mock.method(process, "kill", () => {
+      throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    });
+    assert.equal(registry.ownerAlive({ ...entry, started: undefined }), true);
   } finally {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
