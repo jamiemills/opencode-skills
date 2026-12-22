@@ -187,7 +187,20 @@ const PYTHON = {
     behave: "Behave",
     robotframework: "Robot Framework",
   },
-  testFileGlobs: ["tests/test_*.py", "tests/**/test_*.py", "conftest.py"],
+  // Python test modules also live beside the code (G2-14a). A glob without a
+  // slash matches the file name at any depth. The `_test.py` suffix is limited
+  // to test and source trees so `scripts/smoke_test.py` is not counted; the
+  // brace form holds a slash, which anchors it to the repository root.
+  testFileGlobs: [
+    "tests/test_*.py",
+    "tests/**/test_*.py",
+    "conftest.py",
+    "test_*.py",
+    "*_test.py{,/}",
+    "**/test/**/*_test.py",
+    "**/tests/**/*_test.py",
+    "**/src/**/*_test.py",
+  ],
   testConfigFiles: [
     "pytest.ini",
     "tox.ini",

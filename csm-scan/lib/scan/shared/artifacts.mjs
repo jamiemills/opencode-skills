@@ -23,6 +23,7 @@ const REFERENCE_KEYS = Object.freeze(["path", "sensitivity"]);
 const REQUEST_KEYS = Object.freeze(["format", "path", "sensitivity"]);
 const OPTION_KEYS = Object.freeze(["maxBytes", "maxDepth", "maxFiles", "maxRecords"]);
 const MAX_REQUESTS = 4096;
+const UNREADABLE_CODES = new Set(["UNREADABLE", "SYMLINK", "NOT_REGULAR_FILE", "PATH_ESCAPE"]);
 
 export class ArtifactError extends TypeError {
   constructor(code, message) {
@@ -184,7 +185,8 @@ function limits(value) {
 export async function boundedBytes(path, maximum, resolved) {
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: opening a FIFO must not wait for a writer.
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = await handle.stat();
     if (!info.isFile()) fail("NOT_REGULAR_FILE", "artifact must be a regular file");
     if (resolved !== undefined && (info.dev !== resolved.dev || info.ino !== resolved.ino)) {
@@ -263,6 +265,26 @@ function outcome(request, status, bytes, records, value = null) {
   });
 }
 
+// A safe repository-relative path that the evidence contract cannot express: a
+// space, a non-ASCII or control character, or more than 255 characters (G2-01).
+// Anything that could escape the repository is not in this class and still
+// throws.
+function unrepresentable(input) {
+  const path = input?.path;
+  if (typeof path !== "string") return false;
+  try {
+    normalizeEvidencePath(path);
+    return false;
+  } catch {
+    return (
+      !path.includes("\0") &&
+      !path.includes("\\") &&
+      !/^[A-Za-z]:/.test(path) &&
+      path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+    );
+  }
+}
+
 export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
   repositoryRoot(root);
   if (!Array.isArray(inputs)) fail("INVALID_TYPE", "artifact requests must be an array");
@@ -270,6 +292,7 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
     fail("BOUND_EXCEEDED", "artifact request count exceeds the hard bound");
   const bound = limits(options);
   let requests;
+  let inexpressible = 0;
   try {
     assertDataOnly(inputs, ArtifactError, {
       maxArray: MAX_REQUESTS,
@@ -278,7 +301,15 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
       maxObjectKeys: 3,
       maxString: 512,
     });
-    requests = inputs
+    // One such file must not abort the whole read: it is left out and disclosed
+    // as an omission. Its other fields are still validated.
+    const expressible = inputs.filter((input) => {
+      if (!unrepresentable(input)) return true;
+      reference({ ...input, path: "omitted" }, true);
+      inexpressible++;
+      return false;
+    });
+    requests = expressible
       .map((input) => reference(input, true))
       .toSorted((left, right) => compareAscii(left.path, right.path));
   } catch (error) {
@@ -293,7 +324,7 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
   let filesInspected = 0;
   let bytesInspected = 0;
   let recordsInspected = 0;
-  let omittedCount = 0;
+  let omittedCount = inexpressible;
   for (const request of requests) {
     if (!ARTIFACT_FORMATS.includes(request.format)) {
       results.push(outcome(request, "unsupported", 0, 0));
@@ -316,7 +347,9 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
         sensitivity: request.sensitivity,
       });
     } catch (error) {
-      if (error instanceof ArtifactError && error.code === "UNREADABLE") {
+      // A symlink or non-regular file is never read, and must not abort the
+      // other reads either (F-07).
+      if (error instanceof ArtifactError && UNREADABLE_CODES.has(error.code)) {
         filesInspected++;
         results.push(outcome(request, "unreadable", 0, 0));
         continue;
@@ -366,6 +399,7 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
 
   const statuses = new Set(results.map(({ status }) => status));
   const complete =
+    inexpressible === 0 &&
     results.length === requests.length &&
     statuses.size <= 1 &&
     (statuses.size === 0 || statuses.has("read"));
@@ -373,7 +407,7 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
     supported: !statuses.has("unsupported"),
     readable: !statuses.has("unreadable"),
     complete,
-    capped: statuses.has("capped"),
+    capped: statuses.has("capped") || inexpressible > 0,
     error: statuses.has("unreadable"),
     malformed: statuses.has("malformed"),
     ambiguous: false,

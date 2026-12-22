@@ -504,9 +504,11 @@ test("T206 bounded reads reopen with O_NOFOLLOW and re-verify inode/realpath con
   await assert.rejects(boundedBytes(join(root, resolved.path), 10_000, resolved), {
     code: "UNREADABLE",
   });
-  await assert.rejects(readArtifacts(root, [request("nested/data.json")], LIMITS), {
-    code: "SYMLINK",
-  });
+  // The swapped-in symlink is never read, and does not abort the batch (F-07).
+  const swappedRead = await readArtifacts(root, [request("nested/data.json")], LIMITS);
+  assert.equal(swappedRead.results[0].status, "unreadable");
+  assert.equal(swappedRead.results[0].value, null);
+  assert.equal(swappedRead.searchSpace.complete, false);
 
   const swapped = await resolveArtifactReference(root, {
     path: "nested/text.txt",

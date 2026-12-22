@@ -18,7 +18,8 @@ export const SECRET_TOKEN_FAMILIES = Object.freeze([
   // prose like "aws access key id management" cannot match.
   {
     name: "AWS Access Key",
-    re: /(?:AWS|aws)[_-]?[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Kk][Ee][Yy][_-]?(?:[Ii][Dd])?["'\s:=]+([A-Z0-9]{20})/,
+    // G2-03: the AKIA/ASIA key id is recognisable without an assignment.
+    re: /(?:AWS|aws)[_-]?[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Kk][Ee][Yy][_-]?(?:[Ii][Dd])?["'\s:=]+([A-Z0-9]{20})|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   },
   {
     name: "AWS Secret Key",
@@ -26,7 +27,7 @@ export const SECRET_TOKEN_FAMILIES = Object.freeze([
   },
   {
     name: "GitHub Token",
-    re: /(?:ghp|gho|ghu|ghs|ghr|github[_-]?pat)[_-\w]*["'\s:=]+([A-Za-z0-9_]{36,})/,
+    re: /(?:ghp|gho|ghu|ghs|ghr|github[_-]?pat)[_-\w]*["'\s:=]+([A-Za-z0-9_]{36,})|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,}/,
   },
   {
     name: "Generic API Key",
@@ -34,9 +35,20 @@ export const SECRET_TOKEN_FAMILIES = Object.freeze([
   },
   {
     name: "Generic Token",
-    re: /(?:token|secret|password|passwd)["'\s:=]+\s*['"]([^\s'"]{16,})['"]\s*$/im,
+    // The closing quote may be followed by punctuation or a comment (G2-03).
+    re: /(?:token|secret|password|passwd)["'\s:=]+\s*['"]([^\s'"]{16,})['"]\s*(?:$|[;,})\]]|#|\/\/)/im,
   },
-  { name: "Private Key Header", re: /-----BEGIN[ ](?:RSA |EC |DSA |OPENSSH )?PRIVATE[ ]KEY-----/ },
+  // Unquoted `.env` / shell assignment: an upper-case key, no spaces around
+  // `=`, and a literal value holding a digit (so code expressions such as
+  // `TOKEN=settings.token` and `${VAR}` references do not match).
+  {
+    name: "Env Secret Assignment",
+    re: /^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN)[A-Z0-9_]*=(?=[^\s'"]*\d)[^\s'"$<{(][^\s'"(]{7,}[ \t]*$/m,
+  },
+  {
+    name: "Private Key Header",
+    re: /-----BEGIN[ ](?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE[ ]KEY|PGP[ ]PRIVATE[ ]KEY[ ]BLOCK)-----/,
+  },
   { name: "JWT Token", re: /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
   { name: "Slack Token", re: /xox[abpos]-[\d]+-[\d]+-[\d]+-[A-Za-z0-9]+/ },
   { name: "Stripe Key", re: /(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}/ },

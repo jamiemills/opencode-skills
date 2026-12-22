@@ -363,6 +363,11 @@ test("T007 b14: python testFileGlobs are the disclosed real-module universe", ()
     "tests/test_*.py",
     "tests/**/test_*.py",
     "conftest.py",
+    "test_*.py",
+    "*_test.py{,/}",
+    "**/test/**/*_test.py",
+    "**/tests/**/*_test.py",
+    "**/src/**/*_test.py",
   ]);
 });
 
