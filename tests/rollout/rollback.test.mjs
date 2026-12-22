@@ -207,3 +207,42 @@ test("rollback: a promoted version can still be rolled back and the pointer fall
   assert.equal(stack.versionRegistry.getActiveVersionId(), first.versionId);
   assert.equal(stack.versionRegistry.get(candidate.versionId).state, "fenced");
 });
+
+test("rollback: rolling back a never-activated candidate leaves the operator's pointer alone (C-15)", () => {
+  const { versionRegistry, canary, rollback } = createRolloutStack();
+  const v1 = seedActiveGoodVersion(versionRegistry, { v: 1 });
+  const v2 = seedActiveGoodVersion(versionRegistry, { v: 2 });
+  versionRegistry.activate(v1.versionId);
+  const status = canary.start({ v: 3 });
+  triggerStop(canary);
+  const record = rollback.execute(status.canaryId, "bad");
+  assert.notEqual(v1.versionId, v2.versionId);
+  assert.equal(versionRegistry.getActiveVersionId(), v1.versionId);
+  assert.equal(record.activeVersionIdAfter, v1.versionId);
+  assert.equal(record.lastKnownGoodVersionId, v1.versionId);
+  assert.equal(rollback.verify(status.canaryId).verified, true);
+});
+
+test("rollback: a never-activated candidate does not activate anything when nothing is active (C-15)", () => {
+  const { versionRegistry, canary, rollback } = createRolloutStack();
+  const good = versionRegistry.register({ v: 1 });
+  versionRegistry.markKnownGood(good.versionId);
+  const status = canary.start({ v: 2 });
+  triggerStop(canary);
+  const record = rollback.execute(status.canaryId, "bad");
+  assert.equal(versionRegistry.getActiveVersionId(), null);
+  assert.equal(record.lastKnownGoodVersionId, null);
+});
+
+test("rollback: an active bad version restores the version it replaced, not the last registered (C-15)", () => {
+  const { versionRegistry, canary, rollback } = createRolloutStack();
+  const v1 = seedActiveGoodVersion(versionRegistry, { v: 1 });
+  seedActiveGoodVersion(versionRegistry, { v: 2 });
+  versionRegistry.activate(v1.versionId);
+  const status = canary.start({ v: 3 });
+  versionRegistry.activate(status.configVersion);
+  triggerStop(canary);
+  const record = rollback.execute(status.canaryId, "bad");
+  assert.equal(record.lastKnownGoodVersionId, v1.versionId);
+  assert.equal(versionRegistry.getActiveVersionId(), v1.versionId);
+});

@@ -309,3 +309,61 @@ test("canary: registry integration keeps the pinned config immutable", () => {
   assert.deepEqual(record.config, { mode: "candidate", nested: { list: [1, 2] } });
   assert.equal(record.configDigest, status.configDigest);
 });
+
+test("canary: a fenced config can never be canaried again (C-07)", () => {
+  const { versionRegistry, canary } = createRolloutStack();
+  const config = { flag: "bad" };
+  const record = versionRegistry.register(config);
+  versionRegistry.fence(record.versionId, "caused incident");
+  for (const meta of [{}, { configVersion: record.versionId }])
+    assert.throws(
+      () => canary.start(config, meta),
+      (error) => error.code === "version-fenced",
+    );
+  assert.equal(canary.getStatus().state, "idle");
+});
+
+test("canary: a version fenced mid-canary is not promotable and state stays running (C-07)", () => {
+  const { versionRegistry, canary } = createRolloutStack();
+  const status = canary.start({ mode: "candidate" });
+  canary.checkSLOs(healthyMetrics());
+  versionRegistry.fence(status.configVersion, "external incident");
+  assert.equal(canary.shouldPromote(), false);
+  assert.throws(
+    () => canary.markPromoted(),
+    (error) => error.code === "canary-not-promotable",
+  );
+  assert.equal(canary.getStatus().state, "running");
+});
+
+test("canary: a zero control p99 does not switch off the latency rule (C-17)", () => {
+  const { canary } = createRolloutStack();
+  canary.start({ mode: "candidate" });
+  const evaluation = canary.checkSLOs(
+    healthyMetrics({
+      control: { p99LatencyMs: 0, errorRate: 0.01 },
+      canary: { p99LatencyMs: 1e9, errorRate: 0.01 },
+    }),
+  );
+  assert.equal(evaluation.decision, "rollback");
+  assert.ok(evaluation.violations.some((entry) => entry.rule === "p99-latency-ratio"));
+});
+
+test("canary: negative measurements are telemetry blindness, not healthy (C-17)", () => {
+  const negatives = [
+    { falseVerified: -5 },
+    { samples: -100 },
+    { canary: { p99LatencyMs: -1, errorRate: 0.01 } },
+    { canary: { p99LatencyMs: 100, errorRate: -1 } },
+    { control: { p99LatencyMs: -1, errorRate: 0.01 } },
+    { control: { p99LatencyMs: 100, errorRate: -1 } },
+  ];
+  for (const override of negatives) {
+    const { canary } = createRolloutStack();
+    canary.start({ mode: "candidate" });
+    const evaluation = canary.checkSLOs(healthyMetrics(override));
+    assert.equal(evaluation.decision, "rollback", JSON.stringify(override));
+    assert.ok(evaluation.violations.some((entry) => entry.rule === "telemetry-blindness"));
+    assert.ok(canary.getStatus().samples >= 0);
+  }
+});
