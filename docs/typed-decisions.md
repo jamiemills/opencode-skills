@@ -116,9 +116,12 @@ written to argv or artifacts. The artifact writer
 (`csm-orchestrate/lib/decision-adapter/artifact.mjs`) redacts `Authorization`,
 `Bearer`, `*_KEY`, and vendor key-shaped material over the whole artifact before
 it is written, and refuses any artifact that still contains a credential shape.
-The existing `redactTraceValue` helper (`csm-orchestrate/lib/recovery.mjs`) also
-redacts `token`/`secret`/`password`/`credential`/`authorization`/`api[-_]?key`
-keys.
+The artifact writer redacts `pass`/`passphrase` keys and `Authorization: Basic`
+values too, but it does not redact password assignments inside strings.
+The existing `redactTraceValue` helper (`csm-orchestrate/lib/recovery.mjs`)
+redacts `token`/`secret`/`password`/`credential`/`authorization`/`cookie`/
+`api[-_]?key` keys, `pass`/`passphrase` keys, password assignments inside
+strings and `Authorization: Basic` values.
 
 State sent to the provider (`decide`, shadow, `decideBatch`, consult and the
 one-off CLI) is redacted first by

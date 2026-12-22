@@ -15,7 +15,7 @@
 //                                              orchestrate(); a .mjs must default-export it so
 //                                              function fields can be supplied. The default
 //                                              sandbox produces no artifacts itself:
-//                                              publishOutput({ request, output }) ->
+//                                              publishOutput({ request, output, signal }) ->
 //                                              { outputArtifactRefs, evidence } must come from
 //                                              an .mjs config (a .json config cannot supply it);
 //                                              without it a run ends `no-artifacts`)
@@ -175,7 +175,7 @@ async function loadHostModule(hostPath, runId, skillProgressDir) {
 // parsed as a plain config; any other path must default-export a config object
 // (or a ready runtime) so function-valued fields — provider, forward,
 // sandboxExecutor, publishOutput — can be supplied. publishOutput({ request,
-// output }) -> { outputArtifactRefs, evidence } is how a sandbox run gets its
+// output, signal }) -> { outputArtifactRefs, evidence } is how a sandbox run gets its
 // artifacts: it comes from an .mjs config, a .json config cannot supply it, and
 // without it a run ends `no-artifacts`. An enabled config that cannot be
 // constructed still resolves to a fail-closed runtime, never a silent
@@ -1272,7 +1272,7 @@ if (isMainModule()) {
       "       --host is required for --approach only; --plan/--request route by schema marker (blocked agent-session-required unless CSM_AGENT_SESSION_EXEC=1 + a csm-build route, when an agent session runs under an approvals gate)",
     );
     console.error(
-      "       --verified-sandbox: the sandbox produces no artifacts itself. publishOutput({ request, output }) -> { outputArtifactRefs, evidence } comes from an .mjs config (a .json config cannot supply it); without it a run ends no-artifacts",
+      "       --verified-sandbox: the sandbox produces no artifacts itself. publishOutput({ request, output, signal }) -> { outputArtifactRefs, evidence } comes from an .mjs config (a .json config cannot supply it); without it a run ends no-artifacts",
     );
     console.error(
       "       --thin-worker-handler is approach-only and opt-in: with CSM_AGENT_SESSION_EXEC=1 the named child-side handler module dispatches csm-build-owned skills through scripts/run-worker.mjs (default skills: all csm-build-owned; narrow with --thin-worker-skills); without the gate it is ignored and default blocked handoffs stay in place",

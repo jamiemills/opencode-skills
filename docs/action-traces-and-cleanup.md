@@ -79,14 +79,20 @@ Redaction is pattern-based and best effort: a safety net, not a licence to pass
 secrets to the trace log. It covers `name=value` and `name: value` assignments
 (including `pwd`), secret flags and their values (also as neighbouring array
 elements), `Authorization` and `Bearer` credentials, and `Cookie`/`Set-Cookie`
-headers and `cookies` fields, in plain text and in JSON-escaped text. It errs
+headers and `cookies` fields, URL userinfo and secret-named fields, in plain
+text and in JSON-escaped text. It errs
 towards redacting too much: a value or header can take a harmless neighbouring
 line that is joined to it by an escaped newline. Shapes it is known not to catch
 include a YAML sequence or mapping that puts a flag or name and its value on
 separate lines, Ruby hash rockets, JSON encoded three or more times, a name
 that directly follows an unusual escape (`\u000a`, `%0A`, a colour code), a
-`--token \` line continuation, and a second secret after an unspaced `|` that
-follows a bare value. Callers must keep credentials out of trace fields.
+`--token \` line continuation, a second secret after an unspaced `|` that
+follows a bare value, and a name, scheme or flag with no value, followed by a
+line such as `+password: <value>` (a diff line with no space after the plus),
+`$env:API_KEY="<value>"` or `"password" = "<value>"`. It reduces exposure but is
+not a guarantee, so callers must keep credentials out of trace fields. If a
+previous write left a torn tail, the next record closes that line and carries
+`tornTailBefore`.
 
 > **Legacy location — no loss, never auto-deleted.** Before this default moved
 > to the repo root, traces were written to
@@ -110,12 +116,6 @@ follows a bare value. Callers must keep credentials out of trace fields.
 bound. There is no automatic rotation; operators should archive/rotate it past a
 chosen size threshold (accepted risk). Durability is best-effort (fsync-less):
 tail records may be lost on power failure.
-
-Redaction is pattern-based (authorisation headers, secret name/value pairs,
-secret CLI flags, URL userinfo and secret-named fields). It reduces exposure but
-is not a guarantee, so do not put credentials in trace text. If a previous write
-left a torn tail, the next record closes that line and carries
-`tornTailBefore`.
 
 ## UTC timestamps
 

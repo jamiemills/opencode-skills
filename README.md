@@ -447,7 +447,7 @@ node scripts/run-orchestrator.mjs --approach path/to/approach.json \
   --final-review path/to/reviewer.mjs
 ```
 
-Plan execution additionally requires `CSM_AGENT_SESSION_EXEC=1`, a configured `CSM_AGENT_SESSION_AGENT_CLI`, an isolated worktree supplied through `CSM_AGENT_SESSION_WORKTREE_ROOT` or created by the executor, and an approval provider. The runner's `CSM_AGENT_SESSION_APPROVED` shortcut is a test hook; real runs use the approval module. See the [agent-session executor](scripts/lib/agent-session-executor.mjs) for its contract.
+Plan execution additionally requires `CSM_AGENT_SESSION_EXEC=1`, a configured `CSM_AGENT_SESSION_AGENT_CLI`, an isolated worktree supplied through `CSM_AGENT_SESSION_WORKTREE_ROOT` or created by the executor, and an approval provider ([each approval is single-use](docs/autonomy-guide.md#planrequest-bypass-approvals)). The runner's `CSM_AGENT_SESSION_APPROVED` shortcut is a test hook; real runs use the approval module. See the [agent-session executor](scripts/lib/agent-session-executor.mjs) for its contract.
 
 Real approach runs write `cursor.db`, `telemetry.jsonl`, `receipt.json`, Markdown/HTML receipt views, `progress.json`/`progress.txt`, and skill progress records under `.agents/evidence/orchestrator/<runId>/`. Reusing a run ID requires `--resume`; a fresh run needs a new identity. Missing independent final review leaves the run `REQUIRES_REVIEW`.
 

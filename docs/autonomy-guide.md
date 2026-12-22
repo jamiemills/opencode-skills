@@ -87,6 +87,18 @@ A denied skill makes the run return a `BLOCKED` receipt with reason
 side effects and the capability manifest must agree that the skill is safe;
 either side saying otherwise denies.
 
+## Plan/request bypass approvals
+
+`scripts/run-orchestrator.mjs --plan` and `--request` hand plan execution to
+csm-build without an `orchestrate()` graph, under `CSM_AGENT_SESSION_EXEC=1`.
+csm-build is never auto-approved, so an `--approvals` module has to grant it.
+Each `approvalId` authorises one spawn. It is recorded under
+`.agents/evidence/orchestrator/consumed-approvals/`, relative to the working
+directory, and is refused afterwards with `approval-consumed`, including by a
+`--resume` that has to spawn again. The module must therefore issue a new
+`approvalId` for every attempt. A `--resume` of a completed dispatch only
+reports it and needs no approval.
+
 ## Bound the run
 
 - **`maxSteps`** — caps total adapter dispatches across the whole run (phases,
@@ -157,7 +169,12 @@ jq -c 'select(.eventType == "approval")' /tmp/run-my-autonomy.jsonl
 ```
 
 Payloads are redacted (token/secret/password/credential/authorization/apiKey/...)
-before they reach the file. Telemetry failures never break a run. Rotate or prune
+before they reach the file. The telemetry redactor does not cover
+`pass`/`passphrase` keys, password assignments inside strings (worker events
+excepted, for `password=` and `passwd=`) or `Authorization: Basic` values, so
+keep them out of payloads. The orchestrator's trace redactor
+(`redactTraceValue`) redacts all three; the decision artifact writer redacts the
+keys and the Basic values. Telemetry failures never break a run. Rotate or prune
 old `*.jsonl` files on a schedule — the transport appends durably but does not rotate.
 
 ## Git checkpoint and rollback

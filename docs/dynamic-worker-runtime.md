@@ -24,16 +24,17 @@ terminal receipt, evidence and review gates) stays with csm-orchestrate.
   `forward`, `sandboxExecutor`, `publishOutput`) can be supplied. An enabled
   config that cannot be constructed resolves fail-closed (never a silent
   unmediated sandbox).
-- **Publishing a sandbox result.** `publishOutput({ request, output })` returns
+- **Publishing a sandbox result.** `publishOutput({ request, output, signal })` returns
   `{ outputArtifactRefs, evidence }` (both arrays). There is no default
   publisher, and a `.json` config cannot supply one, so without it a sandbox run
   ends `no-artifacts`. It runs only for a `completed` sandbox result, after the
   drift, drop-capture and trust gates. `orchestrate()` validates the returned
-  refs; refs claimed by the worker are not forwarded. It also receives the run's
-  abort signal and is raced against that signal and a time bound. A publisher
-  that throws, returns a malformed value, is aborted or exceeds the bound gives
-  status `failed` with `sandbox-publication-failed`, and the worker container is
-  stopped. A non-function value is refused with `verified-sandbox-config`.
+  refs; refs claimed by the worker are not forwarded. Its `signal` covers the
+  run's abort signal and `publishTimeoutMs` (default 60000), and the call is
+  raced against both. A publisher that throws, returns a malformed value, is
+  aborted or exceeds the bound gives status `failed` with
+  `sandbox-publication-failed`, and the worker container is stopped. A
+  non-function value is refused with `verified-sandbox-config`.
 
 ### Thin child entry packaging requirement (T005)
 
@@ -52,6 +53,84 @@ larger change and is deferred. The requirement is enforced by the T005 check in
 requirement or the dev entry regresses, or if the packaged payload starts
 shipping the entry without this section being updated.
 
+## Reconciling child artifacts
+
+On resume, a child artifact resolver that answers `missing` for a previously
+validated artifact makes the run `INCOMPLETE`. Only a resolver that declares `processLocal: true`, meaning it holds artifacts in its own process, falls
+back to the durable child response.
+
+The native outputs of csm-scan (`csm-norms/1`) and csm-browse
+(`csm-browse-evidence/1`) cannot be reconciled directly. Neither record carries
+a `sourceRunId`, so `reconcileChildArtifacts` with the resolver from
+`createArtifactResolver` cannot bind it to the child run and refuses it with
+`source-run-mismatch`. The `NORMS.json` file that csm-scan writes holds the
+norms record inside a `csm-envelope/1`, and the default resolver refuses that
+file too, with `ambiguous-legacy-digest`. The host wraps the native file in a
+`csm-artifact/1` JSON
+record under the resolver root:
+
+- `artifact`: `artifactId`, `kind`, `owner` (the child skill), `runId` (the
+  child run), `digest` (of the other identity fields), `createdAt`, `revision`;
+- `contentType`, `location` (the wrapper's path) and `lifecycleStatus`;
+- `sourceRunId`: the child run;
+- `sourceDigest`: the native file's digest. For browse evidence that is the
+  captured file, the record's `digest`;
+- `payloadDigest` and `descriptorDigest`.
+
+The ref names the wrapper: its `path` and file digest, with `schema`
+`csm-artifact/1` and the same `owner`, `sourceRunId` and `artifactId`. The
+resolver does not reopen the native file, so the host computes `sourceDigest`
+from the bytes it wraps.
+
+```js
+import { createHash } from "node:crypto";
+import { digest } from "../lib/schema-runtime/index.mjs";
+
+const sha256 = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
+export function wrapNativeRecord({ nativeBytes, path, owner, childRunId, artifactId, createdAt }) {
+  const identity = {
+    artifactId,
+    kind: "evidence",
+    owner,
+    runId: childRunId,
+    createdAt,
+    revision: 1,
+  };
+  const record = {
+    schema: "csm-artifact/1",
+    artifact: { ...identity, digest: digest(identity) },
+    contentType: "application/json",
+    location: path,
+    lifecycleStatus: "active",
+    sourceRunId: childRunId,
+    sourceDigest: sha256(nativeBytes),
+  };
+  record.payloadDigest = digest(record);
+  record.descriptorDigest = digest(record);
+  const bytes = `${JSON.stringify(record)}\n`;
+  const fileDigest = sha256(bytes);
+  return {
+    bytes, // write these to `path` under the resolver root
+    ref: {
+      evidenceId: artifactId.replace(/^art-/, "ev-"),
+      artifactId,
+      kind: "technical",
+      owner,
+      schema: "csm-artifact/1",
+      sourceRunId: childRunId,
+      sourceDigest: record.sourceDigest,
+      path,
+      digest: fileDigest,
+      fileDigest,
+    },
+  };
+}
+```
+
+The `csm-browse` adapter's `capture` and `readLog` bindings must return a
+descriptor that points at such a wrapper; see `csm-orchestrate/SKILL.md`.
+
 ## Isolation tiers
 
 | Tier   | Isolation         | Workspace | Network         | Credentials                | Attestation        | Status                                                                                                                                                                                                                                                                        |
@@ -59,8 +138,11 @@ shipping the entry without this section being updated.
 | tier-1 | hardened worktree | worktree  | disabled        | none                       | none               | implemented                                                                                                                                                                                                                                                                   |
 | tier-2 | verified sandbox  | tmpfs     | broker-mediated | host-mediated (opaque ref) | required, periodic | **implemented: Docker provider + periodic re-attestation + dual-homed broker + host-side policy-bound listener + durable anchored egress chain + credential injection + real NFLOG per-drop capture + sustained session + live isolation wiring (gap-remediation T001–T005)** |
 
-Tier-1 scrubs credential-shaped environment keys and kills the child process
-group on timeout. Tier-2 is a build-shaped Docker sandbox (provider +
+Tier-1 scrubs credential-shaped environment keys and kills the worker's process
+group on timeout, on abort and when the worker writes too much output. The
+process group also ends when the parent gets `SIGINT`, `SIGTERM` or `SIGHUP`,
+exits or is killed; a handler that never yields delays the last case, because
+the worker cannot notice that its parent has gone. Tier-2 is a build-shaped Docker sandbox (provider +
 re-attestation) that stages a repo copy into a tmpfs, runs a sustained
 multi-round-trip NDJSON worker session, re-attests on a cadence through the live
 `createReattestationMonitor`, and fails closed on drift. Resource envelopes are
@@ -120,6 +202,12 @@ Configuration rules for a runtime built from a config:
   `content-length`, `expect`, `forwarded`, `host`, `keep-alive`,
   `proxy-authorization`, `proxy-connection`, `te`, `trailer`,
   `transfer-encoding`, `upgrade` and `x-forwarded-host`.
+- Requests in flight when the session ends get `egressDrainTimeoutMs` (default 5000) to finish and are then aborted; each writes a `denied` / `session-closed`
+  ledger row. If one still does not settle after a second wait of the same
+  length, the run fails with `egress-drain-incomplete`.
+- HTTP upgrade and `CONNECT` replies are refused by the default forwarder. A response
+  over the smaller of what the rule's `maxBytes` budget still allows and
+  `forwardMaxBytes` is recorded `max-bytes-exceeded`.
 
 ### Trust boundary and final-sink re-authorization (T003 / g3-ruling)
 

@@ -81,7 +81,7 @@ file, and csm-browse env overrides.
 
 ### Output paths and artifacts
 
-- Append-only ledger `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-ledger.jsonl` and atomic report `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json`, where `<yyyy-mm-dd>` is the date the run started and is kept on resume (`csm-autoresearch/SKILL.md`, "Interface"). Reports are written as `csm-autoresearch-report/2`; `/1` reports remain readable (**skill-owned behavior**; runId-suffixed immutability is an **immutable invariant**).
+- Append-only ledger `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-ledger.jsonl` and atomic report `.agents/autoresearch/<yyyy-mm-dd>-<run-id>-report.json`, where `<yyyy-mm-dd>` is the date the run started and is kept on resume (`csm-autoresearch/SKILL.md`, "Interface"). Reports are written as `csm-autoresearch-report/1`, except a run blocked before its baseline was measured, which writes `csm-autoresearch-report/2`; both remain readable (**skill-owned behavior**; runId-suffixed immutability is an **immutable invariant**).
 
 ### Side effects
 
@@ -336,7 +336,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Defaults and magic values
 
-- Ledger/approval writes use durable atomic write mode `0o600` — `csm-make-tests/lib/ledger.mjs:82` (**immutable invariant**).
+- Ledger/approval writes use durable atomic write mode `0o600` — `appendLedgerRow` in `csm-make-tests/lib/ledger.mjs` (**immutable invariant**).
 - Scratch dir pattern `mktemp -d /tmp/csm-make-tests-XXXXXX`, deleted at OUTPUT — `csm-make-tests/SKILL.md`, "Write Discipline And File Allowlist" (**skill-owned behavior**; host TMPDIR respected by mktemp).
 
 ### CLI flags and options
@@ -511,15 +511,15 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Defaults and magic values
 
-- CLI defaults: repos = `[cwd]`, out = `<cwd>/NORMS.json` — `csm-scan/scripts/scan.mjs:86-87` (**no-config baseline**; **user setting candidate** via `--out`).
+- CLI defaults: repos = `[cwd]`, out = `<cwd>/NORMS.json` — `parseArgs` in `csm-scan/scripts/scan.mjs` (**no-config baseline**; **user setting candidate** via `--out`).
 - Skill-canonical artifact path `NORMS.json` (or the `--out` path, resolved against the cwd) — `csm-scan/SKILL.md:48` (**skill-owned behavior**; see Collisions below).
-- Atomic write mode `0o600`, `quarantine: false` — `csm-scan/lib/scan/write.mjs:21`; canonical output must be a `.json` path — `:33-35` (**immutable invariant**).
-- Version resolution order package.json -> git hash -> `"csm-scan"` — `csm-scan/scripts/scan.mjs:140-142`.
-- Verbose trace file name `.csm-scan-debug-<pid>-<time>.log` next to `--out` or OS temp dir — `csm-scan/scripts/scan.mjs:147` (**host ceiling**: unredacted local-only artifact, gitignored).
+- Atomic write mode `0o600`, `quarantine: false` — `writeAtomic` in `csm-scan/lib/scan/write.mjs`; canonical output must be a `.json` path — `assertCanonicalOutputPath` (**immutable invariant**).
+- Version resolution order package.json -> git hash -> `"csm-scan"` — `resolveVersion` in `csm-scan/scripts/scan.mjs`.
+- Verbose trace file name `.csm-scan-debug-<pid>-<time>.log` next to `--out` or OS temp dir — `openVerboseTrace` in `csm-scan/lib/scan/report/verbose-trace.mjs` (**host ceiling**: unredacted local-only artifact, gitignored).
 
 ### CLI flags and options
 
-- `--repos <path>...`, `--out <path>`, `--verbose`, `--help`, `--version` — `csm-scan/scripts/scan.mjs:16-31`; unknown options are errors `:80-82`; user-typed CLI args may be echoed verbatim on stderr (documented exception) `:33-36`.
+- `--repos <path>...`, `--out <path>`, `--verbose`, `--help`, `--version` — `USAGE` and `parseArgs` in `csm-scan/scripts/scan.mjs`; unknown options are errors (`parseArgs`); user-typed CLI args may be echoed verbatim on stderr (documented exception, stated in `USAGE`).
 
 ### Environment variables
 
@@ -527,11 +527,11 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- One authoritative JSON norms artifact at `--out` (default `./NORMS.json`); `NORMS.md` is a disposable projection — `csm-scan/SKILL.md:48`. Unwritable `--out` fails with exit 1 — `csm-scan/SKILL.md:210`.
+- One authoritative JSON norms artifact at `--out` (default `./NORMS.json`); `NORMS.md` is a disposable projection — `csm-scan/SKILL.md:48`. A failed scan or write sets exit code 1 (`main` in `csm-scan/scripts/scan.mjs`).
 
 ### Side effects
 
-- Strictly read-only scan of target repos (never runs install/build commands — skill description); executes `git log` read-only for version fallback — `csm-scan/scripts/scan.mjs:128`; exactly one write to `--out`; `--verbose` additionally writes an unredacted local trace. Privacy filtering runs before any persistence and aborts the run on sensitive values — `csm-scan/SKILL.md:156`. No network/browser/publication.
+- Strictly read-only scan of target repos (never runs install/build commands — skill description); executes `git log` read-only for version fallback — `gitCommitHash` in `csm-scan/scripts/scan.mjs`; exactly one write to `--out`; `--verbose` additionally writes an unredacted local trace. Privacy filtering runs before any persistence and aborts the run on sensitive values — `csm-scan/SKILL.md`, "Privacy". No network/browser/publication.
 
 ### Classification
 
@@ -539,11 +539,11 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Existing config mechanisms
 
-- None file-based. NORMS.json is an output consumed by other skills (scan->review edge, csm-plan norms input) — not scan configuration. T003 must keep effective write semantics explicit so config cannot broaden output scope.
+- `skills["csm-scan"]` from the user config and the `.csm-skills.json` of the directory the command runs in (not of a `--repos` target): `main` in `csm-scan/scripts/scan.mjs` applies `maxRetries`; an invalid configuration exits 2. NORMS.json is an output consumed by other skills (scan->review edge, csm-plan norms input), not scan configuration. Effective write semantics stay explicit so config cannot broaden output scope.
 
 ### Adapter seam
 
-- CLI flag parser (`csm-scan/scripts/scan.mjs:47-93`) plus `csm-norms/1` schema artifact; `assertCanonicalOutputPath` is the write-boundary guard.
+- CLI flag parser (`parseArgs` in `csm-scan/scripts/scan.mjs`) plus `csm-norms/1` schema artifact; `assertCanonicalOutputPath` is the write-boundary guard.
 
 ## csm-upload
 
@@ -589,7 +589,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 ## Ownership collisions and no-config baseline summary
 
 1. **csm-scan effective writes**: the CLI default writes `./NORMS.json` (or the `--out`
-   path) in the cwd (`csm-scan/scripts/scan.mjs:87`) and the skill contract names the same
+   path) in the cwd (`parseArgs` in `csm-scan/scripts/scan.mjs`) and the skill contract names the same
    `NORMS.json` (or `--out`) authority (`csm-scan/SKILL.md:48`), so the two agree. The
    effective write location is operator-chosen; downstream consumers must resolve via the
    registry/envelope, never assume the path. A future config namespace must not broaden the
@@ -914,7 +914,9 @@ tests/config-high-risk-adapters/*.test.mjs tests/orchestrate-*.test.mjs` —
   idempotent and concurrent fresh opens converge.
 - **Semantics**: `saveCursor(cursor, {expectedRevision, fencingToken})`
   CAS-upserts (revision bumps each write; mismatch throws
-  `CasMismatchError`; stale token throws `StaleFenceError`);
+  `CasMismatchError`; stale token throws `StaleFenceError`). Once a cursor is
+  claimed, the fencing token is required and must equal the issued one, so a
+  missing token is refused too; an unclaimed cursor needs none;
   `claimCursor(cursorId, expectedRevision)` is an atomic CAS claim returning
   `{revision, fencingToken}` (tokens strictly monotonic per cursor);
   `consumeApproval`/`recordIdempotency` are one-time (typed errors on

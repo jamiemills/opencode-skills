@@ -1,8 +1,29 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { redactDecisionArtifact } from "../csm-orchestrate/lib/decision-adapter/artifact.mjs";
+import { reconcileChildArtifacts } from "../csm-orchestrate/lib/evidence-gates.mjs";
+import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
+import { redactPayload } from "../csm-orchestrate/lib/telemetry.mjs";
+import {
+  DEFAULT_EGRESS_DRAIN_MS,
+  DEFAULT_PUBLISH_TIMEOUT_MS,
+} from "../csm-orchestrate/lib/verified-sandbox-runtime.mjs";
+import { createNormsArtifact, NORMS_PRODUCER_DESCRIPTOR } from "../csm-scan/lib/scan/norms.mjs";
+import { writeNormsArtifact } from "../csm-scan/lib/scan/write.mjs";
+import { createArtifactResolver } from "../lib/artifact-resolver/index.mjs";
+import { loadSchemaRegistry } from "../lib/schema-runtime/index.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (rel) => readFileSync(resolve(ROOT, rel), "utf8");
@@ -216,6 +237,7 @@ test("X-C-4, W24, W25: config-inventory cites functions and current behaviour", 
     /default stop reason `"trial_budget"`/,
     /nothing invokes them yet/,
     /Exactly two run-owned artifacts/,
+    /Reports are written as `csm-autoresearch-report\/2`/,
   );
   has(
     "docs/config-inventory.md",
@@ -224,6 +246,13 @@ test("X-C-4, W24, W25: config-inventory cites functions and current behaviour", 
     /date the run started/,
     /created exclusively/,
     /-test-package\.json/,
+    /Reports are written as `csm-autoresearch-report\/1`/,
+    /blocked before its baseline was measured, which writes `csm-autoresearch-report\/2`/,
+  );
+  // Ground truth: /2 only when no baseline was measured.
+  assert.match(
+    read("csm-autoresearch/lib/optimizer/index.mjs"),
+    /csm-autoresearch-report\/\$\{measured \? 1 : 2\}/,
   );
 });
 
@@ -244,6 +273,9 @@ test("W25: the evaluator spike cites sections, and its quotes are still in the s
     assert.ok(autoresearch.includes(quote), `autoresearch SKILL.md no longer says: ${quote}`);
     assert.ok(flat(doc).includes(quote), `spike no longer quotes: ${quote}`);
   }
+  const verdict = "A fail verdict on any dimension routes the run to REMEDIATE";
+  assert.ok(flat("csm-deep-research/SKILL.md").includes(verdict));
+  assert.ok(flat(doc).includes("routes the run to REMEDIATE"));
 });
 
 test("W25: config-inventory names the callers of the skill config adapters", () => {
@@ -257,7 +289,19 @@ test("W25: config-inventory names the callers of the skill config adapters", () 
 });
 
 test("X-A-4: the typed decisions runbook cites functions, not lines", () => {
-  lacks("docs/typed-decisions-runbook.md", /run-orchestrator\.mjs:\d/);
+  const doc = "docs/typed-decisions-runbook.md";
+  lacks(doc, /run-orchestrator\.mjs:\d/, /decision-adapter\/index\.mjs:\d/, /index\.mjs:\d/);
+  lacks(doc, /\.mjs:\d/, /\(`:\d/);
+  const adapter = read("csm-orchestrate/lib/decision-adapter/index.mjs");
+  for (const name of [
+    "killSwitchEngaged",
+    "envForcesOff",
+    "DEFAULT_CIRCUIT_FAILURE_THRESHOLD",
+    "circuitOpen",
+  ]) {
+    assert.ok(adapter.includes(name), `the adapter no longer has ${name}`);
+    assert.ok(read(doc).includes(`\`${name}\``), `the runbook must name ${name}`);
+  }
 });
 
 test("P0C/doc-keep-staging: release docs keep the tarball where it is needed", () => {
@@ -268,4 +312,230 @@ test("P0C/doc-keep-staging: release docs keep the tarball where it is needed", (
 test("X-J-2: the publishing defect list points at the regeneration targets", () => {
   lacks("PUBLISHING-DEFECTS.md", /no Make target for regeneration/);
   has("PUBLISHING-DEFECTS.md", /make regen\b/, /make regen-check/);
+});
+
+const section = (rel, from, to) => {
+  const doc = read(rel);
+  const start = doc.indexOf(from);
+  assert.ok(start >= 0, `${rel} has no "${from}"`);
+  return doc.slice(start, doc.indexOf(to, start + from.length)).replace(/\s+/g, " ");
+};
+
+test("X-XREQ2-2: the csm-scan inventory cites names, and matches the CLI", () => {
+  lacks("docs/config-inventory.md", /csm-scan\/scripts\/scan\.mjs:\d/);
+  const scan = section("docs/config-inventory.md", "\n## csm-scan\n", "\n## csm-upload\n");
+  assert.doesNotMatch(scan, /`:\d/);
+  assert.doesNotMatch(scan, /None file-based/);
+  assert.match(scan, /maxRetries/);
+  const source = read("csm-scan/scripts/scan.mjs");
+  for (const name of ["parseArgs", "resolveVersion", "gitCommitHash", "USAGE"]) {
+    assert.ok(source.includes(name), `scan.mjs no longer has ${name}`);
+    assert.ok(scan.includes(`\`${name}\``), `the inventory must name ${name}`);
+  }
+  assert.match(source, /resolveSkillConfig\(resolved\.effective\)/);
+});
+
+// The wrapper is run from the document, so the documented fields are the tested ones.
+async function documentedWrapper(dir) {
+  const block = [...read("docs/dynamic-worker-runtime.md").matchAll(/```js\n([\s\S]*?)\n```/g)]
+    .map((match) => match[1])
+    .find((code) => code.includes("function wrapNativeRecord"));
+  assert.ok(block, "docs/dynamic-worker-runtime.md must show wrapNativeRecord");
+  const schemaRuntime = pathToFileURL(resolve(ROOT, "lib/schema-runtime/index.mjs")).href;
+  const file = join(dir, "wrapper.mjs");
+  writeFileSync(file, block.replace("../lib/schema-runtime/index.mjs", schemaRuntime));
+  return (await import(pathToFileURL(file).href)).wrapNativeRecord;
+}
+
+test("X-XREQ1-1: the documented wrapper reconciles a norms record", async (t) => {
+  has("docs/dynamic-worker-runtime.md", /csm-norms\/1/, /csm-browse-evidence\/1/);
+  const dir = mkdtempSync(join(tmpdir(), "csm-doc-wrapper-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = realpathSync(dir);
+  const wrapNativeRecord = await documentedWrapper(root);
+  const schemaRegistry = await loadSchemaRegistry();
+  const resolver = createArtifactResolver({ root, schemaRegistry });
+  const findings = {
+    generated: "2026-01-01",
+    repos: [
+      {
+        overview: { name: "r", path: "/r" },
+        deep: NORMS_PRODUCER_DESCRIPTOR.dimensions.map(({ id }) => ({
+          dimension: id,
+          signal: "none",
+          confidence: "low",
+          coverage: 0,
+          findings: {},
+        })),
+      },
+    ],
+  };
+  await writeNormsArtifact(findings, join(root, "NORMS.json"));
+  const nativeBytes = readFileSync(join(root, "NORMS.json"));
+  const childRunId = "run-doc-child";
+  const reconcile = (ref) =>
+    reconcileChildArtifacts({
+      resolver,
+      schemaRegistry,
+      expectedOwner: "csm-scan",
+      expectedRunId: childRunId,
+      artifactRefs: [ref],
+    });
+
+  const wrapped = wrapNativeRecord({
+    nativeBytes,
+    path: "norms-artifact.json",
+    owner: "csm-scan",
+    childRunId,
+    artifactId: "art-doc-child-norms",
+    createdAt: "2026-01-01T00:00:00Z",
+  });
+  writeFileSync(join(root, "norms-artifact.json"), wrapped.bytes);
+  const accepted = await reconcile(wrapped.ref);
+  assert.equal(accepted.status, "resolved", JSON.stringify(accepted.failures));
+
+  // Bare, neither the file csm-scan writes nor the record inside it is bound.
+  const record = createNormsArtifact(findings);
+  writeFileSync(join(root, "record.json"), JSON.stringify(record));
+  for (const [path, code] of [
+    ["record.json", "source-run-mismatch"],
+    ["NORMS.json", "ambiguous-legacy-digest"],
+  ]) {
+    const digestOfFile = `sha256:${createHash("sha256")
+      .update(readFileSync(join(root, path)))
+      .digest("hex")}`;
+    const bare = await reconcile({
+      ...wrapped.ref,
+      schema: "csm-norms/1",
+      path,
+      sourceDigest: undefined,
+      digest: digestOfFile,
+      fileDigest: digestOfFile,
+    });
+    assert.equal(bare.status, "incomplete");
+    assert.deepEqual(
+      bare.failures.map((entry) => entry.code),
+      [code],
+    );
+    has("docs/dynamic-worker-runtime.md", new RegExp(code));
+  }
+});
+
+test("G101/processLocal-doc: resume with an in-memory artifact resolver is documented", () => {
+  has(
+    "docs/dynamic-worker-runtime.md",
+    /On resume[^.]*child artifact resolver[^.]*`missing`[^.]*previously validated[^.]*`INCOMPLETE`/,
+    /Only a resolver that declares `processLocal: true`[^.]*its own process[^.]*durable child response/,
+  );
+  assert.match(read("csm-orchestrate/lib/index.mjs"), /live\?\.processLocal !== true/);
+});
+
+test("G102/runtime-doc-deltas: publication, drain and worker lifetime are documented", () => {
+  has(
+    "docs/dynamic-worker-runtime.md",
+    /publishOutput\(\{ request, output, signal \}\)/,
+    /`publishTimeoutMs` \(default 60000\)/,
+    /`egressDrainTimeoutMs` \(default 5000\)/,
+    /`denied` \/ `session-closed`/,
+    /egress-drain-incomplete/,
+    /upgrade[^.]*`CONNECT` repl[^.]*refused/,
+    /`forwardMaxBytes`[^.]*`max-bytes-exceeded`/,
+    /process group[^.]*`SIGINT`, `SIGTERM` or `SIGHUP`, exits or is killed/,
+    /handler that never yields/,
+  );
+  lacks("docs/dynamic-worker-runtime.md", /publishOutput\(\{ request, output \}\)/);
+  assert.equal(DEFAULT_PUBLISH_TIMEOUT_MS, 60_000);
+  assert.equal(DEFAULT_EGRESS_DRAIN_MS, 5_000);
+  const driver = read("scripts/run-orchestrator.mjs").replace(/\n\s*\/\/\s*/g, " ");
+  assert.doesNotMatch(driver, /publishOutput\(\{ request, output \}\)/);
+  assert.equal(driver.match(/publishOutput\(\{ request, output, signal \}\)/g)?.length, 3);
+});
+
+test("G102/approval-doc: single-use bypass approvals are documented", () => {
+  has(
+    "docs/autonomy-guide.md",
+    /## Plan\/request bypass approvals/,
+    /each `approvalId` authorises one spawn/i,
+    /\.agents\/evidence\/orchestrator\/consumed-approvals\//,
+    /relative to the working directory/,
+    /`approval-consumed`[^.]*`--resume`/,
+    /new `approvalId` for every attempt/,
+  );
+  has(
+    "README.md",
+    /Plan execution additionally[^#]*docs\/autonomy-guide\.md#planrequest-bypass-approvals/,
+  );
+  assert.match(read("scripts/run-orchestrator.mjs"), /"orchestrator", "consumed-approvals"/);
+});
+
+test("G102/redaction-list-doc: both redaction lists name pass keys and Basic values", () => {
+  for (const rel of ["docs/autonomy-guide.md", "docs/typed-decisions.md"])
+    has(
+      rel,
+      /`pass`\/`passphrase`/,
+      /password assignments inside strings/,
+      /`Authorization: Basic`/,
+    );
+  // Each claim names the redactor that does it; telemetry is not one of them.
+  const value = "v".repeat(12);
+  const basic = `Authorization: Basic ${value}`;
+  assert.equal(redactTraceValue({ passphrase: value }).passphrase, "[REDACTED]");
+  assert.equal(redactTraceValue(`password=${value}`), "password=[REDACTED]");
+  assert.ok(!redactTraceValue(basic).includes(value));
+  assert.equal(redactPayload({ passphrase: value }).passphrase, value);
+  assert.equal(redactPayload({ note: basic }).note, basic);
+  assert.ok(!JSON.stringify(redactDecisionArtifact({ pass: value, note: basic })).includes(value));
+  assert.equal(redactDecisionArtifact(`password=${value}`), `password=${value}`);
+  has("docs/autonomy-guide.md", /telemetry redactor does not/);
+  has("docs/typed-decisions.md", /artifact writer[^.]*does not[^.]*password assignments/i);
+});
+
+test("G104/merge-condition: the value-less shape is listed as not caught", () => {
+  has(
+    "docs/action-traces-and-cleanup.md",
+    /known not to catch[\s\S]*with no value, followed by a line such as `\+password: <value>`/,
+    /`\$env:API_KEY="<value>"`/,
+    /`"password" = "<value>"`/,
+  );
+});
+
+test("X-XREQ3-1: there is one redaction paragraph, with nothing lost", () => {
+  const doc = read("docs/action-traces-and-cleanup.md");
+  assert.equal(doc.match(/Redaction is pattern-based/g)?.length, 1);
+  has(
+    "docs/action-traces-and-cleanup.md",
+    /URL userinfo/,
+    /secret-named fields/,
+    /not a guarantee/,
+    /tornTailBefore/,
+  );
+});
+
+test("G106/stale-citations: the ledger write is cited by function", () => {
+  lacks("docs/config-inventory.md", /ledger\.mjs:\d/);
+  has("docs/config-inventory.md", /`appendLedgerRow` in `csm-make-tests\/lib\/ledger\.mjs`/);
+  assert.match(
+    read("csm-make-tests/lib/ledger.mjs"),
+    /function appendLedgerRow[\s\S]*atomicWrite\(path, content, \{ mode: 0o600 \}\)/,
+  );
+});
+
+test("G107/savecursor-doc: a claimed cursor needs its token", () => {
+  has(
+    "docs/config-inventory.md",
+    /Once a cursor is claimed[^.]*fencing token is required[^.]*equal the issued one[^.]*missing token is refused/,
+    /unclaimed cursor needs none/,
+  );
+  assert.match(
+    read("lib/orchestration-store/index.mjs"),
+    /if \(fence && providedToken !== Number\(fence\.token\)\)/,
+  );
+});
+
+test("G107/browse-adapter-raw-file: the binding contract is documented", () => {
+  has(
+    "csm-orchestrate/SKILL.md",
+    /`capture` and `readLog` bindings must return a descriptor whose `path` and `digest`[^.]*JSON artifact wrapper[^.]*resolver root/,
+    /`sourceDigest`[^.]*raw file/,
+  );
 });

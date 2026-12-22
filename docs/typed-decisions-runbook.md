@@ -37,7 +37,8 @@ sets `PAUSED`**.
 ## 2. Kill switch
 
 Two switches force the off/baseline path; both are **force-off only and never
-escalate** (`csm-orchestrate/lib/decision-adapter/index.mjs:124-133,260-261`):
+escalate** (`killSwitchEngaged` and `envForcesOff` in
+`csm-orchestrate/lib/decision-adapter/index.mjs`):
 
 - `CSM_DECISION_KILL=1` — engaged only on the literal `"1"`.
 - `CSM_DECISION_MODE=off` — only a trimmed `"off"` is honored, so a stray
@@ -47,13 +48,14 @@ escalate** (`csm-orchestrate/lib/decision-adapter/index.mjs:124-133,260-261`):
 (`DEFAULT_CIRCUIT_FAILURE_THRESHOLD`) the breaker opens and the adapter stops
 calling the transport for the remainder of the run; any success resets the
 counter. Breaker state lives in the adapter closure, and one adapter instance is
-one run (`index.mjs:21,292-293,313-318,407`).
+one run (`circuitOpen` and `consecutiveFailures` in `createDecisionAdapter`).
 
 ## 3. Provider selection
 
 Selection is by environment variable **`CSM_DECISION_PROVIDER`**, default
 **`openrouter`**; blank/whitespace falls back to the default
-(`csm-orchestrate/lib/decision-adapter/providers/index.mjs:14-15,94-109`). An
+(`PROVIDER_SELECTION_ENV`, `DEFAULT_PROVIDER_ID` and `createProviderRegistry` in
+`csm-orchestrate/lib/decision-adapter/providers/index.mjs`). An
 unknown id is `unresolved` and fail-opens to the deterministic harness.
 
 | Provider (`id`) | Key env var             | Endpoint                                         | Model               |
@@ -91,9 +93,9 @@ command line.
 
 ## 5. Caps and timeout defaults
 
-Published by the adapter and transport; see
-`csm-orchestrate/lib/decision-adapter/index.mjs:30-33` and
-`csm-orchestrate/lib/decision-adapter/transport.mjs:10-11`:
+Published by the adapter and transport; see the `DEFAULT_*` constants in
+`csm-orchestrate/lib/decision-adapter/index.mjs` and
+`csm-orchestrate/lib/decision-adapter/transport.mjs`:
 
 - Adapter deadline: `30_000` ms (`DEFAULT_DECISION_DEADLINE_MS`) — bounds even a
   transport that ignores its `AbortSignal`.
