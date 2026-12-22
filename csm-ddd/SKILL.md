@@ -63,7 +63,11 @@ not_applicable`; `context_hypothesis` claims may never claim `observed`.
   the hypothesis is. Expose alternatives and evidence gaps instead of picking
   a winner silently.
 - Caps are disclosed: capped files/bytes/history surface as `unverified`
-  coverage, never as absence.
+  coverage, never as absence. `maxBytes` is a hard ceiling; commits touching
+  more than 50 files are left out of co-change pairing and counted; at most 200
+  clarification questions are asked and the number omitted is reported.
+- The analysed repository's Git configuration is untrusted: every Git call pins
+  program-running settings off and blocks all transports and lazy fetches.
 - Privacy before persistence: no secrets, identities, absolute paths, or raw
   commit subjects survive into artifacts; contributor counts stay aggregate.
 - Unavailable constructs are reported as unverified, never fabricated.
@@ -90,7 +94,12 @@ Only a manifest-complete generation is installed. A failed replacement leaves
 the last complete pointer and pair authoritative; a partial prior pair is
 renamed to uniquely named `partial-evidence` files, never deleted. Lock files
 record their owner. An abandoned lock may be explicitly archived with
-`recoverAbandonedLock`; active or malformed locks are refused and retained.
+`recoverAbandonedLock` (CLI: `--recover-abandoned-lock`), including the
+recovery lock a crashed writer leaves behind; a lock is abandoned only when it
+is at least 60 seconds old and its writer is not running. Active or malformed
+locks are refused and retained. When a later pair in the same directory takes
+over the directory pointer, the displaced pointer is kept as
+`.ddd-publication.pair-<key>.json` so earlier pairs stay readable.
 Generations, prior copies, and abandoned-lock records are immutable evidence.
 In CLI mode explicit `--out-*` paths are honored verbatim for sandboxed testing;
 instruction mode always uses the contract paths above.
@@ -142,7 +151,8 @@ Ask dependency-ordered questions only where ambiguity can change the analysis
 workflows, data ownership, boundary kind). One question at a time in
 instruction mode; question-file replay or `--non-interactive` gap emission in
 CLI mode. Answers become `user_provided` evidence and can never overwrite
-static claims.
+static claims. Question IDs derive from the question's subject, so replayed
+answers follow the subject; unknown IDs are reported as rejected.
 
 ### 6. RENDER
 
