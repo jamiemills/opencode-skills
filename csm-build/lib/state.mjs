@@ -491,10 +491,16 @@ async function validateInput(name, input, options) {
       digest(Object.fromEntries(Object.entries(value).filter(([key]) => key !== "digest")))
   )
     return reject("digest-mismatch", `${name} input digest does not match content`);
+  // csm-scan hashes a norms artifact with artifactDigest set to null; other
+  // producers hash it with the key removed.
   if (
     value.artifactDigest &&
     value.artifactDigest !==
-      digest(Object.fromEntries(Object.entries(value).filter(([key]) => key !== "artifactDigest")))
+      digest(
+        schemaId === "csm-norms/1"
+          ? { ...value, artifactDigest: null }
+          : Object.fromEntries(Object.entries(value).filter(([key]) => key !== "artifactDigest")),
+      )
   )
     return reject("digest-mismatch", `${name} artifact digest does not match content`);
   return { status: "resolved", value, digest: digest(value), path };

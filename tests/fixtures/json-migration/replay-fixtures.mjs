@@ -40,9 +40,8 @@ export function normsFixture() {
     crossObservations: [],
     global: null,
   };
-  const withoutDigest = { ...value };
-  delete withoutDigest.artifactDigest;
-  value.artifactDigest = sha(withoutDigest);
+  // The producer's form (csm-scan createNormsArtifact): hashed with the field null.
+  value.artifactDigest = sha(value);
   return value;
 }
 
