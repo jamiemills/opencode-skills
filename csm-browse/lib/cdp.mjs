@@ -43,26 +43,39 @@ export async function attachFirstPage(client) {
   return { sessionId, page: target };
 }
 
-export async function waitForLoad(client, sessionId) {
+// Pass `signal` to abandon the wait: the timer and listener are released and
+// the returned promise settles, so an abandoned load can neither keep the
+// process alive nor reject with nobody listening.
+export async function waitForLoad(client, sessionId, { signal } = {}) {
   const start = Date.now();
   const timeout = 30000;
+  let cleanup;
   const load = new Promise((resolve, reject) => {
     let timer;
-    const cleanup = () => {
-      clearTimeout(timer);
-      client.off("Page.loadEventFired", onLoad);
-    };
     const onLoad = () => {
       cleanup();
       resolve();
+    };
+    cleanup = () => {
+      clearTimeout(timer);
+      client.off("Page.loadEventFired", onLoad);
+      signal?.removeEventListener("abort", onLoad);
     };
     timer = setTimeout(() => {
       cleanup();
       reject(new Error(`Page load timed out after ${Date.now() - start}ms`));
     }, timeout);
     client.once("Page.loadEventFired", onLoad);
+    signal?.addEventListener("abort", onLoad, { once: true });
   });
-  await client.send("Page.enable", {}, sessionId);
+  // The timer may fire while Page.enable is still pending.
+  load.catch(() => {});
+  try {
+    await client.send("Page.enable", {}, sessionId);
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
   await load;
 }
 
@@ -110,10 +123,98 @@ export async function clickCoords(client, sessionId, sel, index = 0) {
   );
 }
 
+// How long a click may take to announce a navigation before it is treated as
+// an in-page click.
+const NAVIGATION_START_GRACE_MS = 1000;
+const NAVIGATION_TIMEOUT_MS = 30000;
+
+// Watch the main frame for what a click actually caused. `settled(mayStart)`
+// resolves when there is nothing (left) to wait for, and rejects only when a
+// navigation started and did not finish in time.
+function watchNavigation(client, mainFrameId, { graceMs, timeoutMs }) {
+  let started = false;
+  let navigated = false;
+  let done = false;
+  let notify = null;
+  const isMain = (frameId) => !mainFrameId || frameId === mainFrameId;
+  const update = () => {
+    notify?.();
+  };
+  const listeners = {
+    "Page.frameRequestedNavigation": (e) => {
+      if (isMain(e.frameId) && (e.disposition ?? "currentTab") === "currentTab") started = true;
+      update();
+    },
+    "Page.frameStartedLoading": (e) => {
+      if (isMain(e.frameId)) started = true;
+      update();
+    },
+    "Page.frameNavigated": (e) => {
+      if (!e.frame?.parentId) navigated = true;
+      update();
+    },
+    // Only a load that follows the new document counts.
+    "Page.loadEventFired": () => {
+      if (navigated) done = true;
+      update();
+    },
+    // Fragment and history-API navigations never fire a load event.
+    "Page.navigatedWithinDocument": (e) => {
+      if (isMain(e.frameId)) done = true;
+      update();
+    },
+    // Loading stopped without a new document: cancelled, 204 or download.
+    "Page.frameStoppedLoading": (e) => {
+      if (isMain(e.frameId) && started && !navigated) done = true;
+      update();
+    },
+    "Page.downloadWillBegin": () => {
+      done = true;
+      update();
+    },
+  };
+  for (const [event, fn] of Object.entries(listeners)) client.on(event, fn);
+  let graceTimer;
+  let loadTimer;
+  return {
+    dispose() {
+      clearTimeout(graceTimer);
+      clearTimeout(loadTimer);
+      for (const [event, fn] of Object.entries(listeners)) client.off(event, fn);
+    },
+    settled() {
+      return new Promise((resolve, reject) => {
+        let graceOver = false;
+        notify = () => {
+          if (done || (graceOver && !started && !navigated)) resolve();
+        };
+        graceTimer = setTimeout(() => {
+          graceOver = true;
+          notify();
+        }, graceMs);
+        loadTimer = setTimeout(
+          () => reject(new Error(`Page load timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+        notify();
+      });
+    },
+  };
+}
+
 // A click may start a navigation after the input events return. Keep the
 // session usable until the new main frame has finished loading, but do not
-// delay ordinary in-page clicks.
-export async function clickAndWaitForNavigation(client, sessionId, sel, index = 0) {
+// delay ordinary in-page clicks. Sitting inside a link or form only means the
+// click MAY navigate (fragment links, preventDefault, target=_blank, failed
+// validation and downloads do not), so what happens next is decided by the
+// page's navigation events.
+export async function clickAndWaitForNavigation(
+  client,
+  sessionId,
+  sel,
+  index = 0,
+  { graceMs = NAVIGATION_START_GRACE_MS, timeoutMs = NAVIGATION_TIMEOUT_MS } = {},
+) {
   await client.send("Page.enable", {}, sessionId);
   const escaped = sel.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   const navigationExpression = `(function(){var e=document.querySelectorAll('${escaped}')[${index}];return !!(e&&e.closest('a[href],form[action]'))})()`;
@@ -122,36 +223,21 @@ export async function clickAndWaitForNavigation(client, sessionId, sel, index = 
     { expression: navigationExpression, returnByValue: true },
     sessionId,
   );
-  const mayNavigate = navigationProbe?.value === true;
-  let resolveNavigation;
-  let resolveLoad;
-  let loadTimer;
-  const navigation = new Promise((resolve) => (resolveNavigation = resolve));
-  const load = new Promise((resolve, reject) => {
-    loadTimer = setTimeout(() => reject(new Error("Page load timed out after 30000ms")), 30000);
-    resolveLoad = () => {
-      clearTimeout(loadTimer);
-      resolve();
-    };
-  });
-  const onFrameNavigated = (event) => {
-    if (!event.frame?.parentId) {
-      resolveNavigation();
-    }
-  };
-  const onLoad = () => resolveLoad();
-  client.on("Page.frameNavigated", onFrameNavigated);
-  client.on("Page.loadEventFired", onLoad);
+  if (navigationProbe?.value !== true) {
+    await clickCoords(client, sessionId, sel, index);
+    return;
+  }
+  let mainFrameId = null;
+  try {
+    const tree = await client.send("Page.getFrameTree", {}, sessionId);
+    mainFrameId = tree?.frameTree?.frame?.id ?? null;
+  } catch {}
+  const watch = watchNavigation(client, mainFrameId, { graceMs, timeoutMs });
   try {
     await clickCoords(client, sessionId, sel, index);
-    if (mayNavigate) {
-      await navigation;
-      await load;
-    }
+    await watch.settled();
   } finally {
-    clearTimeout(loadTimer);
-    client.off("Page.frameNavigated", onFrameNavigated);
-    client.off("Page.loadEventFired", onLoad);
+    watch.dispose();
   }
 }
 

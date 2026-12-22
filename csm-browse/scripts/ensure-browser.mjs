@@ -51,7 +51,7 @@ import {
 } from "../lib/constants.mjs";
 import { readFile, rm, open, stat, utimes } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
@@ -61,6 +61,7 @@ import { promisify } from "node:util";
 import { createConnection } from "node:net";
 import { ensurePrivateDir, secureWrite, redactTelemetry, redactUrl } from "../lib/security.mjs";
 import { cdpFetchJson, cdpProbe } from "../lib/fetch.mjs";
+import { argvIsSessionDaemon, readProcessArgvSync } from "../lib/pid-identity.mjs";
 
 const realExecFile = promisify(execFileCb);
 
@@ -367,6 +368,10 @@ async function neutralizeSharedRelay() {
 // (F-001: the image's own socat shim would still answer unauthenticated CDP
 // on the bridge IP). Anything else is migrated (one-time) so the
 // unauthenticated shared-CDP exposure cannot silently persist.
+//
+// Returns false only on positive evidence: the caller then removes the shared
+// container, which ends every session's Chromium. An inspection that fails
+// (timeout, restarting container, exec failure) proves nothing and throws.
 async function containerIsHardened(name) {
   try {
     const { stdout } = await dockerCli(
@@ -382,8 +387,8 @@ async function containerIsHardened(name) {
     const publishes9222 = /9222\//.test(ports || "");
     if (publishes9222 || !(network || "").includes(CONTAINER_NETWORK) || ro !== "true")
       return false;
-  } catch {
-    return false;
+  } catch (err) {
+    throw cannotInspect(name, err);
   }
   // F-001: the config checks pass but the image's 0.0.0.0:9222 relay may be
   // live again (a container crash-restart re-runs the image init). Probe it;
@@ -416,9 +421,16 @@ async function containerIsHardened(name) {
       { timeout: 10000 },
     );
     return !remaining.stdout.includes("LIVE");
-  } catch {
-    return false;
+  } catch (err) {
+    throw cannotInspect(name, err);
   }
+}
+
+function cannotInspect(name, cause) {
+  return new Error(
+    `Could not verify the hardening of container ${name}; leaving it untouched: ${cause.message}`,
+    { cause },
+  );
 }
 
 // Resolve when the given port accepts TCP connections on the host loopback
@@ -538,15 +550,7 @@ export async function ensureSharedGate(dryRunMode = false) {
 // this session — a recycled pid must never be SIGTERM'd/SIGKILL'd (or treated
 // as the live daemon).
 export function pidMatchesDaemon(pid, targetSid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
-    return (
-      cmd.includes("session-daemon.mjs") && cmd.includes("--session") && cmd.includes(targetSid)
-    );
-  } catch {
-    return false;
-  }
+  return argvIsSessionDaemon(readProcessArgvSync(pid), targetSid);
 }
 
 async function ensureContainer(dryRunMode) {
@@ -582,7 +586,11 @@ async function ensureContainer(dryRunMode) {
         timeout: 120000,
       });
     } catch (e) {
-      console.warn(`Could not copy /config out of ${CONTAINER_NAME}: ${e.message}`);
+      // Removing the container now would destroy the only copy of the profile.
+      throw new Error(
+        `Could not copy /config out of ${CONTAINER_NAME}; not removing it: ${e.message}`,
+        { cause: e },
+      );
     }
     await dockerCli(["rm", "-f", CONTAINER_NAME], { timeout: 30000 });
     // F-001/R1.1: the container is gone — the stale exists/running flags must
