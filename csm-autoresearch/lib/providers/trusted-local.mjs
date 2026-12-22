@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
+import { assertNoSymlinkComponents } from "../../../lib/durable-json/index.mjs";
 import { cleanupWorkspace, createWorkspace, executeCandidate } from "../runtime/index.mjs";
 import { validateRequest, validateResponse } from "../protocol/index.mjs";
 
@@ -44,21 +45,22 @@ function safeRelative(value, label) {
     throw new TypeError(`${label} is outside the mutation boundary`);
   return value;
 }
+// Same symlink rule as durable-json: every user-controllable link is refused;
+// root-owned system links (macOS /tmp and /var) are tolerated.
 async function noSymlink(path, label, { mustExist = true } = {}) {
-  const absolute = resolve(path);
-  const parts = absolute.split(sep);
-  let current = parts[0] || sep;
-  for (const part of parts.slice(1)) {
-    current = resolve(current, part);
-    try {
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) throw new TypeError(`${label} symlink is not allowed`);
-    } catch (error) {
-      if (error.code === "ENOENT" && !mustExist) return absolute;
-      throw error;
-    }
+  let absolute;
+  try {
+    absolute = await assertNoSymlinkComponents(path, { allowMissingLeaf: !mustExist });
+  } catch (error) {
+    if (error.code === "symlink") throw new TypeError(`${label} symlink is not allowed`);
+    throw error;
   }
-  return realpath(absolute);
+  try {
+    return await realpath(absolute);
+  } catch (error) {
+    if (error.code === "ENOENT" && !mustExist) return absolute;
+    throw error;
+  }
 }
 async function copyAllowlistedPath(source, destination, root, label, state) {
   const info = await lstat(source);
