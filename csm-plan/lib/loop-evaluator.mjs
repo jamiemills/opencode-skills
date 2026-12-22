@@ -467,6 +467,11 @@ export function supersedePlanArtifact(
       code: "invalid-supersession",
     });
 
+  if (pointer.artifactId === predecessor.artifactId)
+    throw Object.assign(new Error("a plan cannot be superseded by itself"), {
+      code: "invalid-supersession",
+    });
+
   const from = predecessor.control.currentState;
   const next = structuredClone(predecessor);
   next.status = "superseded";

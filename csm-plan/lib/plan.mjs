@@ -516,8 +516,18 @@ function applicabilityErrors(value) {
   return errors;
 }
 
-function semanticErrors(value) {
+const isRecord = (item) => Boolean(item) && typeof item === "object" && !Array.isArray(item);
+
+function semanticErrors(input) {
   const errors = [];
+  let value = input;
+  // The checks below read task fields; report a malformed list instead of
+  // throwing on it.
+  const tasks = input?.tasks;
+  if (tasks !== undefined && (!Array.isArray(tasks) || !tasks.every(isRecord))) {
+    errors.push("/tasks must be an array of task objects");
+    value = { ...input, tasks: Array.isArray(tasks) ? tasks.filter(isRecord) : [] };
+  }
   const validTransition = (transition) => {
     if (typeof transition !== "string") return false;
     const candidate = transition.replace(/^On a future explicit csm-build invocation,\s*/, "");
@@ -721,7 +731,14 @@ export async function writePlanArtifact(path, value) {
       if (error.code !== "ENOENT" && error.code !== "terminal-replacement") throw error;
       if (error.code === "terminal-replacement") throw error;
     }
-    await atomicWrite(absolute, serializePlanArtifact(value), {
+    const serialized = serializePlanArtifact(value);
+    // Writes are exclusive-create, so this can only refuse a new record: a /2
+    // plan is not born complete with open work or without a passing verdict.
+    if (value.schema === PLAN_SCHEMA_V2 && value.status === "complete") {
+      assertNoOpenPlanWork(value);
+      requirePassingReceipt(value);
+    }
+    await atomicWrite(absolute, serialized, {
       root,
       exclusive: true,
       mode: 0o600,
