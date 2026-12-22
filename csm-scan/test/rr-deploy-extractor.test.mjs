@@ -589,13 +589,14 @@ test("G1-19 helm: text inside a block scalar is not a declaration", () => {
 
 // --- W18: Helm namespaces --------------------------------------------------
 
+const helmConfigMap = (ns) =>
+  ["apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: cfg", `  namespace: ${ns}`].join(
+    "\n",
+  );
+
 test("W18 helm: a manifest reference reaches the template declaration of its namespace", async (t) => {
-  const configMap = (ns) =>
-    ["apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: cfg", `  namespace: ${ns}`].join(
-      "\n",
-    );
   const topology = await scanFiles(t, {
-    "charts/x/templates/s.yaml": `${configMap("prod")}\n---\n${configMap("staging")}\nx: {{ .a }}\n`,
+    "charts/x/templates/s.yaml": `${helmConfigMap("prod")}\n---\n${helmConfigMap("staging")}\nx: {{ .a }}\n`,
     "k8s/d.yaml": `${namespacedWorkload("prod").slice(0, 14).join("\n")}\n`,
   });
   assert.deepEqual(edges(topology), ["deployment@api->configmap@prod/cfg"]);
