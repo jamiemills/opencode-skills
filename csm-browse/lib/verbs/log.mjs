@@ -1,7 +1,7 @@
-import { readFileSync, existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readFileSync, existsSync, constants as fsConstants } from "node:fs";
+import { readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { readJsonLines } from "../../../lib/durable-json/index.mjs";
+import { assertNoSymlinkComponents, openContained } from "../../../lib/durable-json/index.mjs";
 import { attachFirstPage, connect } from "../cdp.mjs";
 import { isSessionDaemon } from "../cleanup.mjs";
 
@@ -16,6 +16,36 @@ export function compileNetworkFilter(filterStr) {
   } catch (err) {
     throw new Error(`invalid --filter regex: ${err.message}`, { cause: err });
   }
+}
+
+// The daemon may be mid-append, or have been killed part way through a line, so
+// one unreadable line must not hide every other event in the file.
+// The log is append-only, so a file that grows while being read is normal and
+// is not treated as a concurrent replacement.
+async function readEventFile(file) {
+  // Refuses user-created symlinks; realpath then resolves the system ones.
+  await assertNoSymlinkComponents(file);
+  const handle = await openContained(await realpath(file), fsConstants.O_RDONLY);
+  let text;
+  try {
+    text = await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+  const lines = text.split("\n");
+  const tail = lines.pop();
+  const events = [];
+  let skipped = tail === "" ? 0 : 1;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      skipped += 1;
+    }
+  }
+  if (skipped > 0) console.error(`Skipped ${skipped} incomplete event line(s) in ${file}`);
+  return events;
 }
 
 async function readEvents(sessionDir) {
@@ -42,8 +72,13 @@ async function readEvents(sessionDir) {
 
   for (const file of files) {
     try {
-      events.push(...(await readJsonLines(file, { identity: (value) => value?.eventId })));
-    } catch {}
+      events.push(...(await readEventFile(file)));
+    } catch (err) {
+      // Rotation can remove a file between the listing and the read.
+      if (err.code === "ENOENT") continue;
+      console.error(`Could not read ${file}: ${err.message}`);
+      process.exitCode = 2;
+    }
   }
 
   return events;

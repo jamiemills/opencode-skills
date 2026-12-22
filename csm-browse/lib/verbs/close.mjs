@@ -56,12 +56,17 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
     failures.push(`killGate: ${e.message}`);
   }
 
+  // While teardown inside the container is incomplete, the host state is the
+  // only record a retried close can act on.
+  let containerClean = true;
+
   try {
     if (containerSessDir) {
       await killInstance(CONTAINER_NAME, containerSessDir);
       removed.push("chromium");
     }
   } catch (e) {
+    containerClean = false;
     failures.push(`killInstance: ${e.message}`);
   }
 
@@ -71,6 +76,7 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
       removed.push("container-dir");
     }
   } catch (e) {
+    containerClean = false;
     failures.push(`removeContainerSession: ${e.message}`);
   }
 
@@ -84,11 +90,13 @@ export async function run({ args: _args, state, verb: _verb, sid }) {
     failures.push(`revokeToken: ${e.message}`);
   }
 
-  try {
-    await removeHostSession(hostSessionDir);
-    removed.push("host-dir");
-  } catch (e) {
-    failures.push(`removeHostSession: ${e.message}`);
+  if (containerClean) {
+    try {
+      await removeHostSession(hostSessionDir);
+      removed.push("host-dir");
+    } catch (e) {
+      failures.push(`removeHostSession: ${e.message}`);
+    }
   }
 
   // F-067-13a: releasePorts is NOT called here. It would killGate the same

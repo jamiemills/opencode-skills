@@ -20,6 +20,39 @@ const ACCEPT_TEXTS = [
 
 const WALL_SRC_RE = /cmpv2|sourcepoint|privacy-mgmt|consent|didomi|onetrust|cookielaw|tcf|sp-prod/i;
 
+// "ok", "yes", "allow" and "continue" also confirm dialogs and grant
+// permissions, so a button is clicked only inside something that is evidently a
+// cookie banner: below <body>, named for cookies or consent, talking about
+// cookies, floating above the page (or a dialog), and not a form.
+export const CONSENT_CLICK_EXPRESSION = `(function(){
+  var texts=${JSON.stringify(ACCEPT_TEXTS)};
+  var named=/cookie|consent|gdpr|privacy[-_]?(banner|notice|popup)/i;
+  function isBanner(b){
+    var marked=false,floating=false,mentions=false;
+    for(var e=b.parentElement;e&&e!==document.body&&e!==document.documentElement;e=e.parentElement){
+      var tag=String(e.tagName).toLowerCase();
+      if(tag==='form')return false;
+      if(named.test((e.id||'')+' '+(e.getAttribute('class')||''))){
+        marked=true;
+        if(/cookie/i.test(e.textContent||''))mentions=true;
+      }
+      var position=getComputedStyle(e).position;
+      var role=e.getAttribute('role');
+      if(position==='fixed'||position==='sticky'||tag==='dialog'||role==='dialog'||role==='alertdialog')floating=true;
+    }
+    return marked&&mentions&&floating;
+  }
+  var buttons=document.querySelectorAll('button,[role="button"],a.button');
+  for(var i=0;i<buttons.length;i++){
+    var b=buttons[i];
+    var t=b.textContent.toLowerCase().trim();
+    if(texts.indexOf(t)===-1)continue;
+    var r=b.getBoundingClientRect();
+    if(r.width>0&&r.height>0&&r.top<window.innerHeight&&isBanner(b)){b.click();return 'clicked: '+t.substring(0,30)}
+  }
+  return 'no match';
+})()`;
+
 export async function dismissCookies(client, sessionId) {
   const audit = [];
   // Pattern 1: OneTrust — remove banner/consent elements
@@ -50,14 +83,11 @@ export async function dismissCookies(client, sessionId) {
     audit.push({ label: "hide:known-consent-iframe", result: response?.result?.value ?? null });
   } catch {}
 
-  // Pattern 3: Generic — click visible accept buttons
+  // Pattern 3: Generic — click visible accept buttons in a consent banner
   try {
     const { result } = await client.send(
       "Runtime.evaluate",
-      {
-        expression: `(function(){var texts=[${ACCEPT_TEXTS.map((t) => `"${t}"`).join(",")}];var buttons=document.querySelectorAll('button,[role="button"],a.button');for(var i=0;i<buttons.length;i++){var b=buttons[i];var t=b.textContent.toLowerCase().trim();var owner=b.closest('[id*="cookie" i],[id*="consent" i],[class*="cookie" i],[class*="consent" i],[class*="privacy" i]');var r=b.getBoundingClientRect();if(owner&&r.width>0&&r.height>0&&r.top<window.innerHeight&&texts.some(function(x){return t===x})){b.click();return'clicked: '+t.substring(0,30)} }return'no match'})()`,
-        returnByValue: true,
-      },
+      { expression: CONSENT_CLICK_EXPRESSION, returnByValue: true },
       sessionId,
     );
     audit.push({ label: "click:consent-button", result: result?.value ?? null });

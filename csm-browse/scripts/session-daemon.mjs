@@ -291,6 +291,14 @@ const cleanup = async (reason) => {
     }
   }
 
+  if (collectorsHandle?.drain) {
+    try {
+      await withTimeout(collectorsHandle.drain(), 2000, "Event flush");
+    } catch (e) {
+      console.error(e.message);
+    }
+  }
+
   // F-015: surface telemetry-write accounting before shutdown so a
   // "capture gap" diagnosis can distinguish a dead daemon from silent
   // write failures during the session.
