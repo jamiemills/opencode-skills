@@ -467,7 +467,11 @@ test("redaction stays fast on long separator-heavy strings", async () => {
       "cookie=a;",
     ]
       .map((s) => s.repeat(60_000))
-      .concat(`Cookie:${" ".repeat(200_000)}`)
+      .concat(
+        `Cookie:${" ".repeat(200_000)}`,
+        "\\ncookie:a".repeat(60_000),
+        "cookie:a:".repeat(60_000),
+      )
       .join(" ");
     const started = Date.now();
     await appendTrace(baseEntry({ justification: hostile }), { file });
@@ -614,4 +618,73 @@ test("quotes, backslashes and bare names do not end a Cookie header early", asyn
   }
   const lines = await traced({ justification: `Cookie: a=1; b=${s}\nkeep this` });
   assert.equal(lines.justification, "Cookie: [REDACTED]\nkeep this");
+});
+
+test("secret names directly after an escaped newline, return or tab are redacted", async () => {
+  const s = fake(1);
+  // The backslashes are literal, as in JSON-encoded or printf-style text.
+  const names = [
+    `Cookie: sid=${s}`,
+    `Set-Cookie: id=${s}`,
+    `cookies: {"sid":"${s}"}`,
+    `pwd=${s}`,
+    `key=${s}`,
+    `token=${s}`,
+    `Authorization: Basic ${s}`,
+    `Proxy-Authorization: ApiKey ${s}`,
+    `Bearer ${s}`,
+    `--token ${s}`,
+    `--password","${s}"`,
+  ];
+  const texts = [
+    `printf 'GET / HTTP/1.1\\r\\nCookie: sid=${s}\\r\\n\\r\\n' | nc h 80`,
+    `{"raw":"Host: x\\nCookie: sid=${s}"}`,
+    `"{\\"raw\\":\\"\\\\nCookie: sid=${s}\\"}"`,
+    ...["\\n", "\\r\\n", "\\t"].flatMap((escape) => names.map((name) => `x${escape}${name}`)),
+  ];
+  const leaks = [];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    if (/FAKEvalue/.test(record.justification)) leaks.push(justification);
+  }
+  assert.deepEqual(leaks, []);
+});
+
+test("compound key names after an escaped newline are kept", async () => {
+  const prose = "a\\nprimaryKey: id\\r\\ncacheKey=v1\\tsortKey: x\\nmonkey: banana";
+  assert.equal((await traced({ justification: prose })).justification, prose);
+  const s = fake(1);
+  const secret = await traced({ justification: `\\ntokenPrimaryKey=${s}` });
+  assert.doesNotMatch(secret.justification, /FAKEvalue/);
+});
+
+test("an unusual first cookie name does not expose the later cookies", async () => {
+  const s = fake(1);
+  const texts = [
+    `Cookie: a[b]=1; sid=${s}`,
+    `Cookie: a[b][c]=1; sid=${s}`,
+    `Cookie: [x]=1; sid=${s}`,
+    `Cookie: a{b}=1; sid=${s}`,
+    `Cookie: a,b=1; sid=${s}`,
+    `Cookie: a:b=1; sid=${s}`,
+    `Cookie: ;sid=${s}`,
+    `Cookie: =1; sid=${s}`,
+    `Cookie: {"a":1}; sid=${s}`,
+    `Cookie: "a"=1; sid=${s}`,
+    `Cookie: a"b=1; sid=${s}`,
+    `Cookie: a'b=1; sid=${s}`,
+    `Cookie: a\\b=1; sid=${s}`,
+    `Cookie: my pref=1; sid=${s}`,
+    `Cookie: a b; sid=${s}`,
+    `Cookie: Authorization: Bearer x; b=${s}`,
+    `curl -H 'Cookie: a[b]=1; sid=${s}' keep`,
+    `{"h":"Cookie: a:b=1; sid=${s}","keep":1}`,
+  ];
+  const leaks = [];
+  for (const justification of texts) {
+    const record = await traced({ justification });
+    if (/FAKEvalue/.test(record.justification)) leaks.push(justification);
+    else if (justification.includes("keep")) assert.match(record.justification, /keep/);
+  }
+  assert.deepEqual(leaks, []);
 });
