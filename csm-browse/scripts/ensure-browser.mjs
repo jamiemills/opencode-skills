@@ -1228,7 +1228,9 @@ async function main() {
     }
     console.log(`Container IP: ${ip}`);
     const res = await sweep({ containerName: CONTAINER_NAME, ip, ageMinutes, dryRun });
-    console.log(JSON.stringify({ cleaned: res.swept.length, removed: res.swept }));
+    console.log(
+      JSON.stringify({ cleaned: res.swept.length, removed: res.swept, failed: res.failed }),
+    );
     return;
   }
 
@@ -1239,6 +1241,7 @@ async function main() {
     const ip = await containerIP(CONTAINER_NAME);
     const res = await sweep({ containerName: CONTAINER_NAME, ip, skipSid: sid, dryRun: false });
     if (res.swept.length > 0) console.log(`Sweep: ${res.swept.join(", ")}`);
+    if (res.failed.length > 0) console.error(`Sweep failed: ${res.failed.join(", ")}`);
   } catch (e) {
     console.error(`Sweep skipped: ${e.message}`);
   }

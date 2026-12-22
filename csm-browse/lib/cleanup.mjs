@@ -78,17 +78,19 @@ export async function killInstance(containerName, containerSessDir) {
 export async function killGate(publicPort) {
   if (!Number.isInteger(publicPort) || publicPort < 1024 || publicPort > 65535)
     throw new Error(`Unsafe public port: ${publicPort}`);
-  try {
-    const gates = await hostPgrep("cdp-gate.mjs");
-    for (const gate of gates) {
-      const m = gate.cmd.match(/cdp-gate\.mjs\s+--sid\s+\S+\s+--port\s+(\d+)/);
-      if (m && parseInt(m[1], 10) === publicPort) {
-        try {
-          killPid(gate.pid, "SIGTERM");
-        } catch {}
+  // A failed search or signal throws: the caller must not report a gate as
+  // removed when none was looked up or killed.
+  const gates = await hostPgrep("cdp-gate.mjs");
+  for (const gate of gates) {
+    const m = gate.cmd.match(/cdp-gate\.mjs\s+--sid\s+\S+\s+--port\s+(\d+)/);
+    if (m && parseInt(m[1], 10) === publicPort) {
+      try {
+        killPid(gate.pid, "SIGTERM");
+      } catch (err) {
+        if (err.code !== "ESRCH") throw err; // already gone
       }
     }
-  } catch {}
+  }
 }
 
 export async function removeContainerSession(containerName, containerSessDir) {
