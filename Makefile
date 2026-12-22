@@ -108,6 +108,7 @@ test-contracts: ## previously-orphaned artifact/JSON contract, config-adapter, r
 	  tests/browse-upload-json-contract.test.mjs \
 	  tests/build-*.test.mjs \
 	  tests/commit-scope.test.mjs \
+	  tests/compatibility-runtime.test.mjs \
 	  tests/compatibility.test.mjs \
 	  tests/config-artifact-adapters/*.test.mjs \
 	  tests/config-baseline/*.test.mjs \
