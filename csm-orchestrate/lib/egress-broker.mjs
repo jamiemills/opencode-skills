@@ -279,15 +279,16 @@ function normalizeEgressTarget(target) {
 // A refused target still gets an audit row. The frozen /1 schema requires a host
 // and a port, so unusable values are recorded as the reserved name
 // `invalid.invalid` and the reserved port 65535, under `invalid-target`.
+const textOrNull = (value) => (typeof value === "string" ? value : null);
+
 function refusedTarget(target) {
-  const text = (value) => (typeof value === "string" ? value : null);
   return {
-    host: text(target?.host) || "invalid.invalid",
+    host: textOrNull(target?.host) || "invalid.invalid",
     port: normalizePort(target?.port) ?? 65535,
-    scheme: text(target?.scheme),
-    method: text(target?.method),
-    path: text(target?.path),
-    origin: text(target?.origin),
+    scheme: textOrNull(target?.scheme),
+    method: textOrNull(target?.method),
+    path: textOrNull(target?.path),
+    origin: textOrNull(target?.origin),
   };
 }
 
@@ -938,6 +939,18 @@ function responseBodyBytes(upstream) {
   }
 }
 
+// A listener-side denial: nothing is injected, and the matched rule's limits and
+// credential ref are kept for the audit row when a rule had already matched.
+function refuse(reasonCode, from = {}) {
+  return {
+    decision: "denied",
+    reasonCode,
+    limits: from.limits ?? null,
+    injection: null,
+    credentialRef: from.credentialRef ?? null,
+  };
+}
+
 // T001 (broker listener): a policy-bound listener on the wire. The worker talks
 // only to this listener on the internal (worker-facing) network; the listener
 // forwards allowed requests to the upstream reached through the host's egress
@@ -970,13 +983,6 @@ export function createEgressBrokerListener({
       // worker's declaration.
       const measured = (bytesIn = null) =>
         normalized ? { ...normalized, bytesOut: requestBytes, bytesIn } : rawTarget;
-      const refuse = (reasonCode, from = {}) => ({
-        decision: "denied",
-        reasonCode,
-        limits: from.limits ?? null,
-        injection: null,
-        credentialRef: from.credentialRef ?? null,
-      });
       const deny = (decided, { bytesIn = null, elapsedMs = null, ...extra } = {}) => ({
         ...withoutSecret(decided),
         upstream: null,
