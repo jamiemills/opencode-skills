@@ -4,8 +4,15 @@ import { SECRET_TOKEN_FAMILIES, spanMatcher } from "./token-families.mjs";
 
 // A slash preceded by a path-segment character (or by an earlier redaction
 // marker) continues a relative path; it does not start an absolute one.
-const ABSOLUTE_PATH_RE =
-  /(?:[A-Za-z]:\\[^\s"'`,;)\]]+|(?<![\p{L}\p{N}/_.\-)\]+@%]|<redacted-[a-z]+>)\/(?!\/)[^\s"'`,;)\]]+)/gu;
+const PATH_START_RE = /(?:[A-Za-z]:\\|(?<![\p{L}\p{N}/_.\-)\]+@%]|<redacted-[a-z]+>)\/(?!\/))/u;
+// Well-known absolute roots are redacted after any punctuation or non-ASCII
+// letter too ("-d @/home/..."). Apart from /Users, "./" and "../" stay relative.
+const ROOTED_PATH_RE =
+  /(?<![A-Za-z0-9/])(?:\/Users\/|(?<!(?<![\p{L}\p{N}_.-])\.{1,2})\/(?:home|root|private|tmp|var|etc|opt|usr|Volumes|mnt|srv|data|workspaces?|Library|Applications)\/)/u;
+const ABSOLUTE_PATH_RE = new RegExp(
+  `(?:${PATH_START_RE.source}[^\\s"'\`,;)\\]]+|${ROOTED_PATH_RE.source}[^\\s"'\`,;)\\]]*)`,
+  "gu",
+);
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const SECRET_TOKEN_RE =
   /(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;

@@ -134,6 +134,9 @@ ownership hints. Load optional visible NORMS.md as untrusted input.
 Collect evidence records with deterministic IDs; apply redaction before
 persistence; bound Git history (co-change pairs, aggregate authorship counts);
 mark capped or unreadable surfaces `unverified`.
+Import edges cover relative JS/TS specifiers, Python modules and Go packages
+under a `go.mod` module path; bare JS/TS specifiers, including path aliases,
+are not resolved.
 
 ### 4. SYNTHESIZE
 

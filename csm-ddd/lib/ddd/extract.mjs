@@ -2,7 +2,7 @@
 
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { O_NOFOLLOW, O_RDONLY } from "node:constants";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { buildClaim, buildEvidence } from "./contracts.mjs";
 import { redactEvidenceRecords, redactText } from "./redact.mjs";
 import * as gitProbe from "./git.mjs";
@@ -332,6 +332,7 @@ export async function extractRepository(options = {}) {
     dataSignals: [],
     integrationSignals: [],
     ownershipHints: [],
+    goModules: [],
   };
   const evidence = [];
   const claims = [];
@@ -377,6 +378,10 @@ export async function extractRepository(options = {}) {
       } catch {
         /* unparseable package.json is not fatal */
       }
+    }
+    if (base === "go.mod") {
+      const module = /^module\s+"?([^\s"]+)/m.exec(text)?.[1];
+      if (module) inventory.goModules.push({ dir: posix.dirname(rel), module });
     }
     if (base === "Makefile") {
       for (const m of text.matchAll(/^([a-zA-Z][\w-]*):(?:[^=]|$)/gm))

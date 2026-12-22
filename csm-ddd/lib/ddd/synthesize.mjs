@@ -38,7 +38,7 @@ function representativeFile(files, dir) {
 
 // Map an import specifier to the repository file it names, or null. A match on
 // the file name alone is not enough: "node/path" is not util/path.mjs.
-function resolveImport(fileSet, fromPath, spec) {
+function resolveImport(fileSet, goModules, fromPath, spec) {
   const fromDir = posix.dirname(fromPath);
   const first = (candidates) => candidates.find((c) => fileSet.has(c)) ?? null;
   if (fromPath.endsWith(".py")) {
@@ -50,14 +50,18 @@ function resolveImport(fileSet, fromPath, spec) {
     return first(bases.flatMap((base) => [`${base}.py`, posix.join(base, "__init__.py")]));
   }
   if (fromPath.endsWith(".go")) {
-    for (const file of fileSet) {
-      const dir = posix.dirname(file);
-      if (file.endsWith(".go") && dir !== "." && (spec === dir || spec.endsWith(`/${dir}`)))
-        return file;
+    // Without a go.mod module prefix, "encoding/json" would name a local json/.
+    for (const { dir: moduleDir, module } of goModules) {
+      if (!spec.startsWith(`${module}/`)) continue;
+      const target = posix.join(moduleDir, spec.slice(module.length + 1));
+      for (const file of fileSet)
+        if (file.endsWith(".go") && posix.dirname(file) === target) return file;
     }
     return null;
   }
-  const base = spec.startsWith(".") ? posix.join(fromDir, spec) : spec;
+  // A bare specifier names a builtin or a package, not a repository path.
+  if (!spec.startsWith(".")) return null;
+  const base = posix.join(fromDir, spec);
   const typescript = base.replace(/\.([cm]?)js$/, ".$1ts");
   return first([...MODULE_SUFFIXES.map((suffix) => `${base}${suffix}`), typescript]);
 }
@@ -101,7 +105,7 @@ export function synthesize(extraction) {
   for (const consumer of inventory.consumers) {
     // Imports quoted in prose or data files are not dependencies.
     if (!CODE_RE.test(consumer.path)) continue;
-    const targetFile = resolveImport(fileSet, consumer.path, consumer.key);
+    const targetFile = resolveImport(fileSet, inventory.goModules, consumer.path, consumer.key);
     if (!targetFile || targetFile === consumer.path) continue;
     const seen = `${consumer.path}\u0000${targetFile}`;
     if (seenImports.has(seen)) continue;

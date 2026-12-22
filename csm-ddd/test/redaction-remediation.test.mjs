@@ -83,6 +83,49 @@ test("I-30 relative paths are not mistaken for absolute paths", async (t) => {
   assert.equal(analysis.graphJson.includes("<redacted-path>"), false);
 });
 
+test("I-30 absolute paths glued to punctuation or non-ASCII letters are still redacted", () => {
+  const path = "/Users/alice/secret.txt";
+  for (const prefix of [
+    "@",
+    "]",
+    "[x]",
+    "(x)",
+    ")",
+    "-",
+    "_",
+    "+",
+    "%",
+    ".",
+    "\u00e9",
+    "<redacted-secret>",
+  ])
+    assert.equal(redactText(`${prefix}${path}`).includes("alice"), false, prefix);
+  for (const root of ["home", "root", "private", "tmp", "var", "etc", "opt", "usr", "Volumes"])
+    assert.equal(redactText(`curl -d @/${root}/x/secret.txt`), "curl -d @<redacted-path>", root);
+  for (const relative of [
+    "./home/index.mjs",
+    "../../tmp/a.mjs",
+    "__tests__/a.mjs",
+    "src/home/a.mjs",
+  ])
+    assert.equal(redactText(relative), relative);
+});
+
+test("I-30 an absolute path in an answer never reaches the report or graph", async (t) => {
+  const root = tempRepo(t, { "billing/a.mjs": "export const a = 1;" });
+  const { questions } = await analyzeRepository({ root, runId: "run-x" });
+  const questionFilePath = join(root, "answers.json");
+  const value = "Payments; see curl -d @/Users/alice/secret-plan.txt and [x]/Users/alice/other.txt";
+  writeFileSync(
+    questionFilePath,
+    JSON.stringify({ answers: [{ questionId: questions[0].id, value }] }),
+  );
+  const analysis = await analyzeRepository({ root, runId: "run-x", questionFilePath });
+  assert.ok(analysis.graphJson.includes("Payments"), "the answer was applied");
+  assert.equal(analysis.graphJson.includes("/Users/alice"), false);
+  assert.equal(analysis.reportJson.includes("/Users/alice"), false);
+});
+
 async function normsRepo(t, mutate) {
   const artifact = createNormsArtifact({
     generated: "2026-08-26",

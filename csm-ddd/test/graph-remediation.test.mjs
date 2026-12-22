@@ -53,6 +53,40 @@ test("I-22 only resolved imports create consumers and edges", async (t) => {
   ]);
 });
 
+test("I-22 bare JS specifiers naming external modules create no consumers or edges", async (t) => {
+  for (const [specifier, shadow] of [
+    ["util", "util/index.mjs"],
+    ["react", "react/index.js"],
+    ["fs/promises", "fs/promises.mjs"],
+  ]) {
+    const root = tempRepo(t, {
+      [shadow]: "export const slug = 1;",
+      "srv/s.mjs": `import u from "${specifier}";`,
+    });
+    const analysis = await analyze(root);
+    assert.deepEqual(analysis.synthesis.seams, [], specifier);
+    assert.deepEqual(analysis.graphObject.edges, [], specifier);
+  }
+});
+
+test("I-22 Go imports resolve only under the module path declared in go.mod", async (t) => {
+  const files = {
+    "go.mod": "module example.com/shop\n\ngo 1.22\n",
+    "json/codec.go": "package json\n\nfunc Encode() {}\n",
+    "store/store.go": "package store\n\nfunc Save() {}\n",
+    "api/api.go": 'package api\n\nimport "encoding/json"\nimport "example.com/shop/store"\n',
+  };
+  const analysis = await analyze(tempRepo(t, files));
+  assert.deepEqual(
+    analysis.synthesis.seams.map((s) => s.path),
+    ["store/store.go"],
+  );
+  assert.deepEqual(
+    analysis.graphObject.edges.map((e) => `${e.source}>${e.target}`),
+    ["node-api>node-store"],
+  );
+});
+
 test("I-23 node ids are unique and every edge ends on a node", async (t) => {
   const root = tempRepo(t, {
     "src/a.mjs": "export const thing = 1;",
