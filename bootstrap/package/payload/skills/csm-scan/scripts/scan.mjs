@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resolveConfig } from "../../../lib/config/index.mjs";
+import { resolveSkillConfig } from "../lib/config.mjs";
 import { runExpandedPipeline } from "../lib/scan/pipeline/run.mjs";
 import { assertCanonicalOutputPath } from "../lib/scan/write.mjs";
 import { commandBroker } from "../lib/scan/shared/command.mjs";
@@ -191,6 +193,18 @@ async function main() {
     return;
   }
 
+  // `skills["csm-scan"]` from the user config and the `.csm-skills.json` of the
+  // directory the command runs in. A `--repos` target's own file is not read.
+  let config;
+  try {
+    const resolved = await resolveConfig({ projectRoot: process.cwd() });
+    config = resolveSkillConfig(resolved.effective).config;
+  } catch (error) {
+    printCliError(`invalid configuration (${error.code ?? "config"}): ${error.message}`);
+    process.exitCode = 2;
+    return;
+  }
+
   let debug = null;
   if (verbose) {
     debug = openVerboseTrace(out);
@@ -208,7 +222,7 @@ async function main() {
   const baseReporter = createReporter();
   const reporter = debug !== null ? createVerboseReporter(baseReporter, debug) : baseReporter;
   try {
-    await runExpandedPipeline({ repos, out, reporter });
+    await runExpandedPipeline({ repos, out, reporter, maxRetries: config.maxRetries });
     reporter.progress(`NORMS.json written to ${out}`);
   } catch (error) {
     reporter.error(formatError(error));

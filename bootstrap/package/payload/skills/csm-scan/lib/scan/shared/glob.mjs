@@ -3,6 +3,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { IGNORE_DIRS } from "./ignore.mjs";
+import { compareAscii } from "../contracts/evidence.mjs";
 
 const DEFAULT_MAX_DIRECTORIES = 10_000;
 const MAX_MAX_DIRECTORIES = 1_000_000;
@@ -82,7 +83,7 @@ function expandPattern(root, components, traversal) {
     }
     if (component === "**") {
       visit(abs, rel, index + 1);
-      for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of entries.toSorted((a, b) => compareAscii(a.name, b.name))) {
         if (!entry.isDirectory() || RECURSIVE_IGNORE_DIRS.has(entry.name)) continue;
         const childRel = rel ? `${rel}/${entry.name}` : entry.name;
         visit(join(abs, entry.name), childRel, index);

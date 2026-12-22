@@ -9,6 +9,7 @@ import {
   normalizeEvidencePath,
   normalizeSearchSpace,
 } from "../contracts/evidence.mjs";
+import { assertPrivacySafe } from "./privacy.mjs";
 
 export const ARTIFACT_SENSITIVITY = Object.freeze(["public", "internal", "restricted"]);
 export const ARTIFACT_FORMATS = Object.freeze(["json", "text"]);
@@ -266,7 +267,7 @@ function outcome(request, status, bytes, records, value = null) {
 }
 
 // A safe repository-relative path that the evidence contract cannot express: a
-// space, a non-ASCII or control character, or more than 255 characters (G2-01).
+// control or other unprintable character, or more than 255 characters (G2-01).
 // Anything that could escape the repository is not in this class and still
 // throws.
 function unrepresentable(input) {
@@ -278,10 +279,50 @@ function unrepresentable(input) {
   } catch {
     return (
       !path.includes("\0") &&
-      !path.includes("\\") &&
-      !/^[A-Za-z]:/.test(path) &&
       path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
     );
+  }
+}
+
+// The privacy gate reads "Jane Smith.py" as a person's name, and one such path
+// in a model fails the whole scan. Only names with a space or non-ASCII
+// character are checked: they are the ones that can read as prose.
+function withheld(input) {
+  const path = input?.path;
+  if (typeof path !== "string" || !/[^\x21-\x7e]/.test(path)) return false;
+  // Never a way past the refusal of an absolute or escaping path.
+  try {
+    normalizeEvidencePath(path);
+  } catch {
+    return false;
+  }
+  try {
+    assertPrivacySafe(path);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** True when a repository file of this name is left out of evidence reads. */
+export function omittedByName(path) {
+  return unrepresentable({ path }) || withheld({ path });
+}
+
+// A backslash or a leading "c:" is ordinary in a POSIX file name, but elsewhere
+// reads as a separator or a drive. Such a path is omitted like any other when it
+// names a file in the repository; a request that names nothing is still refused.
+function readsAsWindowsPath(path) {
+  return path.includes("\\") || /^[A-Za-z]:/.test(path);
+}
+
+async function namesFile(root, path) {
+  try {
+    await lstat(join(root, path));
+    return true;
+  } catch (error) {
+    // A name too long to look up cannot be a caller's traversal either.
+    return error?.code === "ENAMETOOLONG";
   }
 }
 
@@ -299,16 +340,23 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
       maxDepth: 2,
       maxNodes: MAX_REQUESTS * 4 + 1,
       maxObjectKeys: 3,
-      maxString: 512,
+      // A longer path is omitted below rather than failing the whole read.
+      maxString: 64 * 1024,
     });
     // One such file must not abort the whole read: it is left out and disclosed
     // as an omission. Its other fields are still validated.
-    const expressible = inputs.filter((input) => {
-      if (!unrepresentable(input)) return true;
+    const expressible = [];
+    for (const input of inputs) {
+      const omit = unrepresentable(input)
+        ? !readsAsWindowsPath(input.path) || (sep === "/" && (await namesFile(root, input.path)))
+        : withheld(input);
+      if (!omit) {
+        expressible.push(input);
+        continue;
+      }
       reference({ ...input, path: "omitted" }, true);
       inexpressible++;
-      return false;
-    });
+    }
     requests = expressible
       .map((input) => reference(input, true))
       .toSorted((left, right) => compareAscii(left.path, right.path));
@@ -419,5 +467,6 @@ export async function readArtifacts(root, inputs, options = ARTIFACT_LIMITS) {
     recordLimit: bound.maxRecords,
     omittedCount,
   });
-  return deepFreeze({ results, searchSpace });
+  // The caller cannot tell a by-name omission from a cap in searchSpace.
+  return deepFreeze({ results, searchSpace, omittedByNameCount: inexpressible });
 }

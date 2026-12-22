@@ -163,8 +163,9 @@ export async function survey(repoPath, broker = commandBroker, reporter = consol
   };
   if (incomplete) overview.enumerationIncomplete = true;
   if (gitFailed) overview.gitError = true;
-  if (gitTracked && !gitTracked.available) {
-    overview.gitTrackedUnavailable = gitTracked.truncated ? "truncated" : "failed";
+  // `ls-files` exiting non-zero inside a repository is a failure too.
+  if ((gitTracked && !gitTracked.available) || (!gitTracked && isGit)) {
+    overview.gitTrackedUnavailable = gitTracked?.truncated ? "truncated" : "failed";
     warn(`the git-tracked file list is unavailable (${overview.gitTrackedUnavailable})`);
   }
   if (gitTracked && gitTracked.available) {

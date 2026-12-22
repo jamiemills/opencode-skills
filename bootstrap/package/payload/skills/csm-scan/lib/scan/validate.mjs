@@ -1,4 +1,4 @@
-import { isNullishFinding } from "./enrich.mjs";
+import { isNullishFinding, isPartialScan } from "./enrich.mjs";
 
 export async function validate(enrichResult) {
   const { enriched, contradictions, gaps, inferredPatterns = [] } = enrichResult;
@@ -9,9 +9,11 @@ export async function validate(enrichResult) {
     const confidence =
       dimensionCoverage === 0
         ? "unverified"
-        : inferredPatterns.some((pattern) => pattern.dimension === dim.dimension)
-          ? "inferred"
-          : "observed";
+        : isPartialScan(dim.findings)
+          ? "incomplete"
+          : inferredPatterns.some((pattern) => pattern.dimension === dim.dimension)
+            ? "inferred"
+            : "observed";
 
     const tags = {};
     for (const key of Object.keys(dim.findings || {})) {

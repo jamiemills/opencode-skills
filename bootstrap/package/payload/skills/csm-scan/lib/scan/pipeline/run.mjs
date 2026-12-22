@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +12,7 @@ import {
   redactAbsolutePaths,
 } from "../shared/privacy.mjs";
 import { loadPlugins } from "../plugins/loader.mjs";
+import { withOwnOutput } from "../shared/own-output.mjs";
 import { enumerate } from "../shared/enum.mjs";
 import { survey } from "../survey.mjs";
 import { validate } from "../validate.mjs";
@@ -62,6 +63,7 @@ import { scan as scanAssurance } from "../deep/assurance/scanner.mjs";
 import { buildAssuranceModel } from "../deep/assurance/model.mjs";
 import { scan as scanPractices } from "../deep/practices/scanner.mjs";
 import { buildPracticesModel } from "../deep/practices/model.mjs";
+import { discloseSurveyGaps } from "./disclosure.mjs";
 import { deepScan } from "./existing-ten.mjs";
 
 export const MAX_RETRIES = 2;
@@ -133,13 +135,14 @@ export async function enrichValidateRetry({
   rescan = (dimension, repoPath, repoOverview, brokerOverride) =>
     repoPath === null ? null : deepScan(dimension, repoPath, repoOverview, brokerOverride),
   reporter = null,
+  maxRetries = MAX_RETRIES,
 }) {
   const trace = [];
   const firstEnriched = await enrich(deepResults, overview);
   let enriched = firstEnriched;
   let validated = await validate(enriched);
   let retryCount = 0;
-  while (validated.needsRetry.length > 0 && retryCount < MAX_RETRIES) {
+  while (validated.needsRetry.length > 0 && retryCount < maxRetries) {
     const retryDimensions = validated.needsRetry;
     if (reporter)
       reporter.progress(
@@ -369,7 +372,14 @@ async function scanAllDimensions(repoPath, overview, broker) {
   return results.filter(Boolean);
 }
 
-async function processExpandedRepo({ overview, deepResults, path, broker, reporter = null }) {
+async function processExpandedRepo({
+  overview,
+  deepResults,
+  path,
+  broker,
+  reporter = null,
+  maxRetries = MAX_RETRIES,
+}) {
   const { enriched, validated, trace } = await enrichValidateRetry({
     overview,
     deepResults,
@@ -377,6 +387,7 @@ async function processExpandedRepo({ overview, deepResults, path, broker, report
     broker,
     rescan: safeScanDimension,
     reporter,
+    maxRetries,
   });
   const repo = { overview, deep: validated.findings };
   if (validated.contradictions.length > 0) {
@@ -1007,10 +1018,16 @@ function compositeRenderer(renderRegistry, globalRenderer) {
  *     into provider-dimension findings before enrich/validate/render.
  *   - `sink`: default `writeNORMS`; the composite renderer is passed through.
  *   - `reporter`: optional privacy-safe reporter for progress/diagnostics.
+ *   - `maxRetries`: retries of dimensions below the coverage threshold
+ *     (default `MAX_RETRIES`).
  * @returns {Promise<object>} `{ generated, repos, markdown, trace, semantic,
  *   context, global, findings, expectedClaimCoverage }`.
  */
-export async function runExpandedPipeline({
+export function runExpandedPipeline(input = {}) {
+  return withOwnOutput(input.out, () => runScan(input));
+}
+
+async function runScan({
   repos,
   out = undefined,
   clock = DEFAULT_CLOCK,
@@ -1018,7 +1035,8 @@ export async function runExpandedPipeline({
   pluginRegistry: suppliedPlugins = null,
   sink = DEFAULT_SINK,
   reporter = null,
-} = {}) {
+  maxRetries = MAX_RETRIES,
+}) {
   if (!Array.isArray(repos) || repos.length === 0) {
     throw new TypeError("runExpandedPipeline requires a non-empty repos array");
   }
@@ -1033,7 +1051,13 @@ export async function runExpandedPipeline({
   for (const rawPath of repos) {
     const resolved = resolve(rawPath);
     const identity = await realpath(resolved).catch(() => resolved);
-    if (!uniqueRepos.has(identity)) uniqueRepos.set(identity, resolved);
+    // A link to a directory is scanned as that directory (X-F-5): the artifact
+    // reader refuses a symlinked repository root.
+    const isLink = await lstat(resolved).then(
+      (info) => info.isSymbolicLink(),
+      () => false,
+    );
+    if (!uniqueRepos.has(identity)) uniqueRepos.set(identity, isLink ? identity : resolved);
   }
   const generated = clock();
   const context = createScanContext({ commandRunner, clock, pluginRegistry });
@@ -1110,6 +1134,7 @@ export async function runExpandedPipeline({
       path: resolvedPath,
       broker,
       reporter,
+      maxRetries,
     });
     for (const entry of processed.trace) {
       trace.push({
@@ -1128,6 +1153,8 @@ export async function runExpandedPipeline({
         ? entry
         : { ...entry, findings: redactAbsolutePaths(entry.findings) },
     );
+
+    processed.repo.deep = discloseSurveyGaps(processed.repo.deep, overview);
 
     repoResults.push(processed.repo);
     scanEntries.push({ overview, deep: processed.repo.deep });

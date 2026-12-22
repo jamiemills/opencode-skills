@@ -115,6 +115,20 @@ function token(value, label, maximum = 256) {
   return value;
 }
 
+// A matched key ends with its evidence path, which was validated as a path and
+// may hold an interior space or printable non-ASCII (G2-01). The rest is a token.
+function matchedKey(value, path) {
+  const tail = `:${path}`;
+  if (typeof value !== "string" || !value.endsWith(tail)) {
+    return token(value, "matchedKey", PRACTICES_LIMITS.matchedKey);
+  }
+  if (value.length > PRACTICES_LIMITS.matchedKey) {
+    fail("INVALID_DETAILS", "matchedKey exceeds the bound");
+  }
+  token(value.slice(0, -tail.length), "matchedKey", PRACTICES_LIMITS.matchedKey);
+  return value;
+}
+
 function status(value) {
   if (typeof value !== "string" || !PRACTICES_STATUSES.includes(value)) {
     fail("INVALID_STATUS", "entry status must be observed, inferred, or unverified");
@@ -203,10 +217,11 @@ function normalizeEntry(value) {
   for (const key of ENTRY_REQUIRED_KEYS) {
     if (!keys.includes(key)) fail("INVALID_TYPE", `entry is missing the required field ${key}`);
   }
+  const path = normalizedPath(value.path);
   const result = {
     category: category(value.category),
-    matchedKey: token(value.matchedKey, "matchedKey", PRACTICES_LIMITS.matchedKey),
-    path: normalizedPath(value.path),
+    matchedKey: matchedKey(value.matchedKey, path),
+    path,
     status: status(value.status),
   };
   if (keys.includes("count"))
