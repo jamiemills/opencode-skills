@@ -6,6 +6,8 @@ import { test } from "node:test";
 
 import { buildApiModel } from "../lib/scan/deep/api/model.mjs";
 import { classifyPath, extractApiSurface } from "../lib/scan/deep/api/extractor.mjs";
+import { scan } from "../lib/scan/deep/api/scanner.mjs";
+import { withFixture } from "./harness.mjs";
 
 function run(path, text) {
   const { format, ecosystem } = classifyPath(path);
@@ -266,4 +268,103 @@ test("G1-13 protobuf ignores commented-out declarations and reports true lines",
   assert.equal(line("protobuf:message:A"), 5);
   assert.equal(line("protobuf:service:S"), 13);
   assert.equal(line("protobuf:rpc:S:Do"), 16);
+});
+
+test("G1-12 generic, annotated and injected axios clients are not server routes", () => {
+  for (const text of [
+    "import axios from 'axios';\nconst api = axios.create<Foo>({});\napi.get('/z', cfg);\n",
+    "const api = axios.create<Map<string, Array<Foo>>>({});\napi.get('/z', cfg);\n",
+    "import { AxiosInstance } from 'axios';\nexport class S {\n  constructor(private readonly api: AxiosInstance) {}\n  f(d) { return this.api.post('/users', d); }\n}\n",
+    "import type { AxiosInstance } from 'axios';\nexport const mk = (api: AxiosInstance) => ({ l: () => api.get('/users', { params }) });\n",
+    "export class S {\n  private api?: import('axios').AxiosInstance;\n  f(d) { return this.api.put('/users', d); }\n}\n",
+    "import type { AxiosInstance as Http } from 'axios';\nexport function f(api: Http | null, d) { api.post('/users', d); }\n",
+  ]) {
+    const result = run("src/svc.ts", text);
+    assert.deepEqual(of(result, "route"), [], text);
+    assert.deepEqual(result.diagnostics, [], text);
+  }
+});
+
+const routes = (result) =>
+  result.operations
+    .filter(({ category }) => category === "route")
+    .map(({ signature, status }) => `${signature} ${status}`)
+    .toSorted();
+
+test("G1-12 a route on an untyped import is not reported as certain", () => {
+  for (const text of [
+    "import api from './api';\nexport const f = (d) => api.post('/users', d);\n",
+    "const api = require('./api');\napi.post('/users', d);\n",
+    "import { api } from '@/lib/api';\napi.post('/users', d);\n",
+  ]) {
+    const result = run("src/users.js", text);
+    assert.deepEqual(routes(result), ["POST:/users unverified"], text);
+    assert.deepEqual(reasons(result), ["AMBIGUOUS_RECEIVER"], text);
+  }
+  for (const text of [
+    "import { router } from './router';\nrouter.post('/users', create);\n",
+    "import api from './api';\napi.post('/users', async (req, res) => res.end());\n",
+    "const api = require('express').Router();\napi.post('/users', create);\n",
+  ]) {
+    const result = run("src/users.js", text);
+    assert.deepEqual(routes(result), ["POST:/users observed"], text);
+    assert.deepEqual(result.diagnostics, [], text);
+  }
+});
+
+const call = (from) => `import api from '${from}';\napi.post('/users', d);\n`;
+
+test("G1-12 the scanner resolves an imported receiver from its file", async () => {
+  await withFixture(
+    "rr-api-imports",
+    {
+      "src/http.ts": "import axios from 'axios';\nexport default axios.create<T>({});\n",
+      "src/wrapped/index.ts": "export const client: AxiosInstance = make();\n",
+      "src/barrel.ts": "export { client as default } from './wrapped';\n",
+      "src/srv.js": "const srv = require('express').Router();\nmodule.exports = srv;\n",
+      "src/a.ts": call("./http"),
+      "src/b.ts": call("./barrel"),
+      "src/c.ts": "import { client as api } from './wrapped/index.js';\napi.put('/b', d);\n",
+      "src/d.ts": call("./srv"),
+      "src/e.ts": call("./missing"),
+    },
+    async (dir) => {
+      const { findings } = await scan(dir, {});
+      assert.deepEqual(
+        findings.operations
+          .filter(({ category }) => category === "route")
+          .map(({ source, status }) => `${source.path} ${status}`)
+          .toSorted(),
+        ["src/d.ts observed", "src/e.ts unverified"],
+      );
+    },
+  );
+});
+
+test("W17 explicit keys under paths are read", () => {
+  const result = run(
+    "openapi.yaml",
+    spec(
+      `paths:\n  ? /users\n  : get:\n      operationId: a\n    put: {}\n  ? /orders # c\n  :\n    post: {}\n  /plain:\n    get: {}\n`,
+    ),
+  );
+  assert.deepEqual(of(result, "route"), ["GET:/plain", "GET:/users", "POST:/orders", "PUT:/users"]);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+test("W17 paths that yield nothing are never silent", () => {
+  for (const body of [
+    "paths:\n  ? [a, b]\n  : get: {}\n",
+    "paths:\n  ? >-\n    /users\n  : get: {}\n",
+    "paths:\n  - /users\n",
+    "paths: nope\n",
+    "paths:\n  /a:\n    $ref: './a.yaml'\n",
+    "paths:\n  ? {a: 1}\n  : x\n  /a:\n    get: {}\n",
+  ]) {
+    const result = run("openapi.yaml", spec(body));
+    assert.ok(reasons(result).includes("PARSE_UNSUPPORTED"), body);
+  }
+  for (const body of ["paths: {}\n", "paths:\n  x-note: hi\n"]) {
+    assert.deepEqual(run("openapi.yaml", spec(body)).diagnostics, [], body);
+  }
 });

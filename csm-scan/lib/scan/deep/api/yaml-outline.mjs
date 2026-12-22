@@ -61,9 +61,31 @@ function indentOf(line) {
 
 const isBlank = (line) => /^[ \t]*(?:#.*)?$/.test(line);
 
+/**
+ * Rewrite `? key` / `: value` (an explicit mapping entry with a scalar key) as
+ * `key:` followed by the value at its own column. Other forms are left alone.
+ */
+function implicitKeys(raw) {
+  for (let index = 0; index < raw.length; index++) {
+    const explicit = raw[index].match(/^( *)\?[ \t]+([^\s[\]{}|>&*!?#].*)$/);
+    if (explicit === null) continue;
+    const key = scanFragment(explicit[2], { quote: null, depth: 0 });
+    if (splitEntry(key) !== null) continue;
+    let next = index + 1;
+    while (next < raw.length && isBlank(raw[next])) next++;
+    const indicator = `${explicit[1]}:`;
+    const value = raw[next];
+    if (value === undefined || !(value === indicator || value.startsWith(`${indicator} `)))
+      continue;
+    raw[index] = `${explicit[1]}${key}:`;
+    raw[next] = value.replace(":", " ");
+  }
+  return raw;
+}
+
 /** Read the source into one logical entry per node line. */
 function logicalLines(text) {
-  const raw = String(text ?? "").split(/\r?\n/);
+  const raw = implicitKeys(String(text ?? "").split(/\r?\n/));
   const lines = [];
   let index = 0;
   const skipDeeperThan = (column) => {
@@ -158,12 +180,14 @@ function unquote(key) {
 /**
  * Normalise a YAML contract document.
  * @param {string} text - raw document text.
- * @returns {{ text: string, keys: string[][], merged: boolean, opaque: boolean }}
+ * @returns {{ text: string, keys: string[][], merged: boolean, opaque: boolean,
+ *   unread: boolean }}
  *   `keys` lists the key paths (root keys, plus two levels under
  *   `paths`/`channels`) that the parsed document must contain; `merged` is true
  *   when a merge key below one of those sections may hide entries; `opaque` is
  *   true when a path item or operation is an alias of anything other than a
- *   path item or operation, which is never evaluated.
+ *   path item or operation, which is never evaluated; `unread` is true when an
+ *   explicit (`? key`) entry could not be rewritten.
  */
 export function normalizeYaml(text) {
   const lines = logicalLines(text);
@@ -172,6 +196,7 @@ export function normalizeYaml(text) {
   const stack = [];
   let merged = false;
   let opaque = false;
+  let unread = false;
   // Anchor name -> depth of the path item or operation that declared it.
   const anchored = new Map();
   const output = [];
@@ -179,6 +204,7 @@ export function normalizeYaml(text) {
     const { indent, prefix, key, value, anchor, alias } = line;
     const entry = key === null ? value : `${key}:${value === "" ? "" : ` ${value}`}`;
     output.push(`${" ".repeat(indent)}${prefix}${entry}`);
+    if (/^\?(?:[ \t]|$)/.test(key ?? value)) unread = true;
     if (key === null || prefix !== "") continue;
     while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop();
     stack.push({ indent, key: unquote(key) });
@@ -197,7 +223,7 @@ export function normalizeYaml(text) {
       keys.push([stack[0].key]);
     }
   }
-  return { text: output.join("\n"), keys, merged, opaque };
+  return { text: output.join("\n"), keys, merged, opaque, unread };
 }
 
 /** True when every expected key path is present in the parsed document. */

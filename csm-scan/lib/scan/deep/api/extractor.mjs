@@ -122,7 +122,7 @@ function contractCandidate(format, signature, version, path, line) {
   });
 }
 
-function routeCandidate(method, pathValue, dialect, filePath, line, operationId = null) {
+function routeCandidate(method, pathValue, dialect, filePath, line, operationId = null, status) {
   return candidate({
     category: "route",
     dialect,
@@ -130,6 +130,7 @@ function routeCandidate(method, pathValue, dialect, filePath, line, operationId 
     details: { method: normalizeMethod(method), operationId },
     path: filePath,
     line,
+    status,
   });
 }
 
@@ -655,7 +656,8 @@ function parseContractText(text) {
   const normalized = normalizeYaml(source);
   if (normalized.opaque) throw new Error("YAML alias stands for an undeclared operation");
   const parsed = parseYamlShallow(normalized.text);
-  return { parsed, complete: !normalized.merged && hasKeyPaths(parsed, normalized.keys) };
+  const complete = !normalized.merged && !normalized.unread && hasKeyPaths(parsed, normalized.keys);
+  return { parsed, complete };
 }
 
 function extractOpenApi({ text, value, format, path }) {
@@ -707,6 +709,16 @@ function extractOpenApi({ text, value, format, path }) {
         operations.push(routeCandidate(method, pathName, "openapi", path, 1, operationId));
       }
     }
+  }
+  // `paths` that declares something but yields no route is never silent (W17).
+  const declared =
+    pathsValue !== undefined &&
+    (pathsValue === null ||
+      typeof pathsValue !== "object" ||
+      Array.isArray(pathsValue) ||
+      Object.keys(pathsValue).some((key) => !key.startsWith("x-")));
+  if (declared && operations.length === 1 && diagnostics.length === 0) {
+    diagnostics.push(diagnostic(path, "unsupported", "PARSE_UNSUPPORTED"));
   }
   return { operations, diagnostics, capped: {} };
 }
@@ -1030,24 +1042,143 @@ function optionalVariants(pathValue, limit = 4) {
 }
 
 // Names bound to HTTP clients: their `.get('/x')` is a request, not a route.
+const CLIENT_TYPES = [
+  "AxiosInstance",
+  "AxiosStatic",
+  "Axios",
+  "KyInstance",
+  "Got",
+  "HttpClient",
+  "SuperAgentStatic",
+];
+// Explicit type arguments (`axios.create<T>()`), up to three levels deep.
+const TYPE_ARGUMENTS = String.raw`(?:<(?:[^<>()\n]|<(?:[^<>()\n]|<[^<>()\n]*>)*>)*>\s*)?`;
+const CLIENT_FACTORY = String.raw`(?:await\s+)?(?:axios|ky|got|wretch|ofetch|superagent)\s*\.\s*(?:create|extend|agent|url)\s*${TYPE_ARGUMENTS}\(`;
+const ROUTER_FACTORY = String.raw`(?:await\s+)?(?:new\s+)?(?:express(?:\s*\.\s*Router)?|Router|[Ff]astify|Hono|OpenAPIHono|KoaRouter|Koa|require\(\s*['"](?:express|fastify)['"]\s*\)(?:\s*\.\s*Router)?)\s*${TYPE_ARGUMENTS}\(`;
+
 function httpClientNames(source, spans) {
   const names = new Set(["axios"]);
   // The optional TypeScript annotation excludes `:`, `,`, `=` and `(` outside
   // `<...>` and `import(...)`, so a scan stops at the next binding.
-  const binding =
-    /(?<![\w$])([A-Za-z_$][\w$]*)(?:\s*[?!]?:(?:[^=;,:(){}<>\n]|<(?:[^<>=;\n]|<[^<>=;\n]*>)*>|import\([^()\n]*\))+=|\s*=)\s*(?:await\s+)?(?:axios|ky|got|wretch|ofetch|superagent)\s*\.\s*(?:create|extend|agent|url)\s*\(/g;
+  const binding = new RegExp(
+    String.raw`(?<![\w$])([A-Za-z_$][\w$]*)(?:\s*[?!]?:(?:[^=;,:(){}<>\n]|<(?:[^<>=;\n]|<[^<>=;\n]*>)*>|import\([^()\n]*\))+=|\s*=)\s*${CLIENT_FACTORY}`,
+    "g",
+  );
   for (const match of matchesIn(source, binding, spans)) names.add(match[1]);
+  // A variable, field or parameter annotated with a client type, under the
+  // type's own name or the one it is imported as.
+  const types = [...CLIENT_TYPES];
+  const alias = new RegExp(
+    String.raw`(?<![\w$])(?:${CLIENT_TYPES.join("|")})\s+as\s+([A-Za-z_$][\w$]*)`,
+    "g",
+  );
+  for (const match of matchesIn(source, alias, spans)) types.push(match[1].replaceAll("$", "\\$"));
+  const annotated = new RegExp(
+    String.raw`(?<![\w$])([A-Za-z_$][\w$]*)(?:\s*[?!])?\s*:\s*(?:import\([^()\n]*\)\s*\.\s*|[A-Za-z_$][\w$]*\.)?(?:${types.join("|")})(?![\w$.])`,
+    "g",
+  );
+  for (const match of matchesIn(source, annotated, spans)) names.add(match[1]);
   return names;
 }
 
-function extractJavaScriptRoutes(text, path, constants, spans) {
+// Local names that come from another module: `import` and plain `require`
+// bindings, as `local -> { specifier, name }`.
+function importedBindings(source, spans) {
+  const bindings = new Map();
+  const bind = (local, specifier, name) => {
+    if (/^[A-Za-z_$][\w$]*$/.test(local)) bindings.set(local, { specifier, name });
+  };
+  const bindList = (list, specifier, separator) => {
+    for (const entry of list.split(",")) {
+      const [name, local = name] = entry
+        .trim()
+        .replace(/^type\s+/, "")
+        .split(separator);
+      bind(local, specifier, name);
+    }
+  };
+  const statement =
+    /(?<![\w$.])import\s+(?:type\s+)?(?:([A-Za-z_$][\w$]*)(?:\s*,\s*|\s+))?(?:(?:\{([^{}]*)\}|\*\s*as\s+([A-Za-z_$][\w$]*))\s*)?from\s*(['"])([^'"\n]+)\4/g;
+  for (const [, fallback, list, namespace, , specifier] of matchesIn(source, statement, spans)) {
+    if (fallback) bind(fallback, specifier, "default");
+    if (namespace) bind(namespace, specifier, "*");
+    if (list) bindList(list, specifier, /\s+as\s+/);
+  }
+  const required =
+    /(?<![\w$.])(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^{}]*)\})\s*=\s*require\(\s*(['"])([^'"\n]+)\3\s*\)(?!\s*[.(])/g;
+  for (const [, whole, list, , specifier] of matchesIn(source, required, spans)) {
+    if (whole) bind(whole, specifier, "default");
+    else bindList(list, specifier, /\s*:\s*/);
+  }
+  return bindings;
+}
+
+/**
+ * What a module exports under `name`, judged from its own declarations.
+ * @param {object} input - `{ text, ecosystem, name }`; `name` is `"default"`
+ *   or a named export.
+ * @returns {object} `{ kind: "client" | "router" | "unknown" }`, or
+ *   `{ kind: "reexport", specifier, name }` when another module declares it.
+ */
+export function describeExport({ text, ecosystem, name }) {
+  const { source, spans } = stripComments(String(text ?? ""), ecosystem);
+  const unknown = { kind: "unknown" };
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return unknown;
+  const escaped = name.replaceAll("$", "\\$");
+  const first = (pattern) => matchesIn(source, new RegExp(pattern, "gm"), spans)[0];
+  const direct =
+    name === "default"
+      ? String.raw`(?:export\s+default|(?<![\w$.])module\.exports\s*=)\s*`
+      : String.raw`(?<![\w$.])(?:module\.)?exports\.${escaped}\s*=\s*`;
+  if (first(`${direct}${CLIENT_FACTORY}`)) return { kind: "client" };
+  if (first(`${direct}${ROUTER_FACTORY}`)) return { kind: "router" };
+  let local = first(String.raw`${direct}([A-Za-z_$][\w$]*)[ \t]*(?:;|$)`)?.[1];
+  if (local === undefined && name !== "default") {
+    local = first(String.raw`export\s+(?:const|let|var)\s+(${escaped})(?![\w$])`)?.[1];
+    if (
+      local === undefined &&
+      first(String.raw`module\.exports\s*=\s*\{[^{}]*(?<![\w$])${escaped}\s*[,}]`)
+    )
+      local = name;
+  }
+  const lists = /export\s*(?:type\s*)?\{([^{}]*)\}(?:\s*from\s*(['"])([^'"\n]+)\2)?/g;
+  for (const [, list, , specifier] of matchesIn(source, lists, spans)) {
+    if (local !== undefined) break;
+    for (const entry of list.split(",")) {
+      const [from, as = from] = entry.trim().split(/\s+as\s+/);
+      if (as !== name) continue;
+      if (specifier !== undefined) return { kind: "reexport", specifier, name: from };
+      local = from;
+    }
+  }
+  if (local === undefined) return unknown;
+  if (httpClientNames(source, spans).has(local)) return { kind: "client" };
+  const router = String.raw`(?<![\w$.])${local.replaceAll("$", "\\$")}\s*(?::[^=;\n]*)?=\s*${ROUTER_FACTORY}`;
+  if (first(router)) return { kind: "router" };
+  const imported = importedBindings(source, spans).get(local);
+  return imported === undefined ? unknown : { kind: "reexport", ...imported };
+}
+
+// Receiver names that only ever hold a server router.
+const ROUTER_ONLY_NAME = /^(?:app|router|route)$|(?:Router|_router|Routes)$/;
+
+function extractJavaScriptRoutes(text, path, constants, spans, resolveImport) {
   const operations = [];
   const diagnostics = [];
   const source = String(text ?? "");
   const pairs = bracketPairs(source, spans);
   const clients = httpClientNames(source, spans);
+  const imports = importedBindings(source, spans);
+  // "client", "router", or "unknown" for a name imported from a module whose
+  // declarations do not say. `this.api` is a member, not the import `api`.
+  const receiverKind = (name, index) => {
+    if (clients.has(name)) return "client";
+    const imported = source[index - 1] === "." ? undefined : imports.get(name);
+    if (imported === undefined) return "router";
+    return resolveImport?.(imported.specifier, imported.name) ?? "unknown";
+  };
 
-  const addRoute = (methods, raw, line) => {
+  const addRoute = (methods, raw, line, certain = true) => {
     const resolved = resolvePathArgument(raw, constants);
     if (!resolved.resolved) {
       diagnostics.push(diagnostic(path, "unverified", "DYNAMIC", line));
@@ -1062,7 +1193,11 @@ function extractJavaScriptRoutes(text, path, constants, spans) {
         continue;
       }
       for (const method of methods) {
-        operations.push(routeCandidate(method, value, "express", path, line));
+        const status = certain ? "observed" : "unverified";
+        operations.push(routeCandidate(method, value, "express", path, line, null, status));
+      }
+      if (!certain) {
+        diagnostics.push(diagnostic(path, "unverified", "AMBIGUOUS_RECEIVER", line));
       }
     }
   };
@@ -1078,8 +1213,18 @@ function extractJavaScriptRoutes(text, path, constants, spans) {
   );
   for (const match of matchesIn(source, call, spans)) {
     // A registration needs a handler: a lone path argument is a client request.
-    if (clients.has(match[1]) || source[match.index + match[0].length] === ")") continue;
-    addRoute([match[2]], match[3], lineIndexOf(source, match.index));
+    const kind = receiverKind(match[1], match.index);
+    if (kind === "client" || source[match.index + match[0].length] === ")") continue;
+    let certain = kind === "router" || ROUTER_ONLY_NAME.test(match[1]);
+    if (!certain) {
+      // An inline function argument is a handler; a client sends data.
+      const open = source.indexOf("(", match.index);
+      const close = pairs.get(open);
+      certain =
+        close !== undefined &&
+        /=>|(?<![\w$])function(?![\w$])/.test(outerLevel(source, open, close, pairs));
+    }
+    addRoute([match[2]], match[3], lineIndexOf(source, match.index), certain);
   }
 
   const chained = new RegExp(
@@ -1106,7 +1251,7 @@ function extractJavaScriptRoutes(text, path, constants, spans) {
     "g",
   );
   for (const match of matchesIn(source, use, spans)) {
-    if (!clients.has(match[1])) {
+    if (receiverKind(match[1], match.index) !== "client") {
       addRoute(["ANY"], `'${match[3]}'`, lineIndexOf(source, match.index));
     }
   }
@@ -1671,13 +1816,15 @@ function boundedCollections(operations, diagnostics, path) {
 /**
  * Extract API-surface candidate operations from one bounded artifact.
  *
- * @param {object} input - `{ path, text, value, format, ecosystem }`.
+ * @param {object} input - `{ path, text, value, format, ecosystem }`, and
+ *   optionally `resolveImport(specifier, name)`, which answers "client",
+ *   "router" or "unknown" for a binding imported by this file.
  * @returns {{ operations: object[], diagnostics: object[], capped: object }}
  *   Candidate records (not yet frozen; the model validates and freezes them),
  *   diagnostics, and per-file cap flags. Never throws on content; malformed or
  *   unsupported content produces diagnostics.
  */
-export function extractApiSurface({ path, text, value, format, ecosystem }) {
+export function extractApiSurface({ path, text, value, format, ecosystem, resolveImport }) {
   const classification = classifyPath(path);
   if (classification.kind === "other") {
     return {
@@ -1716,7 +1863,7 @@ export function extractApiSurface({ path, text, value, format, ecosystem }) {
   const operations = [];
   const diagnostics = [];
   if (ecosystem === "javascript" || ecosystem === "typescript") {
-    const routes = extractJavaScriptRoutes(source, path, constants, spans);
+    const routes = extractJavaScriptRoutes(source, path, constants, spans, resolveImport);
     operations.push(...routes.operations);
     diagnostics.push(...routes.diagnostics);
     operations.push(...extractEvents(source, path, spans));
