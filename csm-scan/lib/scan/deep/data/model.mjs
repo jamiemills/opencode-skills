@@ -104,6 +104,10 @@ export const DATA_LIMITS = deepFreeze({
   type: 128,
 });
 
+// Migration aliases are `dialect:app:name` compounds of two bounded file-system
+// names, so they legitimately exceed the single-identifier `label` bound.
+const ALIAS_LIMIT = 256;
+
 const DIAGNOSTIC_KEYS = Object.freeze(["line", "path", "reason", "status"]);
 const RECORD_KEYS = Object.freeze([
   "category",
@@ -258,7 +262,7 @@ function boundedAlias(value) {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
-    value.length > DATA_LIMITS.label ||
+    value.length > ALIAS_LIMIT ||
     !DETAILS_PATTERN.test(value)
   ) {
     fail("INVALID_EDGE", "migration predecessor alias must be a bounded stable token");
@@ -266,7 +270,7 @@ function boundedAlias(value) {
   return value;
 }
 
-function boundedStringList(value, maximum, field) {
+function boundedStringList(value, maximum, field, entryLimit = DATA_LIMITS.label) {
   if (!Array.isArray(value) || value.length > maximum) {
     fail("BOUND_EXCEEDED", `${field} exceeds the declared cap`);
   }
@@ -274,7 +278,7 @@ function boundedStringList(value, maximum, field) {
     if (
       typeof entry !== "string" ||
       entry.length === 0 ||
-      entry.length > DATA_LIMITS.label ||
+      entry.length > entryLimit ||
       !DETAILS_PATTERN.test(entry)
     ) {
       fail("INVALID_DETAILS", `${field} must contain bounded stable tokens`);
@@ -357,7 +361,7 @@ function detailsFor(categoryName, value) {
   }
   if (categoryName === "migration") {
     return {
-      alias: optionalBoundedString(value.alias, DATA_LIMITS.label, "migration alias"),
+      alias: optionalBoundedString(value.alias, ALIAS_LIMIT, "migration alias"),
       revision: optionalBoundedString(value.revision, DATA_LIMITS.revision, "migration revision"),
       downRevision: optionalBoundedString(
         value.downRevision,
@@ -368,6 +372,7 @@ function detailsFor(categoryName, value) {
         value.dependencies,
         DATA_LIMITS.dependencies,
         "migration dependencies",
+        ALIAS_LIMIT,
       ),
     };
   }
@@ -497,8 +502,10 @@ function privacyFilter(records, diagnostics) {
   return { records: kept, diagnostics: unique };
 }
 
+// A schema-qualified label is written `schema/table` in the id: `entity@a.b` has
+// the shape of an e-mail address, which the privacy gate drops.
 function entityIdOf(entityLabel) {
-  return `entity@${entityLabel}`;
+  return `entity@${entityLabel.replaceAll(".", "/")}`;
 }
 
 function migrationIdOf(path) {
@@ -577,6 +584,30 @@ function normalizeEdgeCandidate(value) {
     line,
     matchedKey: value.matchedKey,
   };
+}
+
+function admissible(normalize, candidate) {
+  try {
+    normalize(candidate);
+    return true;
+  } catch (error) {
+    if (error instanceof DataModelError) return false;
+    throw error;
+  }
+}
+
+/**
+ * Whether `buildDataModel` accepts a record candidate. The extractor uses this
+ * to reject one out-of-bounds declaration (with a diagnostic) instead of letting
+ * it abort the whole dimension.
+ */
+export function isAdmissibleRecord(candidate) {
+  return admissible(normalizeCandidate, candidate);
+}
+
+/** Whether `buildDataModel` accepts an edge candidate. */
+export function isAdmissibleEdge(candidate) {
+  return admissible(normalizeEdgeCandidate, candidate);
 }
 
 function uniqueRecordKey(record) {

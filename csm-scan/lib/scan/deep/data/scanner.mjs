@@ -13,11 +13,16 @@
 //
 // ESM only. Zero npm deps. node: builtins only.
 
-import { compareAscii } from "../../contracts/evidence.mjs";
+import { compareAscii, normalizeEvidencePath } from "../../contracts/evidence.mjs";
 import { readArtifacts } from "../../shared/artifacts.mjs";
 import { enumerate } from "../../shared/enum.mjs";
 import { DATA_LIMITS, buildDataModel } from "./model.mjs";
-import { classifyDataPath, extractDataArtifact, migrationKindOf } from "./extractor.mjs";
+import {
+  classifyDataPath,
+  extractDataArtifact,
+  isExcludedDataPath,
+  migrationKindOf,
+} from "./extractor.mjs";
 
 export const DATA_SCANNER_ID = "DET-data-scan-v1";
 export const DATA_SOURCE_FILE_LIMIT = 512;
@@ -74,40 +79,36 @@ function sortedCandidates(files) {
   });
 }
 
-function dataRequests(files) {
-  const requests = [];
-  const seen = new Set();
-  for (const path of sortedCandidates(files)) {
-    const classification = classifyDataPath(path);
-    if (classification.kind === "other") continue;
-    if (seen.has(path)) continue;
-    seen.add(path);
-    requests.push({ path, format: "text", sensitivity: "internal" });
+function isDataCandidate(path) {
+  return classifyDataPath(path).kind !== "other" && !isExcludedDataPath(path);
+}
+
+// A path the reader rejects would abort the whole read, so it is never requested.
+function isAddressable(path) {
+  try {
+    normalizeEvidencePath(path);
+    return true;
+  } catch {
+    return false;
   }
+}
+
+// Migrations, then SQL/Prisma schemas, then a bounded sample of model source,
+// cut to the read cap in that order. `readArtifacts` reads in path order, so the
+// cut has to happen here for priority to decide what is read.
+function dataRequests(candidates) {
   const migrations = [];
   const sql = [];
   const source = [];
-  for (const request of requests) {
-    if (migrationKindOf(request.path) !== null) migrations.push(request);
-    else if (
-      classifyDataPath(request.path).kind === "sql" ||
-      classifyDataPath(request.path).kind === "prisma"
-    ) {
-      sql.push(request);
-    } else {
-      source.push(request);
-    }
+  for (const path of sortedCandidates(candidates.filter(isAddressable))) {
+    const { kind } = classifyDataPath(path);
+    if (migrationKindOf(path) !== null) migrations.push(path);
+    else if (kind === "sql" || kind === "prisma") sql.push(path);
+    else source.push(path);
   }
-  const ordered = [...migrations, ...sql, ...source.slice(0, DATA_SOURCE_FILE_LIMIT)];
-  ordered.sort((left, right) => compareAscii(left.path, right.path));
-  const unique = [];
-  const dedupe = new Set();
-  for (const request of ordered) {
-    if (dedupe.has(request.path)) continue;
-    dedupe.add(request.path);
-    unique.push(request);
-  }
-  return unique;
+  return [...migrations, ...sql, ...source.slice(0, DATA_SOURCE_FILE_LIMIT)]
+    .slice(0, DATA_LIMITS.maxFiles)
+    .map((path) => ({ path, format: "text", sensitivity: "internal" }));
 }
 
 function extractionFor(result) {
@@ -132,43 +133,32 @@ function modelFromResults(results, searchSpace) {
   const records = [];
   const edges = [];
   const diagnostics = [];
+  let partial = false;
   for (const result of results) {
     const extracted = extractionFor(result);
     records.push(...extracted.records);
     edges.push(...extracted.edges);
     diagnostics.push(...extracted.diagnostics);
+    partial ||= extracted.diagnostics.some(
+      ({ reason }) => reason === "INVALID_RECORD" || reason === "CAP",
+    );
   }
-  return buildDataModel({ records, edges, diagnostics, searchSpace });
-}
-
-function sourceEligibleCount(files) {
-  let count = 0;
-  for (const path of files) {
-    const classification = classifyDataPath(path);
-    if (classification.kind === "other") continue;
-    if (migrationKindOf(path) !== null) continue;
-    if (classification.kind === "sql" || classification.kind === "prisma") continue;
-    count++;
-  }
-  return count;
+  // Rejected or truncated declarations: the search cannot claim completeness.
+  const space = partial ? { ...searchSpace, complete: false } : searchSpace;
+  return buildDataModel({ records, edges, diagnostics, searchSpace: space });
 }
 
 /**
- * The scanner samples at most `DATA_SOURCE_FILE_LIMIT` data-source files by
- * priority. `readArtifacts` only sees the requested subset, so its
- * `searchSpace` would overclaim completeness whenever eligible source files
- * were skipped. This mirrors the API scanner's sampling disclosure: the
- * search space is marked incomplete, capped, and the omitted count includes
- * every skipped eligible data-source file.
- * @param {string[]} files - the enumerated repository-relative file list.
+ * `readArtifacts` only sees the requested subset, so its `searchSpace` would
+ * overclaim completeness whenever eligible files were left out by the source
+ * sample or the read cap. The search space is then marked incomplete and capped,
+ * and the omitted count includes every skipped eligible file.
+ * @param {number} skipped - eligible files that were not requested.
  * @param {object} searchSpace - the deep-frozen read search space.
- * @returns {object} A (possibly updated) search space with the sampling cap
- *   surfaced; never claims completeness when files were skipped.
+ * @returns {object} A (possibly updated) search space; never claims completeness
+ *   when files were skipped.
  */
-function discloseSourceSampling(files, searchSpace) {
-  const eligibleSources = sourceEligibleCount(files);
-  const requestedSources = Math.min(eligibleSources, DATA_SOURCE_FILE_LIMIT);
-  const skipped = eligibleSources - requestedSources;
+function discloseSampling(skipped, searchSpace) {
   if (skipped <= 0) return searchSpace;
   return {
     ...searchSpace,
@@ -189,9 +179,10 @@ function discloseSourceSampling(files, searchSpace) {
  */
 export async function scan(repoPath, _overview) {
   const { files } = await enumerate(repoPath);
-  const requests = dataRequests(files);
+  const candidates = files.filter(isDataCandidate);
+  const requests = dataRequests(candidates);
   const { results, searchSpace } = await readArtifacts(repoPath, requests, READ_LIMITS);
-  const disclosedSpace = discloseSourceSampling(files, searchSpace);
+  const disclosedSpace = discloseSampling(candidates.length - requests.length, searchSpace);
   const model = modelFromResults(results, disclosedSpace);
   const recordCount =
     model.entities.length +

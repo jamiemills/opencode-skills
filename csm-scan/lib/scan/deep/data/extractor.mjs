@@ -7,10 +7,10 @@
 // classifies PII, or infers lineage.
 //
 // Supported literal subsets (conservative):
-//   - SQL DDL: `CREATE DATABASE`/`CREATE SCHEMA`/`CREATE TABLE`/`CREATE INDEX`
-//     plus inline and table-level `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, and
+//   - SQL DDL: `CREATE DATABASE`/`CREATE SCHEMA`/`CREATE TABLE`/`CREATE INDEX`/
+//     `ALTER TABLE ... ADD` plus inline and table-level `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, and
 //     `REFERENCES` constraints. No function calls, expressions, defaults, or
-//     procedural blocks are interpreted.
+//     procedural blocks are interpreted; dollar-quoted bodies are skipped.
 //   - ORM models (literal subset): SQLAlchemy `__tablename__`/`Column`/
 //     `ForeignKey`/`relationship`; Django `models.Model` fields and relation
 //     fields; Prisma `model` blocks and `@relation`; Sequelize
@@ -41,7 +41,7 @@
 // touches node:fs / node:child_process / node:process / node:vm / node:module,
 // so the recurring capability gate remains closed.
 
-import { DATA_LIMITS } from "./model.mjs";
+import { DATA_LIMITS, isAdmissibleEdge, isAdmissibleRecord } from "./model.mjs";
 
 const RECORD_LABEL = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
@@ -81,7 +81,7 @@ function extensionOf(path) {
  * @returns {boolean} true for a `tests/` path segment or any `fixtures/` path
  *   segment.
  */
-function isExcludedDataPath(path) {
+export function isExcludedDataPath(path) {
   return /(?:^|\/)tests\//.test(path) || /(?:^|\/)fixtures\//.test(path);
 }
 
@@ -121,12 +121,24 @@ export function migrationKindOf(path) {
   return null;
 }
 
+// Newline offsets of the most recently indexed text, so that resolving many
+// evidence lines in one file stays linear instead of rescanning from the start.
+let lineCache = { text: null, breaks: [] };
+
 function lineIndexOf(text, offset) {
-  let line = 1;
-  for (let index = 0; index < offset && index < text.length; index++) {
-    if (text[index] === "\n") line++;
+  if (lineCache.text !== text) {
+    const breaks = [];
+    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) breaks.push(at);
+    lineCache = { text, breaks };
   }
-  return line;
+  let low = 0;
+  let high = lineCache.breaks.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (lineCache.breaks[middle] < offset) low = middle + 1;
+    else high = middle;
+  }
+  return low + 1;
 }
 
 function safeLabel(value) {
@@ -183,13 +195,33 @@ function matchedKeyForRecord(category, signature) {
   return `${category}:${signature}`;
 }
 
+// A declaration the model cannot hold (over-long name, unprintable token, ...)
+// is rejected on its own and disclosed; it never reaches `buildDataModel`, which
+// would otherwise throw and lose every record in the scan.
 function boundedCollections(result, path) {
-  const { records, edges, diagnostics } = result;
+  const rejected = [];
+  const reject = (line) =>
+    rejected.push(
+      diagnostic(
+        path,
+        "unverified",
+        "INVALID_RECORD",
+        Number.isSafeInteger(line) && line >= 1 && line <= 1_000_000 ? line : null,
+      ),
+    );
+  const keep = (accepts) => (candidate) => {
+    if (accepts(candidate)) return true;
+    reject(candidate.line);
+    return false;
+  };
+  const records = result.records.filter(keep(isAdmissibleRecord));
+  const edges = result.edges.filter(keep(isAdmissibleEdge));
+  const diagnostics = [...rejected, ...result.diagnostics];
   let capped = { records: false };
   if (records.length > DATA_LIMITS.perFileRecords) {
     records.length = DATA_LIMITS.perFileRecords;
     capped.records = true;
-    diagnostics.push(diagnostic(path, "unverified", "CAP"));
+    diagnostics.unshift(diagnostic(path, "unverified", "CAP"));
   }
   if (diagnostics.length > DATA_LIMITS.perFileDiagnostics) {
     diagnostics.length = DATA_LIMITS.perFileDiagnostics;
@@ -201,8 +233,14 @@ function boundedCollections(result, path) {
 // SQL DDL
 // ---------------------------------------------------------------------------
 
+const DOLLAR_TAG = /\$(?:[A-Za-z_]\w*)?\$/y;
+
+// Comments and dollar-quoted bodies are blanked but keep their newlines, so
+// offsets in the result still resolve to the original source lines.
+// `hiddenDdl` lists the offsets of skipped bodies that mention table DDL.
 function stripSqlComments(text) {
   const source = String(text ?? "");
+  const hiddenDdl = [];
   let out = "";
   let inQuote = null;
   let escaped = false;
@@ -226,6 +264,20 @@ function stripSqlComments(text) {
       out += c;
       continue;
     }
+    if (c === "$" && !/[\w$]/.test(source[i - 1] ?? "")) {
+      DOLLAR_TAG.lastIndex = i;
+      const tag = DOLLAR_TAG.exec(source)?.[0];
+      const end = tag ? source.indexOf(tag, i + tag.length) : -1;
+      if (end !== -1) {
+        const body = source.slice(i + tag.length, end);
+        if (/\b(?:CREATE|ALTER)\s+(?:[A-Za-z]+\s+){0,4}?TABLE\b/i.test(body)) {
+          hiddenDdl.push(out.length);
+        }
+        out += tag + body.replace(/[^\n]/g, "") + tag;
+        i = end + tag.length - 1;
+        continue;
+      }
+    }
     if (c === "-" && source[i + 1] === "-") {
       while (i < source.length && source[i] !== "\n") i++;
       out += "\n";
@@ -233,14 +285,18 @@ function stripSqlComments(text) {
     }
     if (c === "/" && source[i + 1] === "*") {
       i += 2;
-      while (i + 1 < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
+      let newlines = "";
+      while (i + 1 < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") newlines += "\n";
+        i++;
+      }
       i += 1;
-      out += " ";
+      out += ` ${newlines}`;
       continue;
     }
     out += c;
   }
-  return out;
+  return { source: out, hiddenDdl };
 }
 
 function splitTopLevel(text, sep, openers = "([{", closers = ")]}") {
@@ -345,91 +401,109 @@ function sqlStatements(text) {
     .filter(({ text: entry }) => entry.length > 0);
 }
 
-// Absolute offset (in the full `source`) of a match found inside a trimmed
-// statement: statement.start + the match's offset within the trimmed text.
-function statementOffset(statement, matchIndex) {
-  return statement.start + matchIndex;
+// One identifier segment. Bare segments exclude `.`, which only separates
+// qualifiers: letting both consume it would backtrack exponentially.
+const SQL_IDENT = String.raw`(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\[[^\]\n]*\]|[A-Za-z0-9_-]+)`;
+// An optionally schema-qualified, optionally quoted identifier.
+const SQL_NAME = String.raw`(?:${SQL_IDENT}(?:\.${SQL_IDENT})*)`;
+const sqlRe = (pattern) => new RegExp(pattern.replaceAll("NAME", SQL_NAME), "i");
+
+const SQL = Object.freeze({
+  createTable: sqlRe(
+    String.raw`^CREATE(?:\s+OR\s+REPLACE)?(?:\s+(?:GLOBAL|LOCAL))?(?:\s+(?:TEMPORARY|TEMP|UNLOGGED))?\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(NAME)\s*\(`,
+  ),
+  anyTable: sqlRe(String.raw`^CREATE\s+(?:[A-Za-z]+\s+){0,4}?TABLE\b`),
+  createIndex: sqlRe(
+    String.raw`^CREATE(\s+UNIQUE)?(?:\s+(?:CLUSTERED|NONCLUSTERED|FULLTEXT|SPATIAL))?\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+(?!ON\s)(NAME))?\s+ON\s+(?:ONLY\s+)?(NAME)(?:\s+USING\s+\w+)?\s*\(`,
+  ),
+  anyIndex: sqlRe(String.raw`^CREATE\s+(?:[A-Za-z]+\s+){0,3}?INDEX\b`),
+  alterTable: sqlRe(
+    String.raw`^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(NAME)\s*\*?\s+(?=[\s\S])`,
+  ),
+  constraint: sqlRe(String.raw`^CONSTRAINT\s+(?!(?:PRIMARY|UNIQUE|FOREIGN|CHECK)\b)(NAME)\s+`),
+  uniqueness: sqlRe(
+    String.raw`^(?:CONSTRAINT\s+)?(PRIMARY\s+KEY|UNIQUE(?:\s+(?:KEY|INDEX))?)(?:\s+NULLS(?:\s+NOT)?\s+DISTINCT)?(?:\s+(?!USING\b|CLUSTERED\b|NONCLUSTERED\b)(NAME))?(?:\s+(?:USING\s+\w+|CLUSTERED|NONCLUSTERED))?\s*\(`,
+  ),
+  foreignKey: sqlRe(
+    String.raw`^(?:CONSTRAINT\s+)?FOREIGN\s+KEY(?:\s+NAME)?\s*\(([^)]*)\)\s*REFERENCES\s+(NAME)`,
+  ),
+  plainIndex: sqlRe(
+    String.raw`^(FULLTEXT\s+|SPATIAL\s+)?(KEY|INDEX)(?![\w.])(?:\s+(?!USING\b)(NAME))?(?:\s+USING\s+\w+)?\s*\(`,
+  ),
+  like: sqlRe(String.raw`^LIKE\s+NAME(?:\s+(?:INCLUDING|EXCLUDING)\s+\w+)*$`),
+  column: sqlRe(String.raw`^(NAME)\s+([\s\S]+)$`),
+  references: sqlRe(String.raw`\bREFERENCES\s+(NAME)`),
+  indexColumn: sqlRe(
+    String.raw`^(NAME)(?:\s*\(\s*\d+\s*\))?(?:\s+COLLATE\s+\S+)?(?:\s+\w+_ops)?(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$`,
+  ),
+});
+
+// Type names that may follow a column called `key` or `index`.
+const SQL_TYPE_NAMES =
+  /^(?:n?varchar2?|n?char|character|(?:var)?binary|bit|(?:tiny|small|medium|big)?int(?:eger)?|decimal|numeric|number|float|double|real|(?:date)?time(?:stamp)?(?:tz|2)?|(?:tiny|medium|long)?(?:text|blob)|enum|set|vector|geometry|geography)$/i;
+
+function sqlName(raw) {
+  const parts = String(raw ?? "").match(new RegExp(SQL_IDENT, "g")) ?? [];
+  return safeLabel(parts.map((part) => part.replace(/^["'`[]|["'`\]]$/g, "")).join("."));
 }
 
+// Content of the first balanced parenthesis group at or after `from`.
+function parenContent(text, from = 0) {
+  const open = text.indexOf("(", from);
+  if (open === -1) return null;
+  const close = findMatching(text, "(", ")", open);
+  return close === -1 ? null : text.slice(open + 1, close);
+}
+
+// Column names of an index or constraint list; expressions are not columns.
 function parseColumnList(inner) {
-  return splitTopLevel(inner, ",")
-    .map((entry) =>
-      safeLabel(
-        entry
-          .trim()
-          .replace(/^["'`[]/, "")
-          .replace(/["'`\]]$/, ""),
-      ),
-    )
+  const columns = splitTopLevel(inner ?? "", ",")
+    .map((entry) => sqlName(entry.trim().match(SQL.indexColumn)?.[1]))
     .filter((entry) => entry !== null);
+  return [...new Set(columns)];
 }
 
 function typeToken(text) {
   const match = String(text ?? "")
     .trim()
-    .match(/^[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*[^)]*\))?/);
+    .match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*[^)]*\))?/);
   if (!match) return null;
   const value = match[0].replace(/\s+/g, "");
-  if (value.length > DATA_LIMITS.type) return null;
-  return value;
+  // Arguments the model cannot hold (e.g. non-ASCII enum values) are dropped.
+  const printable = value.length <= DATA_LIMITS.type && /^[\x21-\x7e]+$/.test(value);
+  const token = printable ? value : match[1];
+  return token.length > DATA_LIMITS.type ? null : token;
 }
 
 function extractSql(text, path) {
   const records = [];
   const edges = [];
   const diagnostics = [];
-  const source = stripSqlComments(text);
-  let pendingEntity = null;
+  const { source, hiddenDdl } = stripSqlComments(text);
+  for (const offset of hiddenDdl) {
+    diagnostics.push(diagnostic(path, "unsupported", "UNSUPPORTED", lineIndexOf(source, offset)));
+  }
+  const usedKeys = new Set();
 
-  const emitField = (entity, name, type, nullable) => {
-    const label = safeLabel(name);
-    if (label === null || entity === null) return;
-    records.push(
-      recordCandidate({
-        category: "field",
-        dialect: "sql",
-        signature: fieldSignature(entity, label),
-        details: { type, nullable },
-        path,
-        line: pendingEntity?.line ?? null,
-      }),
-    );
+  const push = (category, signature, details, line) => {
+    records.push(recordCandidate({ category, dialect: "sql", signature, details, path, line }));
   };
 
-  const emitKey = (entity, keyName, kind, columns) => {
-    if (entity === null) return;
+  const emitKey = (entity, keyName, kind, columns, line) => {
     const name = safeLabel(keyName);
     if (name === null) return;
-    records.push(
-      recordCandidate({
-        category: "key",
-        dialect: "sql",
-        signature: keySignature(entity, name, kind),
-        details: { kind, columns },
-        path,
-        line: pendingEntity?.line ?? null,
-      }),
-    );
+    usedKeys.add(keySignature(entity, name, kind));
+    push("key", keySignature(entity, name, kind), { kind, columns }, line);
   };
 
-  const emitRelation = (fromEntity, target, kind, line) => {
-    if (fromEntity === null || target === null) return;
-    const signature = relationSignature(fromEntity, target, kind);
-    records.push(
-      recordCandidate({
-        category: "relation",
-        dialect: "sql",
-        signature,
-        details: { kind, target },
-        path,
-        line,
-      }),
-    );
+  const emitRelation = (fromEntity, target, line) => {
+    const signature = relationSignature(fromEntity, target, "foreign_key");
+    push("relation", signature, { kind: "foreign_key", target }, line);
     edges.push(
       relationEdgeCandidate({
         from: fromEntity,
         to: target,
-        kind,
+        kind: "foreign_key",
         path,
         line,
         matchedKey: matchedKeyForRecord("relation", signature),
@@ -437,191 +511,164 @@ function extractSql(text, path) {
     );
   };
 
+  // One element of a CREATE TABLE body or of an ALTER TABLE ... ADD action.
+  const tableElement = (table, definition, line) => {
+    const named = definition.match(SQL.constraint);
+    const constraintName = named ? sqlName(named[1]) : null;
+    const core = named ? definition.slice(named[0].length) : definition;
+
+    const uniqueness = core.match(SQL.uniqueness);
+    if (uniqueness) {
+      const kind = /^PRIMARY/i.test(uniqueness[1]) ? "primary" : "unique";
+      const columns = parseColumnList(parenContent(core, uniqueness[0].length - 1));
+      if (columns.length === 0) return;
+      let name = constraintName ?? sqlName(uniqueness[2]) ?? kind;
+      if (usedKeys.has(keySignature(table, name, kind))) {
+        name = `${kind}_${columns.join("_")}`.slice(0, DATA_LIMITS.label);
+      }
+      emitKey(table, name, kind, columns, line);
+      return;
+    }
+    if (/^(?:CONSTRAINT\s+)?FOREIGN\s+KEY\b/i.test(core)) {
+      const fk = core.match(SQL.foreignKey);
+      const target = fk ? sqlName(fk[2]) : null;
+      if (target === null) {
+        diagnostics.push(diagnostic(path, "unsupported", "UNSUPPORTED", line));
+        return;
+      }
+      emitKey(table, "foreign_key", "foreign", parseColumnList(fk[1]), line);
+      emitRelation(table, target, line);
+      return;
+    }
+    if (/^(?:CONSTRAINT\b|CHECK\s*\(|EXCLUDE\s*(?:USING\b|\())/i.test(core)) return;
+    if (/^PERIOD\s+FOR\b/i.test(core) || SQL.like.test(core)) return;
+    const plain = core.match(SQL.plainIndex);
+    if (plain && (plain[1] !== undefined || !SQL_TYPE_NAMES.test(plain[3] ?? ""))) {
+      const columns = parseColumnList(parenContent(core, plain[0].length - 1));
+      if (columns.length > 0) {
+        emitKey(table, sqlName(plain[3]) ?? plain[2].toLowerCase(), "index", columns, line);
+      }
+      return;
+    }
+
+    const columnMatch = core.match(SQL.column);
+    if (!columnMatch) return;
+    const columnName = sqlName(columnMatch[1]);
+    if (columnName === null) return;
+    const rest = columnMatch[2];
+    const bare = rest.replace(/'(?:[^']|'')*'/g, "''");
+    push(
+      "field",
+      fieldSignature(table, columnName),
+      { type: typeToken(rest), nullable: !/\bNOT\s+NULL\b/i.test(bare) },
+      line,
+    );
+    if (/\bPRIMARY\s+KEY\b/i.test(bare)) {
+      emitKey(table, columnName, "primary", [columnName], line);
+    }
+    if (/\bUNIQUE\b/i.test(bare)) {
+      emitKey(table, columnName, "unique", [columnName], line);
+    }
+    const target = sqlName(bare.match(SQL.references)?.[1]);
+    if (target !== null) {
+      emitKey(table, `${columnName}_foreign`, "foreign", [columnName], line);
+      emitRelation(table, target, line);
+    }
+  };
+
+  // Comma-separated parts of `body`, which starts at `bodyOffset` in `source`.
+  const elements = (body, bodyOffset) =>
+    splitTopLevelWithOffsets(body, ",")
+      .map(({ text: part, start }) => ({
+        definition: part.trim(),
+        line: lineIndexOf(source, bodyOffset + start + part.length - part.trimStart().length),
+      }))
+      .filter(({ definition }) => definition.length > 0);
+
   for (const statement of sqlStatements(source)) {
     const statementText = statement.text;
-    const sourceOffset = (matchIndex) => statementOffset(statement, matchIndex);
+    const line = lineIndexOf(source, statement.start);
+    const unsupported = () =>
+      diagnostics.push(diagnostic(path, "unsupported", "UNSUPPORTED", line));
+
     if (/^CREATE\s+DATABASE\b/i.test(statementText)) {
       const match = statementText.match(/^CREATE\s+DATABASE\s+(["'`]?)([A-Za-z0-9_.-]+)\1/i);
-      if (match) {
-        const store = safeLabel(match[2]);
-        if (store !== null) {
-          records.push(
-            recordCandidate({
-              category: "store",
-              dialect: "sql",
-              signature: store,
-              details: { kind: "database", label: store },
-              path,
-              line: lineIndexOf(source, sourceOffset(statementText.indexOf(match[0]))),
-            }),
-          );
-        }
-      }
+      const store = match ? safeLabel(match[2]) : null;
+      if (store !== null) push("store", store, { kind: "database", label: store }, line);
       continue;
     }
     if (/^CREATE\s+SCHEMA\b/i.test(statementText)) {
       const match = statementText.match(/^CREATE\s+SCHEMA\s+(["'`]?)([A-Za-z0-9_.-]+)\1/i);
-      if (match) {
-        const schema = safeLabel(match[2]);
-        if (schema !== null) {
-          records.push(
-            recordCandidate({
-              category: "schema",
-              dialect: "sql",
-              signature: schema,
-              details: { label: schema },
-              path,
-              line: lineIndexOf(source, sourceOffset(statementText.indexOf(match[0]))),
-            }),
-          );
-        }
-      }
+      const schema = match ? safeLabel(match[2]) : null;
+      if (schema !== null) push("schema", schema, { label: schema }, line);
       continue;
     }
-    const indexMatch = statementText.match(
-      /^CREATE(?:\s+UNIQUE)?\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_.-]+)\s+ON\s+(["'`]?)([A-Za-z0-9_.-]+)\2\s*\(([^)]*)\)/i,
-    );
-    if (indexMatch) {
-      const uniqueIndex = /^CREATE\s+UNIQUE/i.test(statementText);
-      records.push(
-        recordCandidate({
-          category: "key",
-          dialect: "sql",
-          signature: keySignature(indexMatch[3], indexMatch[1], uniqueIndex ? "unique" : "index"),
-          details: {
-            kind: uniqueIndex ? "unique" : "index",
-            columns: parseColumnList(indexMatch[4]),
-          },
-          path,
-          line: lineIndexOf(source, sourceOffset(statementText.indexOf(indexMatch[0]))),
-        }),
-      );
-      continue;
-    }
-    const tableMatch = statementText.match(
-      /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?)([A-Za-z0-9_.-]+)\1\s*\(/i,
-    );
-    if (!tableMatch) {
-      if (/^CREATE\s+TABLE\b/i.test(statementText)) {
-        diagnostics.push(
-          diagnostic(
-            path,
-            "unsupported",
-            "UNSUPPORTED",
-            lineIndexOf(source, sourceOffset(statementText.indexOf("CREATE"))),
-          ),
-        );
-      }
-      continue;
-    }
-    const table = safeLabel(tableMatch[2]);
-    if (table === null) {
-      diagnostics.push(
-        diagnostic(
-          path,
-          "unsupported",
-          "UNSUPPORTED",
-          lineIndexOf(source, sourceOffset(statementText.indexOf(tableMatch[0]))),
-        ),
-      );
-      continue;
-    }
-    const openIndex = statementText.indexOf("(", tableMatch.index + tableMatch[0].length - 1);
-    const closeIndex = findMatching(statementText, "(", ")", openIndex);
-    if (closeIndex === -1) {
-      diagnostics.push(
-        diagnostic(
-          path,
-          "unsupported",
-          "UNSUPPORTED",
-          lineIndexOf(source, sourceOffset(statementText.indexOf(tableMatch[0]))),
-        ),
-      );
-      continue;
-    }
-    const body = statementText.slice(openIndex + 1, closeIndex);
-    const line = lineIndexOf(source, sourceOffset(statementText.indexOf(tableMatch[0])));
-    pendingEntity = { entity: table, line };
-    records.push(
-      recordCandidate({
-        category: "entity",
-        dialect: "sql",
-        signature: entitySignature(table),
-        details: { table },
-        path,
-        line,
-      }),
-    );
 
-    for (const raw of splitTopLevel(body, ",")) {
-      const definition = raw.trim();
-      if (definition.length === 0) continue;
-      const constraintMatch = definition.match(/^CONSTRAINT\s+[A-Za-z0-9_.-]+\s+(.*)$/i);
-      const core = constraintMatch ? constraintMatch[1].trim() : definition;
-
-      if (/^(PRIMARY\s+KEY|UNIQUE(?:\s+KEY)?)\b/i.test(core)) {
-        const kind = core.startsWith("PRIMARY") ? "primary" : "unique";
-        const columns = parseColumnList(core.slice(core.indexOf("(")));
-        if (columns.length > 0) {
-          emitKey(table, kind, kind, columns);
-        }
+    const index = statementText.match(SQL.createIndex);
+    if (index) {
+      const table = sqlName(index[3]);
+      const columns = parseColumnList(parenContent(statementText, index[0].length - 1));
+      if (table === null) {
+        unsupported();
         continue;
       }
-      if (/^FOREIGN\s+KEY\b/i.test(core)) {
-        const fk = core.match(
-          /^FOREIGN\s+KEY\s*\(([^)]*)\)\s+REFERENCES\s+(["'`]?)([A-Za-z0-9_.-]+)\2\s*\(([^)]*)\)/i,
+      const name =
+        sqlName(index[2]) ??
+        `${table.split(".").pop()}_${columns.join("_")}_idx`.slice(0, DATA_LIMITS.label);
+      emitKey(table, name, index[1] ? "unique" : "index", columns, line);
+      continue;
+    }
+    if (SQL.anyIndex.test(statementText)) {
+      unsupported();
+      continue;
+    }
+
+    const alter = statementText.match(SQL.alterTable);
+    if (alter) {
+      const table = sqlName(alter[1]);
+      if (table === null) {
+        unsupported();
+        continue;
+      }
+      const actions = elements(
+        statementText.slice(alter[0].length),
+        statement.start + alter[0].length,
+      );
+      for (const action of actions) {
+        const add = action.definition.match(
+          /^(?:WITH\s+(?:NO)?CHECK\s+)?ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?/i,
         );
-        if (fk) {
-          const target = safeLabel(fk[3]);
-          const columns = parseColumnList(fk[1]);
-          if (target !== null) {
-            emitKey(table, "foreign_key", "foreign", columns);
-            emitRelation(table, target, "foreign_key", line);
+        if (!add) continue;
+        const added = action.definition.slice(add[0].length);
+        if (/^(?:PARTITION|PERIOD|SYSTEM)\b/i.test(added)) continue;
+        if (added.startsWith("(")) {
+          for (const part of splitTopLevel(parenContent(added) ?? "", ",")) {
+            tableElement(table, part.trim(), action.line);
           }
+          continue;
         }
-        continue;
+        tableElement(table, added, action.line);
       }
-      if (/^KEY\b/i.test(core)) {
-        const columns = parseColumnList(core.slice(core.indexOf("(")));
-        const keyName = core.match(/^KEY\s+(["'`]?)([A-Za-z0-9_.-]+)\1/);
-        if (columns.length > 0) {
-          emitKey(table, keyName ? keyName[2] : "key", "index", columns);
-        }
-        continue;
-      }
-      if (/^INDEX\b/i.test(core)) {
-        const columns = parseColumnList(core.slice(core.indexOf("(")));
-        const keyName = core.match(/^INDEX\s+(["'`]?)([A-Za-z0-9_.-]+)\1/);
-        if (columns.length > 0) {
-          emitKey(table, keyName ? keyName[2] : "index", "index", columns);
-        }
-        continue;
-      }
-
-      const columnMatch = core.match(/^(["'`]?)([A-Za-z0-9_.-]+)\1\s+(.+)$/);
-      if (!columnMatch) continue;
-      const columnName = safeLabel(columnMatch[2]);
-      if (columnName === null) continue;
-      const rest = columnMatch[3];
-      const type = typeToken(rest);
-      const nullable = !/\bNOT\s+NULL\b/i.test(rest);
-      emitField(table, columnName, type, nullable);
-      if (/\bPRIMARY\s+KEY\b/i.test(rest)) {
-        emitKey(table, columnName, "primary", [columnName]);
-      }
-      if (/\bUNIQUE\b/i.test(rest)) {
-        emitKey(table, columnName, "unique", [columnName]);
-      }
-      const inlineFk = rest.match(/\bREFERENCES\s+(["'`]?)([A-Za-z0-9_.-]+)\1\s*\(([^)]*)\)/i);
-      if (inlineFk) {
-        const target = safeLabel(inlineFk[2]);
-        if (target !== null) {
-          emitKey(table, `${columnName}_foreign`, "foreign", [columnName]);
-          emitRelation(table, target, "foreign_key", line);
-        }
-      }
+      continue;
     }
-    pendingEntity = null;
+
+    const tableMatch = statementText.match(SQL.createTable);
+    if (!tableMatch) {
+      if (SQL.anyTable.test(statementText)) unsupported();
+      continue;
+    }
+    const table = sqlName(tableMatch[1]);
+    const openIndex = tableMatch[0].length - 1;
+    const closeIndex = findMatching(statementText, "(", ")", openIndex);
+    if (table === null || closeIndex === -1) {
+      unsupported();
+      continue;
+    }
+    push("entity", entitySignature(table), { table }, line);
+    const body = statementText.slice(openIndex + 1, closeIndex);
+    for (const element of elements(body, statement.start + openIndex + 1)) {
+      tableElement(table, element.definition, element.line);
+    }
   }
 
   return { records, edges, diagnostics, capped: {} };
@@ -679,16 +726,21 @@ function extractDjangoMigration(text, path) {
       const depApp = safeLabel(entry[1]);
       const depName = safeLabel(entry[2]);
       if (depApp !== null && depName !== null) {
-        dependencies.push(`django:${depApp}:${depName}`);
+        const dependency = `django:${depApp}:${depName}`;
+        if (!dependencies.includes(dependency)) dependencies.push(dependency);
       }
     }
+  }
+  if (dependencies.length > DATA_LIMITS.dependencies) {
+    // The record lists the bounded prefix; every dependency still yields an edge.
+    diagnostics.push(diagnostic(path, "unverified", "CAP", line));
   }
   records.push(
     migrationRecord({
       dialect: "django",
       path,
       alias,
-      dependencies,
+      dependencies: dependencies.slice(0, DATA_LIMITS.dependencies),
       line,
     }),
   );
@@ -715,9 +767,11 @@ function extractAlembic(text, path) {
   const edges = [];
   const diagnostics = [];
   const source = String(text ?? "");
-  const revisionMatch = source.match(/^\s*revision\s*=\s*['"]([^'"]+)['"]/m);
+  const revisionMatch = source.match(/^[ \t]*revision[ \t]*(?::[^=\n]*)?=[ \t]*['"]([^'"]+)['"]/m);
   const revision = revisionMatch ? revisionMatch[1] : null;
-  const downMatch = source.match(/^\s*down_revision\s*=\s*(?:['"]([^'"]+)['"]|None)/m);
+  const downMatch = source.match(
+    /^[ \t]*down_revision[ \t]*(?::[^=\n]*)?=[ \t]*(?:['"]([^'"]+)['"]|None)/m,
+  );
   const downRevision = downMatch ? downMatch[1] : null;
   if (revision === null) {
     return {
@@ -761,7 +815,7 @@ function extractAlembic(text, path) {
 
 function attributeEntriesFromBlock(block) {
   const entries = [];
-  for (const part of splitTopLevel(block, ",")) {
+  for (const { text: part, start } of splitTopLevelWithOffsets(block, ",")) {
     const colon = part.indexOf(":");
     if (colon === -1) continue;
     const key = part
@@ -769,9 +823,49 @@ function attributeEntriesFromBlock(block) {
       .trim()
       .replace(/^["']|["']$/g, "");
     if (!RECORD_LABEL.test(key)) continue;
-    entries.push({ key, value: part.slice(colon + 1) });
+    entries.push({ key, value: part.slice(colon + 1), offset: start + part.indexOf(key) });
   }
   return entries;
+}
+
+// The declared type of a Sequelize attribute: shorthand (`DataTypes.STRING`) or
+// the `type` property of the object form.
+function sequelizeType(value) {
+  let expression = value.trim();
+  if (expression.startsWith("{")) {
+    const close = findMatching(expression, "{", "}", 0);
+    const inner = expression.slice(1, close === -1 ? expression.length : close);
+    expression =
+      attributeEntriesFromBlock(inner)
+        .find(({ key }) => key === "type")
+        ?.value.trim() ?? "";
+  }
+  return typeToken(expression.replace(/^(?:DataTypes|DataType|Sequelize)\./, "")) ?? "Unknown";
+}
+
+// Field and key records for an attribute block starting at `offset` in `source`.
+function sequelizeAttributeRecords(entity, block, offset, source, path) {
+  const records = [];
+  for (const entry of attributeEntriesFromBlock(block)) {
+    const line = lineIndexOf(source, offset + entry.offset);
+    const push = (category, signature, details) =>
+      records.push(
+        recordCandidate({ category, dialect: "sequelize", signature, details, path, line }),
+      );
+    push("field", fieldSignature(entity, entry.key), {
+      type: sequelizeType(entry.value),
+      nullable: !/\ballowNull\s*:\s*false\b/.test(entry.value),
+    });
+    for (const [kind, flag] of [
+      ["primary", /\bprimaryKey\s*:\s*true\b/],
+      ["unique", /\bunique\s*:\s*true\b/],
+    ]) {
+      if (flag.test(entry.value)) {
+        push("key", keySignature(entity, entry.key, kind), { kind, columns: [entry.key] });
+      }
+    }
+  }
+  return records;
 }
 
 function extractSequelizeMigration(text, path) {
@@ -805,43 +899,15 @@ function extractSequelizeMigration(text, path) {
         line,
       }),
     );
-    for (const entry of attributeEntriesFromBlock(call.slice(braceIndex + 1, braceEnd))) {
-      const type = typeToken(entry.value) ?? "Unknown";
-      records.push(
-        recordCandidate({
-          category: "field",
-          dialect: "sequelize",
-          signature: fieldSignature(table, entry.key),
-          details: { type, nullable: !/\ballowNull\s*:\s*false\b/.test(entry.value) },
-          path,
-          line,
-        }),
-      );
-      if (/\bprimaryKey\s*:\s*true\b/.test(entry.value)) {
-        records.push(
-          recordCandidate({
-            category: "key",
-            dialect: "sequelize",
-            signature: keySignature(table, entry.key, "primary"),
-            details: { kind: "primary", columns: [entry.key] },
-            path,
-            line,
-          }),
-        );
-      }
-      if (/\bunique\s*:\s*true\b/.test(entry.value)) {
-        records.push(
-          recordCandidate({
-            category: "key",
-            dialect: "sequelize",
-            signature: keySignature(table, entry.key, "unique"),
-            details: { kind: "unique", columns: [entry.key] },
-            path,
-            line,
-          }),
-        );
-      }
-    }
+    records.push(
+      ...sequelizeAttributeRecords(
+        table,
+        call.slice(braceIndex + 1, braceEnd),
+        parenIndex + 1 + braceIndex + 1,
+        source,
+        path,
+      ),
+    );
   }
   return { records, edges, diagnostics, capped: {} };
 }
@@ -917,17 +983,23 @@ function extractPrisma(text, path) {
       }),
     );
     const bodyLines = block.split(/\r?\n/);
+    const braceLine = lineIndexOf(source, braceIndex);
     const fields = [];
-    for (const rawLine of bodyLines) {
+    for (const [bodyIndex, rawLine] of bodyLines.entries()) {
       const trimmed = rawLine.trim();
       if (trimmed.length === 0 || trimmed.startsWith("//")) continue;
       if (trimmed.startsWith("@@")) {
-        const compound = trimmed.match(/^@@(id|unique|index)\s*\(\s*\[([^\]]*)\]\s*\)/);
+        const compound = trimmed.match(
+          /^@@(id|unique|index)\s*\(\s*(?:fields\s*:\s*)?\[([^\]]*)\]/,
+        );
         if (compound) {
-          const columns = compound[2]
-            .split(",")
-            .map((entry) => safeLabel(entry.trim()))
-            .filter((entry) => entry !== null);
+          const columns = [
+            ...new Set(
+              splitTopLevel(compound[2], ",")
+                .map((entry) => safeLabel(entry.replace(/\(.*$/, "").trim()))
+                .filter((entry) => entry !== null),
+            ),
+          ];
           const kind = compound[1] === "id" ? "primary" : compound[1];
           if (columns.length > 0) {
             records.push(
@@ -937,7 +1009,7 @@ function extractPrisma(text, path) {
                 signature: keySignature(entity, compound[1], kind),
                 details: { kind, columns },
                 path,
-                line: lineIndexOf(block, block.indexOf(trimmed)) + line - 1,
+                line: braceLine + bodyIndex,
               }),
             );
           }
@@ -961,7 +1033,7 @@ function extractPrisma(text, path) {
         arrayType,
         optional,
         attributes,
-        line: lineIndexOf(block, block.indexOf(trimmed)) + line - 1,
+        line: braceLine + bodyIndex,
       });
     }
     for (const field of fields) {
@@ -1011,9 +1083,12 @@ function extractPrisma(text, path) {
           }),
         );
       }
-      const relationAttr = field.attributes.match(
-        /@relation\(\s*fields\s*:\s*\[([^\]]*)\]\s*,\s*references\s*:\s*\[([^\]]*)\]\s*\)/,
-      );
+      const relationAt = field.attributes.search(/@relation\s*\(/);
+      const relationArgs = relationAt === -1 ? null : parenContent(field.attributes, relationAt);
+      // `name`, `onDelete`, `map`, ... may appear in any order around these.
+      const relationAttr = /\breferences\s*:\s*\[/.test(relationArgs ?? "")
+        ? relationArgs.match(/\bfields\s*:\s*\[([^\]]*)\]/)
+        : null;
       if (relationAttr) {
         const target = safeLabel(field.type);
         if (target !== null) {
@@ -1113,7 +1188,7 @@ function pythonClassBlocks(text) {
 }
 
 function hasDjangoImport(source) {
-  return /^\s*(?:from\s+django(?:\.[A-Za-z_]\w*)*\s+import\s+[\w., ]*\bmodels\b|import\s+django(?:\.[A-Za-z_]\w*)*)/m.test(
+  return /^[ \t]*(?:from\s+django(?:\.[A-Za-z_]\w*)*\s+import\s+[\w., ]*\bmodels\b|import\s+django(?:\.[A-Za-z_]\w*)*)/m.test(
     source,
   );
 }
@@ -1123,10 +1198,26 @@ function djangoModelSignals(baseClasses, body, source) {
     baseClasses,
   );
   if (inheritsModel) return true;
-  const hasFieldAssignment = /^\s*[A-Za-z_]\w*\s*=\s*models\.[A-Za-z_]\w*(?:Field)?\s*\(/m.test(
+  const hasFieldAssignment = /^[ \t]*[A-Za-z_]\w*\s*=\s*models\.[A-Za-z_]\w*(?:Field)?\s*\(/m.test(
     body,
   );
   return hasFieldAssignment && hasDjangoImport(source);
+}
+
+// The related model of a Django relation field (`to=` or the first positional
+// argument). Settings indirection and calls are not statically resolvable.
+function djangoTarget(argsText) {
+  const args = splitTopLevel(argsText, ",").map((entry) =>
+    entry.replace(/^\s*(?:#[^\n]*\n\s*)*/, "").trim(),
+  );
+  const keyword = args.find((entry) => /^to\s*=/.test(entry));
+  const value = keyword ? keyword.replace(/^to\s*=\s*/, "") : (args[0] ?? "");
+  const literal = value.match(/^['"]([^'"]+)['"]/);
+  if (literal) return safeLabel(literal[1]);
+  const reference = value.match(/^([A-Za-z_][\w.]*)\s*(?:#|$)/)?.[1];
+  if (reference === undefined || reference.startsWith("settings.")) return null;
+  const last = reference.split(".").pop();
+  return /^[A-Z0-9]+(?:_[A-Z0-9]+)+$/.test(last) ? null : safeLabel(last);
 }
 
 function findCallArgsFrom(text, tokenIndex) {
@@ -1145,9 +1236,10 @@ function pythonColumnInfo(body, _path) {
   const columns = [];
   const fkTargets = [];
   const relationships = [];
-  const pattern = /^\s*([A-Za-z_]\w*)\s*=\s*Column\s*\(/gm;
+  const pattern =
+    /^[ \t]*([A-Za-z_]\w*)[ \t]*(?::([^=\n]+))?=\s*(?:(?:db|sa|sqlalchemy|orm)\.)?(Column|mapped_column)\s*\(/gm;
   for (const match of body.matchAll(pattern)) {
-    const call = findCallArgsFrom(body, match.index + match[0].indexOf("Column"));
+    const call = findCallArgsFrom(body, match.index + match[0].lastIndexOf(match[3]));
     if (call === null) continue;
     const name = match[1];
     const argText = call.args.trim();
@@ -1159,8 +1251,13 @@ function pythonColumnInfo(body, _path) {
       rest = argText.slice(quoted[0].length);
     }
     const columnName = safeLabel(explicitName ?? name);
-    const typeMatch = rest.trim().match(/^[A-Za-z_][\w.]*/);
-    const type = typeMatch ? typeMatch[0] : null;
+    // The first positional argument is the type unless it is a keyword or a
+    // constraint; a `Mapped[...]` annotation supplies it otherwise.
+    const positional = rest.trim().match(/^([A-Za-z_][\w.]*)(?![\w.])(?!\s*=)/)?.[1] ?? null;
+    const annotated =
+      match[2]?.match(/\bMapped\[\s*(?:Optional\[\s*)?["']?([A-Za-z_][\w.]*)/)?.[1] ?? null;
+    const type =
+      positional !== null && !/(?:^|\.)ForeignKey$/.test(positional) ? positional : annotated;
     const foreign = argText.match(/ForeignKey\s*\(\s*['"]([^'"]+)['"]/);
     const primary = /\bprimary_key\s*=\s*True\b/.test(argText);
     const unique = /\bunique\s*=\s*True\b/.test(argText);
@@ -1172,9 +1269,10 @@ function pythonColumnInfo(body, _path) {
       if (target !== null) fkTargets.push({ column: columnName, target, line: call.line });
     }
   }
-  const relPattern = /^\s*[A-Za-z_]\w*\s*=\s*relationship\s*\(\s*['"]([^'"]+)['"]/gm;
+  const relPattern =
+    /^[ \t]*[A-Za-z_]\w*[ \t]*(?::[^=\n]+)?=\s*(?:(?:db|sa|orm)\.)?relationship\s*\(/gm;
   for (const match of body.matchAll(relPattern)) {
-    relationships.push({ target: safeLabel(match[1]), line: lineIndexOf(body, match.index) });
+    relationships.push({ line: lineIndexOf(body, match.index) });
   }
   return { columns, fkTargets, relationships };
 }
@@ -1193,7 +1291,7 @@ function extractPythonModels(text, path) {
     const block = source.slice(braceIndex + 1, braceEnd);
     const line = lineIndexOf(source, match.index);
     const seen = new Set();
-    for (const keyMatch of block.matchAll(/^\s*['"]?([A-Za-z0-9_-]+)['"]?\s*:/gm)) {
+    for (const keyMatch of block.matchAll(/^[ \t]*['"]?([A-Za-z0-9_-]+)['"]?\s*:/gm)) {
       const name = safeLabel(keyMatch[1]);
       if (name === null || seen.has(name)) continue;
       seen.add(name);
@@ -1218,7 +1316,7 @@ function extractPythonModels(text, path) {
     const block = source.slice(braceIndex + 1, braceEnd);
     const line = lineIndexOf(source, match.index);
     const seen = new Set();
-    for (const keyMatch of block.matchAll(/^\s*['"]?([A-Za-z0-9_-]+)['"]?\s*:/gm)) {
+    for (const keyMatch of block.matchAll(/^[ \t]*['"]?([A-Za-z0-9_-]+)['"]?\s*:/gm)) {
       const name = safeLabel(keyMatch[1]);
       if (name === null || seen.has(name)) continue;
       seen.add(name);
@@ -1253,9 +1351,9 @@ function extractPythonModels(text, path) {
 
   for (const block of pythonClassBlocks(source)) {
     const classLine = block.startLine;
-    const tableMatch = block.body.match(/^\s*__tablename__\s*=\s*['"]([^'"]+)['"]/m);
+    const tableMatch = block.body.match(/^[ \t]*__tablename__\s*=\s*['"]([^'"]+)['"]/m);
     const isDjango = djangoModelSignals(block.base, block.body, source);
-    const isSqlAlchemy = tableMatch !== null || /\bColumn\s*\(/.test(block.body);
+    const isSqlAlchemy = tableMatch !== null || /\b(?:Column|mapped_column)\s*\(/.test(block.body);
     if (!isDjango && !isSqlAlchemy) continue;
 
     const table = tableMatch ? safeLabel(tableMatch[1]) : null;
@@ -1367,14 +1465,16 @@ function extractPythonModels(text, path) {
     }
 
     if (isDjango) {
-      const fieldPattern = /^\s*([A-Za-z_]\w*)\s*=\s*(models\.[A-Za-z_]\w*(?:Field)?)\s*\(/gm;
+      // Managers and other `models.*()` attributes are not fields.
+      const fieldPattern =
+        /^[ \t]*([A-Za-z_]\w*)\s*=\s*(models\.\w*(?:Field|ForeignKey|ForeignObject))\s*\(/gm;
       for (const match of block.body.matchAll(fieldPattern)) {
         const call = findCallArgsFrom(block.body, match.index + match[0].indexOf("models."));
         const argsText = call ? call.args : "";
         const name = safeLabel(match[1]);
         const type = match[2].split(".").pop() ?? null;
         if (name === null) continue;
-        const fieldLine = lineIndexOf(block.body, match.index) + classLine - 1;
+        const fieldLine = lineIndexOf(block.body, match.index) + classLine;
         const primary = /\bprimary_key\s*=\s*True\b/.test(argsText);
         const unique = /\bunique\s*=\s*True\b/.test(argsText);
         const indexed = /\bdb_index\s*=\s*True\b/.test(argsText);
@@ -1429,14 +1529,15 @@ function extractPythonModels(text, path) {
           match[2].includes("OneToOneField") ||
           match[2].includes("ManyToManyField")
         ) {
-          const targetMatch = argsText.trim().match(/^(?:['"]([^'"]+)['"]|([A-Za-z_]\w*))/);
-          const target = targetMatch ? safeLabel(targetMatch[1] ?? targetMatch[2]) : null;
+          const target = djangoTarget(argsText);
           const kind = match[2].includes("ManyToManyField")
             ? "many_to_many"
             : match[2].includes("OneToOneField")
               ? "one_to_one"
               : "foreign_key";
-          if (target !== null) {
+          if (target === null) {
+            diagnostics.push(diagnostic(path, "unverified", "UNRESOLVED", fieldLine));
+          } else {
             const signature = relationSignature(entity, target, kind);
             records.push(
               recordCandidate({
@@ -1476,7 +1577,7 @@ function sequelizeAttributes(text, startIndex) {
   if (open === -1) return null;
   const close = findMatching(text, "{", "}", open);
   if (close === -1) return null;
-  return { block: text.slice(open + 1, close), line: lineIndexOf(text, open) };
+  return { block: text.slice(open + 1, close), offset: open + 1 };
 }
 
 function extractJavascriptModels(text, path) {
@@ -1508,61 +1609,37 @@ function extractJavascriptModels(text, path) {
       }),
     );
     if (!attrs) continue;
-    for (const entry of attributeEntriesFromBlock(attrs.block)) {
-      const type = typeToken(entry.value) ?? "Unknown";
-      records.push(
-        recordCandidate({
-          category: "field",
-          dialect: "sequelize",
-          signature: fieldSignature(entity, entry.key),
-          details: { type, nullable: !/\ballowNull\s*:\s*false\b/.test(entry.value) },
-          path,
-          line: line + attrs.line,
-        }),
-      );
-      if (/\bprimaryKey\s*:\s*true\b/.test(entry.value)) {
-        records.push(
-          recordCandidate({
-            category: "key",
-            dialect: "sequelize",
-            signature: keySignature(entity, entry.key, "primary"),
-            details: { kind: "primary", columns: [entry.key] },
-            path,
-            line: line + attrs.line,
-          }),
-        );
-      }
-      if (/\bunique\s*:\s*true\b/.test(entry.value)) {
-        records.push(
-          recordCandidate({
-            category: "key",
-            dialect: "sequelize",
-            signature: keySignature(entity, entry.key, "unique"),
-            details: { kind: "unique", columns: [entry.key] },
-            path,
-            line: line + attrs.line,
-          }),
-        );
-      }
-    }
+    records.push(
+      ...sequelizeAttributeRecords(
+        entity,
+        attrs.block,
+        parenIndex + 1 + attrs.offset,
+        source,
+        path,
+      ),
+    );
   }
 
-  const initPattern = /\b\.init\s*\(/g;
+  const classes = [
+    ...source.matchAll(/\bclass\s+([A-Za-z_]\w*)(\s+extends\s+(?:[A-Za-z_]\w*\.)?Model\b)?/g),
+  ];
+  const initPattern = /\b([A-Za-z_]\w*)\.init\s*\(/g;
   for (const match of source.matchAll(initPattern)) {
-    const parenIndex = source.indexOf("(", match.index + match[0].length - 1);
+    const parenIndex = match.index + match[0].length - 1;
     const close = findMatching(source, "(", ")", parenIndex);
     if (close === -1) continue;
     const call = source.slice(parenIndex + 1, close);
-    const nameMatch = call.match(/^\s*\{/);
-    if (!nameMatch) continue;
+    if (!/^\s*\{/.test(call)) continue;
     const attrs = sequelizeAttributes(call, 0);
     if (!attrs) continue;
-    const classMatch = source
-      .slice(0, match.index)
-      .match(/(?:class|const)\s+([A-Za-z_]\w*)\s+extends\s+Model\s*$/m);
-    const entity = classMatch ? safeLabel(classMatch[1]) : null;
+    // `User.init` names its class; `super.init`/`this.init` use the enclosing one.
+    const receiver = match[1];
+    const owner =
+      receiver === "super" || receiver === "this"
+        ? classes.findLast((entry) => entry.index < match.index)
+        : classes.find((entry) => entry[1] === receiver && entry[2] !== undefined);
+    const entity = owner?.[2] === undefined ? null : safeLabel(owner[1]);
     if (entity === null) continue;
-    const line = lineIndexOf(source, match.index);
     records.push(
       recordCandidate({
         category: "entity",
@@ -1570,34 +1647,18 @@ function extractJavascriptModels(text, path) {
         signature: entitySignature(entity),
         details: { table: entity },
         path,
-        line,
+        line: lineIndexOf(source, match.index),
       }),
     );
-    for (const entry of attributeEntriesFromBlock(attrs.block)) {
-      const type = typeToken(entry.value) ?? "Unknown";
-      records.push(
-        recordCandidate({
-          category: "field",
-          dialect: "sequelize",
-          signature: fieldSignature(entity, entry.key),
-          details: { type, nullable: !/\ballowNull\s*:\s*false\b/.test(entry.value) },
-          path,
-          line: line + attrs.line,
-        }),
-      );
-      if (/\bprimaryKey\s*:\s*true\b/.test(entry.value)) {
-        records.push(
-          recordCandidate({
-            category: "key",
-            dialect: "sequelize",
-            signature: keySignature(entity, entry.key, "primary"),
-            details: { kind: "primary", columns: [entry.key] },
-            path,
-            line: line + attrs.line,
-          }),
-        );
-      }
-    }
+    records.push(
+      ...sequelizeAttributeRecords(
+        entity,
+        attrs.block,
+        parenIndex + 1 + attrs.offset,
+        source,
+        path,
+      ),
+    );
   }
 
   const associationPattern =
@@ -1725,7 +1786,7 @@ function extractRustModels(text, path) {
     if (table !== null) structTable.set(match[2], table);
   }
 
-  const tablePattern = /\btable!\s*\{\s*([A-Za-z0-9_]+)\s*\(\s*([^)]*)\)\s*\{([\s\S]*?)\}\s*\}/g;
+  const tablePattern = /\btable!\s*\{\s*([A-Za-z0-9_]+)\s*\(\s*([^)]*)\)\s*\{([\s\S]*?)\}\s*\}/dg;
   for (const match of source.matchAll(tablePattern)) {
     const entity = safeLabel(match[1]);
     if (entity === null) continue;
@@ -1740,10 +1801,14 @@ function extractRustModels(text, path) {
         line,
       }),
     );
-    const primaryColumns = match[2]
-      .split(",")
-      .map((entry) => safeLabel(entry.trim()))
-      .filter((entry) => entry !== null);
+    const primaryColumns = [
+      ...new Set(
+        match[2]
+          .split(",")
+          .map((entry) => safeLabel(entry.trim()))
+          .filter((entry) => entry !== null),
+      ),
+    ];
     if (primaryColumns.length > 0) {
       records.push(
         recordCandidate({
@@ -1757,7 +1822,8 @@ function extractRustModels(text, path) {
       );
     }
     const body = match[3];
-    for (const rawLine of body.split(/\r?\n/)) {
+    const bodyLine = lineIndexOf(source, match.indices[3][0]);
+    for (const [bodyIndex, rawLine] of body.split(/\r?\n/).entries()) {
       const trimmed = rawLine.trim();
       const columnMatch = trimmed.match(/^([A-Za-z0-9_]+)\s+->\s+([A-Za-z_][\w<>:]*)/);
       if (!columnMatch) continue;
@@ -1771,7 +1837,7 @@ function extractRustModels(text, path) {
           signature: fieldSignature(entity, name),
           details: { type, nullable: false },
           path,
-          line: lineIndexOf(body, body.indexOf(trimmed)) + line - 1,
+          line: bodyLine + bodyIndex,
         }),
       );
     }
