@@ -1,5 +1,7 @@
 "use strict";
 
+import { createHash } from "node:crypto";
+
 import {
   assertAnswerDoesNotOverwriteStatic,
   buildAnswer,
@@ -69,20 +71,34 @@ function requiredText(value, label, maxBytes = MAX_ANSWER_BYTES) {
   return value;
 }
 
-function nextId(seq, prefix) {
-  return `${prefix}-${String(seq).padStart(4, "0")}`;
+// Question ids follow the subject, not its position, so a replayed answers file
+// cannot be re-targeted when the repository gains or loses a directory.
+function stableQuestionId(prefix, subject) {
+  return `${prefix}-${createHash("sha256").update(subject, "utf8").digest("hex").slice(0, 12)}`;
+}
+
+function ambiguousTermDirs(term) {
+  return [...new Set(term.locations.map((l) => l.split("/").slice(0, -1).join("/")))];
+}
+
+// How many questions deriveQuestions left out to stay within MAX_QUESTIONS.
+export function countOmittedQuestions(synthesis, questions) {
+  const terms = synthesis.terms.filter((t) => t.ambiguous);
+  const ambiguousDirs = new Set(terms.flatMap(ambiguousTermDirs));
+  const boundaries = synthesis.capabilities.filter((c) => ambiguousDirs.has(c.dir)).length;
+  return terms.length + boundaries + synthesis.capabilities.length - questions.length;
 }
 
 export function deriveQuestions(synthesis) {
   const questions = [];
-  let n = 0;
   const ambiguousDirs = new Set();
   const termQuestionIds = [];
   for (const term of synthesis.terms.filter((t) => t.ambiguous)) {
-    const dirs = [...new Set(term.locations.map((l) => l.split("/").slice(0, -1).join("/")))];
+    if (questions.length >= MAX_QUESTIONS) break;
+    const dirs = ambiguousTermDirs(term);
     dirs.forEach((d) => ambiguousDirs.add(d));
     const question = buildQuestion({
-      id: nextId((n += 1), "q-term"),
+      id: stableQuestionId("q-term", term.term),
       subject: term.term,
       text: `The name "${term.term}" appears in ${dirs.join(" and ")} with potentially different meanings. Which meaning is authoritative, or are these genuinely different concepts?`,
       dependsOn: [],
@@ -94,7 +110,7 @@ export function deriveQuestions(synthesis) {
     if (!ambiguousDirs.has(cap.dir)) continue;
     questions.push(
       buildQuestion({
-        id: nextId((n += 1), "q-boundary"),
+        id: stableQuestionId("q-boundary", cap.dir),
         subject: cap.dir,
         text: `Given the terminology above, is ${cap.dir} a distinct bounded context or part of another context?`,
         dependsOn: [...termQuestionIds],
@@ -104,16 +120,16 @@ export function deriveQuestions(synthesis) {
   for (const cap of synthesis.capabilities) {
     questions.push(
       buildQuestion({
-        id: nextId((n += 1), "q-owner"),
+        id: stableQuestionId("q-owner", cap.dir),
         subject: cap.dir,
         text: `Which team owns ${cap.dir}, and is its business outcome core, supporting, or generic to the product?`,
         dependsOn: [],
       }),
     );
   }
-  if (questions.length > MAX_QUESTIONS)
-    throw new ContractError("clarification question count exceeds limit");
-  return serializePrivacy(questions, { maxCollectionItems: MAX_QUESTIONS });
+  return serializePrivacy(questions.slice(0, MAX_QUESTIONS), {
+    maxCollectionItems: MAX_QUESTIONS,
+  });
 }
 
 export function applyQuestionFile(questions, fileData, existingClaims, evidencePathHint) {

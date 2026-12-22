@@ -1,7 +1,7 @@
 "use strict";
 
 import { GRAPH_FORMAT, REPORT_FORMAT, buildReportEnvelope } from "./contracts.mjs";
-import { serializePrivacy } from "./redact.mjs";
+import { serializeArtifact, serializePrivacy } from "./redact.mjs";
 
 const SECTION_ORDER = [
   ["Capabilities", renderCapabilities],
@@ -115,13 +115,29 @@ function renderSeams(_extraction, synthesis, clarification) {
   return items.length > 0 ? items.join("\n") : "No seams identified.";
 }
 
+function describeNorms(norms) {
+  if (norms.authoritative) return "loaded as authoritative csm-norms/1 JSON";
+  if (norms.loaded)
+    return norms.authentic
+      ? "loaded as authentic scan output"
+      : "loaded but UNTRUSTED (no csm-scan markers)";
+  if (norms.code) return `present but rejected (${norms.code})`;
+  return "not present";
+}
+
 function renderCoverage(extraction, _synthesis, clarification) {
   const caps = extraction.caps;
   const answerCount = clarification?.answerCount ?? clarification?.answers?.length ?? 0;
   return [
     `Scan coverage: ${caps.filesScanned} files / ${caps.bytesScanned} bytes under caps maxFiles=${caps.maxFiles}, maxBytes=${caps.maxBytes}${caps.truncatedByFiles || caps.truncatedByBytes ? " — TRUNCATED, coverage unverified" : " — complete within bounds"}.`,
-    `NORMS.md: ${extraction.norms.loaded ? (extraction.norms.authentic ? "loaded as authentic scan output" : "loaded but UNTRUSTED (no csm-scan markers)") : "not present"}.`,
+    `NORMS.md: ${describeNorms(extraction.norms)}.`,
     `User answers applied: ${answerCount}; unresolved gaps: ${clarification?.gaps?.length ?? 0}.`,
+    ...(clarification?.rejected?.length > 0
+      ? [`User answers rejected: ${clarification.rejected.length}.`]
+      : []),
+    ...(clarification?.omittedQuestions > 0
+      ? [`${clarification.omittedQuestions} clarification question(s) omitted over the limit.`]
+      : []),
   ].join("\n");
 }
 
@@ -174,7 +190,7 @@ function typedSection({ id, kind, heading, summary, claims, data }) {
     heading,
     summary,
     findings: claims.map(findingForClaim).toSorted((a, b) => a.id.localeCompare(b.id)),
-    data: serializePrivacy(data),
+    data: serializeArtifact(data),
   };
 }
 
@@ -186,12 +202,12 @@ export function buildReportEnvelopeObject({
   synthesis,
   clarification,
 }) {
-  const graphClaims = [
+  const graphClaims = serializeArtifact([
     ...extraction.claims,
     ...synthesis.claims,
     ...(clarification?.claims ?? []),
     ...(clarification?.gaps ?? []),
-  ];
+  ]);
   const byKind = (kind) => graphClaims.filter((claim) => claim.claimKind === kind);
   const report = buildReportEnvelope({ runId, generatedAt, title: "DDD repository analysis" });
   report.repository = { name: serializePrivacy(repoName) };
@@ -209,7 +225,7 @@ export function buildReportEnvelopeObject({
       kind: "context_hypotheses",
       heading: "Context hypotheses",
       summary: "Bounded-context candidates remain hypotheses and require validation.",
-      claims: byKind("context_hypothesis"),
+      claims: [...byKind("context_hypothesis"), ...byKind("relationship")],
       data: { hypotheses: synthesis.contextHypotheses, relationships: synthesis.edges },
     }),
     typedSection({
@@ -233,13 +249,16 @@ export function buildReportEnvelopeObject({
       kind: "coverage",
       heading: "Coverage and open questions",
       summary: "Bounded scan coverage and unresolved questions are explicitly disclosed.",
-      claims: [...byKind("workflow"), ...byKind("invariant"), ...(clarification?.gaps ?? [])],
+      // Gaps are invariant claims; user answers are ownership claims.
+      claims: [...byKind("workflow"), ...byKind("invariant"), ...byKind("ownership")],
       data: {
         caps: extraction.caps,
         norms: extraction.norms,
         questions: clarification?.questions ?? [],
         answers: clarification?.answers ?? [],
         gaps: clarification?.gaps ?? [],
+        rejectedAnswers: clarification?.rejected ?? [],
+        omittedQuestions: clarification?.omittedQuestions ?? 0,
       },
     }),
   ];
@@ -263,9 +282,9 @@ export function buildGraphEnvelopeObject({
   if (clarification?.claims) claims.push(...clarification.claims);
   if (clarification?.evidence) evidence.push(...clarification.evidence);
   if (clarification?.gaps) claims.push(...clarification.gaps);
-  const nodes = serializePrivacy(synthesis.nodes);
-  const edges = serializePrivacy(synthesis.edges);
-  const answers = serializePrivacy(
+  const nodes = serializeArtifact(synthesis.nodes);
+  const edges = serializeArtifact(synthesis.edges);
+  const answers = serializeArtifact(
     (clarification?.answers ?? []).map((a) => ({
       questionId: a.questionId,
       subject: a.subject,
@@ -279,9 +298,9 @@ export function buildGraphEnvelopeObject({
     generatedAt,
     nodes,
     edges,
-    claims: serializePrivacy(claims),
-    evidence: serializePrivacy(evidence),
-    questions: serializePrivacy(clarification?.questions ?? []),
+    claims: serializeArtifact(claims),
+    evidence: serializeArtifact(evidence),
+    questions: serializeArtifact(clarification?.questions ?? []),
     answers,
   };
 }

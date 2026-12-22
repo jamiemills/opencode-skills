@@ -1,7 +1,21 @@
 "use strict";
 
-import { dirname, join, normalize } from "node:path";
+import { posix } from "node:path";
 import { buildClaim, buildEvidence, makeEvidenceId } from "./contracts.mjs";
+import { redactText } from "./redact.mjs";
+
+const CODE_RE = /\.(mjs|js|ts|py|go)$/;
+const MODULE_SUFFIXES = [
+  "",
+  ".mjs",
+  ".js",
+  ".ts",
+  ".cjs",
+  "/index.mjs",
+  "/index.js",
+  "/index.ts",
+  "/index.cjs",
+];
 
 function parentDir(path) {
   return path.includes("/") ? path.split("/").slice(0, -1).join("/") : ".";
@@ -10,7 +24,7 @@ function parentDir(path) {
 function topDirs(files) {
   const counts = new Map();
   for (const file of files) {
-    if (!/\.(mjs|js|ts|py|go)$/.test(file)) continue;
+    if (!CODE_RE.test(file)) continue;
     const dir = file.includes("/") ? file.split("/").slice(0, -1).join("/") : ".";
     if (dir === "." || dir.startsWith(".github")) continue;
     counts.set(dir, (counts.get(dir) ?? 0) + 1);
@@ -19,7 +33,37 @@ function topDirs(files) {
 }
 
 function representativeFile(files, dir) {
-  return files.find((f) => f.startsWith(`${dir}/`) && /\.(mjs|js|ts|py|go)$/.test(f)) ?? null;
+  return files.find((f) => f.startsWith(`${dir}/`) && CODE_RE.test(f)) ?? null;
+}
+
+// Map an import specifier to the repository file it names, or null. A match on
+// the file name alone is not enough: "node/path" is not util/path.mjs.
+function resolveImport(fileSet, goModules, fromPath, spec) {
+  const fromDir = posix.dirname(fromPath);
+  const first = (candidates) => candidates.find((c) => fileSet.has(c)) ?? null;
+  if (fromPath.endsWith(".py")) {
+    const [, dots, name] = /^(\.*)(.*)$/.exec(spec);
+    const module = name.replaceAll(".", "/");
+    const bases = dots
+      ? [posix.join(fromDir, "../".repeat(dots.length - 1), module)]
+      : [module, posix.join(fromDir, module)];
+    return first(bases.flatMap((base) => [`${base}.py`, posix.join(base, "__init__.py")]));
+  }
+  if (fromPath.endsWith(".go")) {
+    // Without a go.mod module prefix, "encoding/json" would name a local json/.
+    for (const { dir: moduleDir, module } of goModules) {
+      if (!spec.startsWith(`${module}/`)) continue;
+      const target = posix.join(moduleDir, spec.slice(module.length + 1));
+      for (const file of fileSet)
+        if (file.endsWith(".go") && posix.dirname(file) === target) return file;
+    }
+    return null;
+  }
+  // A bare specifier names a builtin or a package, not a repository path.
+  if (!spec.startsWith(".")) return null;
+  const base = posix.join(fromDir, spec);
+  const typescript = base.replace(/\.([cm]?)js$/, ".$1ts");
+  return first([...MODULE_SUFFIXES.map((suffix) => `${base}${suffix}`), typescript]);
 }
 
 export function synthesize(extraction) {
@@ -53,31 +97,38 @@ export function synthesize(extraction) {
     return claim;
   };
   const dirs = topDirs(files);
+  const dirSet = new Set(dirs);
+  const fileSet = new Set(files);
   const importsByDir = new Map();
+  const consumersByTarget = new Map();
+  const seenImports = new Set();
   for (const consumer of inventory.consumers) {
+    // Imports quoted in prose or data files are not dependencies.
+    if (!CODE_RE.test(consumer.path)) continue;
+    const targetFile = resolveImport(fileSet, inventory.goModules, consumer.path, consumer.key);
+    if (!targetFile || targetFile === consumer.path) continue;
+    const seen = `${consumer.path}\u0000${targetFile}`;
+    if (seenImports.has(seen)) continue;
+    seenImports.add(seen);
+    const sites = consumersByTarget.get(targetFile) ?? [];
+    sites.push(consumer);
+    consumersByTarget.set(targetFile, sites);
     const fromDir = parentDir(consumer.path);
-    if (fromDir === ".") continue;
-    const raw = consumer.key;
-    let targetFile = null;
-    if (raw.startsWith(".")) {
-      const resolved = normalize(join(dirname(consumer.path), raw));
-      targetFile =
-        files.find(
-          (f) =>
-            f === resolved ||
-            f === `${resolved}.mjs` ||
-            f === `${resolved}.js` ||
-            f === `${resolved}.ts`,
-        ) ?? null;
-    } else {
-      const stem = raw.split("/").pop();
-      targetFile = files.find((f) => fileStem(f) === stem) ?? null;
-    }
-    if (!targetFile) continue;
     const targetDir = parentDir(targetFile);
-    if (!targetDir || targetDir === "." || targetDir === fromDir) continue;
+    if (!dirSet.has(fromDir) || !dirSet.has(targetDir) || targetDir === fromDir) continue;
     const key = `${fromDir}->${targetDir}`;
     importsByDir.set(key, (importsByDir.get(key) ?? 0) + 1);
+  }
+
+  // "lib/a" and "lib-a" flatten to the same id, as can two redacted names.
+  const nodeIds = new Map();
+  const usedNodeIds = new Set();
+  for (const dir of dirs) {
+    const base = redactText(`node-${dir.replaceAll("/", "-")}`);
+    let nodeId = base;
+    for (let n = 2; usedNodeIds.has(nodeId); n += 1) nodeId = `${base}-${n}`;
+    usedNodeIds.add(nodeId);
+    nodeIds.set(dir, nodeId);
   }
 
   for (const dir of dirs) {
@@ -140,7 +191,7 @@ export function synthesize(extraction) {
       claimId: capClaim.id,
       hypothesisId: hypothesis.id,
     });
-    out.nodes.push({ id: `node-${dir.replaceAll("/", "-")}`, kind: "capability", label: dir });
+    out.nodes.push({ id: nodeIds.get(dir), kind: "capability", label: dir });
     out.contextHypotheses.push(hypothesis);
   }
 
@@ -167,8 +218,8 @@ export function synthesize(extraction) {
       ],
     );
     out.edges.push({
-      source: `node-${from.replaceAll("/", "-")}`,
-      target: `node-${to.replaceAll("/", "-")}`,
+      source: nodeIds.get(from),
+      target: nodeIds.get(to),
       relation,
     });
     out.workflows.push(edgeClaim);
@@ -210,14 +261,7 @@ export function synthesize(extraction) {
   }
 
   for (const decl of inventory.declarations) {
-    const consumers = inventory.consumers.filter(
-      (c) =>
-        c.key.endsWith(decl.name) ||
-        c.key
-          .split("/")
-          .pop()
-          ?.replace(/\.\w*$/, "") === fileStem(decl.path),
-    );
+    const consumers = consumersByTarget.get(decl.path) ?? [];
     if (consumers.length === 0) continue;
     const seam = {
       id: id("seam"),

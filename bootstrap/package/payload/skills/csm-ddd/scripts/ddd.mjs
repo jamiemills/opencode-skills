@@ -15,6 +15,7 @@ import {
   validateReport,
   validateReportEnvelope,
 } from "../lib/ddd/validate.mjs";
+import { redactText } from "../lib/ddd/redact.mjs";
 
 function usage(stream = process.stderr) {
   stream.write(
@@ -27,6 +28,8 @@ function usage(stream = process.stderr) {
       "  --out-report PATH      absolute JSON report path inside ROOT (default: ROOT/.agents/ddd/<date>-<slug>-<runId>-ddd-report.json)",
       "  --out-graph PATH       absolute graph path inside ROOT (default: ROOT/.agents/ddd/<date>-<slug>-<runId>-ddd-graph.json)",
       "  --question-file PATH   JSON file with an answers array for deterministic replay",
+      "  --recover-abandoned-lock",
+      "                         archive publication locks left by a writer that is no longer running",
       "  --non-interactive      never prompt; unresolved questions become disclosed gaps",
       "  --fail-on-gaps         exit 3 when unresolved gaps remain (default: disclose and exit 0)",
       "  --max-files N          bounded scan cap",
@@ -45,6 +48,7 @@ async function main(argv) {
     questionFilePath: null,
     nonInteractive: false,
     failOnGaps: false,
+    recoverAbandonedLock: false,
     limits: {},
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -69,6 +73,9 @@ async function main(argv) {
       case "-h":
         usage(process.stdout);
         return 0;
+      case "--recover-abandoned-lock":
+        opts.recoverAbandonedLock = true;
+        break;
       case "--non-interactive":
         opts.nonInteractive = true;
         break;
@@ -105,11 +112,14 @@ async function main(argv) {
     analysis,
     opts.outReport ?? defaults.outReport,
     opts.outGraph ?? defaults.outGraph,
+    { recoverAbandonedLock: opts.recoverAbandonedLock },
   );
   if (!published.ok) {
     for (const line of published.errors) process.stderr.write(`${line}\n`);
     process.stderr.write(
-      `pre-write schema validation failed (${published.kind}); no artifacts written\n`,
+      published.kind === "publication"
+        ? "publication failed; no valid new pair is available (diagnostic files may remain in the output directory)\n"
+        : `pre-write schema validation failed (${published.kind}); no artifacts written\n`,
     );
     return 1;
   }
@@ -133,6 +143,13 @@ async function main(argv) {
   process.stdout.write(
     `report: ${paths.outReport}\ngraph: ${paths.outGraph}\nrunId: ${analysis.runId}\n`,
   );
+  const { rejected, omittedQuestions } = analysis.clarification;
+  if (rejected.length > 0) {
+    const list = rejected.map((r) => `${redactText(r.questionId)} (${r.reason})`).join(", ");
+    process.stderr.write(`${rejected.length} answer(s) rejected: ${list}\n`);
+  }
+  if (omittedQuestions > 0)
+    process.stderr.write(`${omittedQuestions} clarification question(s) omitted over the limit\n`);
   if (analysis.gaps.length > 0) {
     process.stderr.write(
       `${analysis.gaps.length} unresolved question(s) recorded as unverified gaps in the artifacts\n`,
@@ -142,7 +159,7 @@ async function main(argv) {
   return 0;
 }
 
-export async function publishArtifacts(analysis, outReport, outGraph) {
+export async function publishArtifacts(analysis, outReport, outGraph, options = {}) {
   const graphCheck = await validateGraph(analysis.graphObject);
   if (!graphCheck.ok) return { ok: false, kind: "graph", errors: graphCheck.errors };
   const reportCheck = await validateReport(analysis.reportObject);
@@ -159,7 +176,7 @@ export async function publishArtifacts(analysis, outReport, outGraph) {
   }
   let paths;
   try {
-    paths = await writeArtifacts(analysis, outReport, outGraph);
+    paths = await writeArtifacts(analysis, outReport, outGraph, options);
   } catch (error) {
     return { ok: false, kind: "publication", errors: [error.message] };
   }

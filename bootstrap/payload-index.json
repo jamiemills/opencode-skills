@@ -48,8 +48,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/SKILL.md",
-        "sha256": "10fa027731937386051dc294141a233700ea298c66b4232f8182fb98ec433bac",
-        "bytes": 12431,
+        "sha256": "dff6ba13074680dbd4c1f6b3684899e348f39f9cd8005c9cb5ce8c774ea864a9",
+        "bytes": 13443,
         "mode": "0644"
       },
       {
@@ -542,50 +542,50 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/clarify.mjs",
-        "sha256": "0dbfe1e8f9b8f3c20a45c1a108af7069099d1edae22bbc9e8e986ab3987702cd",
-        "bytes": 7996,
+        "sha256": "35a779c4c0f031407a8f94f3557902ea910ccd8e3155d74323e1a595c62ce7bd",
+        "bytes": 8752,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/contracts.mjs",
-        "sha256": "8f3b4c9ff0aea5675e03178d43b36de38746743678675556a80a3df8ae902217",
-        "bytes": 9464,
+        "sha256": "2efb59413979f06061c6e9b5a8e4dbe814a2b53d32823c3e1be4dc31c95bc29b",
+        "bytes": 9934,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/extract.mjs",
-        "sha256": "1e3a12e92abb2bef2fbc8c4ca5cdb7982769569d13acc59c7c063d4f5540b635",
-        "bytes": 17572,
+        "sha256": "5188df2786bdfb0701a511295c7f01bdb0f7229c6211251f408fd134fdee771b",
+        "bytes": 18093,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/git.mjs",
-        "sha256": "842f204104b922c68da0ae39f6a1d66b3f4af081c4dcf196c8295581f2f28bc3",
-        "bytes": 3215,
+        "sha256": "b0bf2dd777baa3d3098808f3c21130e4f330fadf2e0a2ad837273374e77e80e4",
+        "bytes": 5029,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/pipeline.mjs",
-        "sha256": "a414a49dfa79181ade7be3e6e1fcb4b3b57bc0267a987a1c25ef19313e9e0ceb",
-        "bytes": 21570,
+        "sha256": "dbb9aacdeff84b4d637f1e98417d6173a6f93e381939cfb218c91bc93744168e",
+        "bytes": 25159,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "f06338e4b8434aaf0a8f89d82854456b7004abf8488133a88f4f130e24699720",
-        "bytes": 3076,
+        "sha256": "065ca0a89ce84f7ce3ce5ba5a31e6d23e3bb7a7dd2772056f8274514f75b1f1e",
+        "bytes": 5393,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/render.mjs",
-        "sha256": "505ce882d63fc6486769b85d184723b5a32d34950fdf5255a1a30821a16e734a",
-        "bytes": 9960,
+        "sha256": "fc57ac09159a206a8c9d0366ffcf0383a929275ebab9c1facc1f3f6bcd3fc12a",
+        "bytes": 10722,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/synthesize.mjs",
-        "sha256": "9a53eeb2cd8b3705577b9c518cb490c6d18206051e5d0eb78ccbb4b44ba381c4",
-        "bytes": 9911,
+        "sha256": "e5ccfaba766117be007c95f2381b179197b80db6eb508a12e525cea05d4b1016",
+        "bytes": 11834,
         "mode": "0644"
       },
       {
@@ -632,8 +632,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/scripts/ddd.mjs",
-        "sha256": "b3d292aa6bb9fb4b0469c1cb7f30aab7c70e1fc6b6166ba0949a433b7157bf06",
-        "bytes": 6512,
+        "sha256": "d84d3bbbc662c9404addbf20aaae4150f1693410c7e8250826464231b40df543",
+        "bytes": 7472,
         "mode": "0644"
       },
       {
@@ -788,7 +788,7 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/capabilities.json",
-        "sha256": "ce48a2f93f3d1b064165e0817885bedad229e69ffde736a5e03cefad1a5ca252",
+        "sha256": "152861b8818d676a762275a1989235277f38d3eb9fe70ddf9f3b6e12d67a258c",
         "bytes": 26286,
         "mode": "0644"
       },

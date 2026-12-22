@@ -2,7 +2,7 @@
 
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { O_NOFOLLOW, O_RDONLY } from "node:constants";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { buildClaim, buildEvidence } from "./contracts.mjs";
 import { redactEvidenceRecords, redactText } from "./redact.mjs";
 import * as gitProbe from "./git.mjs";
@@ -26,7 +26,7 @@ export class ExtractLimits extends Error {
 async function walkFiles(root, limits, state) {
   const entries = await readdir(root, { withFileTypes: true });
   for (const entry of entries) {
-    if (state.files.length >= limits.maxFiles) return;
+    if (state.files.length >= limits.maxFiles || state.truncatedByBytes) return;
     const full = join(root, entry.name);
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
@@ -45,10 +45,13 @@ async function walkFiles(root, limits, state) {
       state.skippedOversizeFiles += 1;
       continue;
     }
+    if (state.bytes + info.size > limits.maxBytes) {
+      state.truncatedByBytes = true;
+      return;
+    }
     state.bytes += info.size;
     state.files.push(full);
     state.identities.set(full, { dev: info.dev, ino: info.ino, size: info.size });
-    if (state.bytes >= limits.maxBytes || state.files.length >= limits.maxFiles) return;
   }
 }
 
@@ -308,10 +311,16 @@ export async function extractRepository(options = {}) {
   const root = options.root;
   if (!root || typeof root !== "string") throw new ExtractLimits("root is required");
   const limits = { ...DEFAULT_LIMITS, ...options.limits };
-  const state = { files: [], identities: new Map(), bytes: 0, skippedOversizeFiles: 0 };
+  const state = {
+    files: [],
+    identities: new Map(),
+    bytes: 0,
+    skippedOversizeFiles: 0,
+    truncatedByBytes: false,
+  };
   await walkFiles(root, limits, state);
   const truncatedByFiles = state.files.length >= limits.maxFiles;
-  const truncatedByBytes = state.bytes >= limits.maxBytes;
+  const { truncatedByBytes } = state;
 
   const inventory = {
     declarations: [],
@@ -323,6 +332,7 @@ export async function extractRepository(options = {}) {
     dataSignals: [],
     integrationSignals: [],
     ownershipHints: [],
+    goModules: [],
   };
   const evidence = [];
   const claims = [];
@@ -368,6 +378,10 @@ export async function extractRepository(options = {}) {
       } catch {
         /* unparseable package.json is not fatal */
       }
+    }
+    if (base === "go.mod") {
+      const module = /^module\s+"?([^\s"]+)/m.exec(text)?.[1];
+      if (module) inventory.goModules.push({ dir: posix.dirname(rel), module });
     }
     if (base === "Makefile") {
       for (const m of text.matchAll(/^([a-zA-Z][\w-]*):(?:[^=]|$)/gm))
@@ -428,7 +442,7 @@ export async function extractRepository(options = {}) {
   if (await gitProbe.isGitRepository(root)) {
     try {
       const summary = await gitProbe.authorshipSummary(root);
-      const pairs = await gitProbe.coChangePairs(root);
+      const { pairs, skippedBulkCommits } = await gitProbe.coChangeSummary(root);
       const count = await gitProbe.commitCount(root);
       const head = await gitProbe.headCommit(root);
       const gid = makeClaim("git-history", {
@@ -437,7 +451,11 @@ export async function extractRepository(options = {}) {
         subject: "git-history",
         basis: "git_history",
         confidence: "medium",
-        note: `${count} commits, ${summary.authors} authors (aggregate only), ${pairs.length} co-change pairs`,
+        note: `${count} commits, ${summary.authors} authors (aggregate only), ${pairs.length} co-change pairs${
+          skippedBulkCommits > 0
+            ? `; ${skippedBulkCommits} commit(s) over ${gitProbe.GIT_LIMITS.maxFilesPerCommit} files excluded from co-change`
+            : ""
+        }`,
       });
       const gev = buildEvidence({
         claimId: gid,
@@ -454,6 +472,7 @@ export async function extractRepository(options = {}) {
         commitCount: count,
         authorship: summary,
         coChangePairs: pairs,
+        skippedBulkCommits,
       };
     } catch (error) {
       git = {

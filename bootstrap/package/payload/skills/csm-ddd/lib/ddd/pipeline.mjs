@@ -6,6 +6,7 @@ import { extractRepository } from "./extract.mjs";
 import { synthesize } from "./synthesize.mjs";
 import {
   applyQuestionFile,
+  countOmittedQuestions,
   deriveQuestions,
   MAX_QUESTION_FILE_BYTES,
   nonInteractiveGaps,
@@ -97,6 +98,7 @@ export async function analyzeRepository(options = {}) {
     evidence: answerEvidence,
     gaps,
     rejected: rejectedRecords,
+    omittedQuestions: countOmittedQuestions(synthesis, questions),
     answerCount: appliedRecords.length,
   };
 
@@ -141,6 +143,9 @@ export async function analyzeRepository(options = {}) {
     );
   }
   assertReportContract(reportObject, graphObject);
+  const references = validateGraphReferences(graphObject);
+  if (!references.ok)
+    throw new Error(`DDD producer generated dangling references: ${references.errors.join("; ")}`);
   return {
     runId,
     rootPath: resolve(root),
@@ -173,6 +178,13 @@ export function defaultArtifactPaths(root, runId = "current") {
   };
 }
 
+// Snapshot of a pair's pointer, kept when a later pair in the same directory
+// takes over the directory pointer.
+function pairPointerPath(reportDir, report, graph) {
+  const key = sha256(`${report}\u0000${graph}`).slice(0, 24);
+  return join(reportDir, `.ddd-publication.pair-${key}.json`);
+}
+
 export function publicationPaths(outReport, outGraph) {
   const reportDir = dirname(outReport);
   return {
@@ -180,6 +192,7 @@ export function publicationPaths(outReport, outGraph) {
     lock: join(reportDir, ".ddd-publication.lock"),
     recoveryLock: join(reportDir, ".ddd-publication.recovery.lock"),
     generationRoot: join(reportDir, ".ddd-generations"),
+    pairPointer: pairPointerPath(reportDir, basename(outReport), basename(outGraph)),
     outReport,
     outGraph,
   };
@@ -244,6 +257,63 @@ async function readJson(file) {
   return readDurableJson(file);
 }
 
+async function preserveDisplacedPointer(paths) {
+  const current = await readJson(paths.pointer).catch(() => null);
+  if (
+    current?.format !== "csm-ddd-publication-pointer/1" ||
+    typeof current.report !== "string" ||
+    typeof current.graph !== "string"
+  )
+    return;
+  const reportDir = dirname(paths.pointer);
+  await atomicWrite(
+    pairPointerPath(reportDir, current.report, current.graph),
+    `${JSON.stringify(current, null, 2)}\n`,
+    { root: reportDir },
+  );
+}
+
+function isRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+
+// A lock is abandoned only if it is old enough and its writer is not running.
+function isAbandoned(record, createdAt, staleLockMs) {
+  const age = Date.now() - Date.parse(createdAt);
+  return Boolean(record) && age >= (staleLockMs ?? 60_000) && !isRunning(record.pid);
+}
+
+// A writer that crashed leaves its recovery lock as well, which would otherwise
+// block every later attempt to recover the publication lock.
+async function archiveAbandonedRecoveryLock(paths, options) {
+  const { link, lstat, rename, rm } = await import("node:fs/promises");
+  const record = await readJson(paths.recoveryLock).catch(() => null);
+  // Anything without an owner token is malformed: refused and retained.
+  if (typeof record?.token !== "string") return false;
+  // Older recovery locks carry no timestamp; their file time stands in.
+  const createdAt = record.createdAt ?? (await lstat(paths.recoveryLock)).mtime.toISOString();
+  if (!isAbandoned(record, createdAt, options.staleLockMs)) return false;
+  const owner = await readJson(paths.lock).catch(() => null);
+  if (owner && !isAbandoned(owner, owner.createdAt, options.staleLockMs)) return false;
+  const candidate = `${paths.recoveryLock}.stale-candidate-${randomUUID()}`;
+  await rename(paths.recoveryLock, candidate);
+  const claimed = await readJson(candidate).catch(() => null);
+  if (claimed?.token !== record.token) {
+    // Another writer replaced it meanwhile: put theirs back without clobbering.
+    await link(candidate, paths.recoveryLock);
+    await rm(candidate, { force: true });
+    return false;
+  }
+  await rename(candidate, `${paths.recoveryLock}.abandoned-${Date.now()}-${randomUUID()}`);
+  return true;
+}
+
 export async function readPublishedPair(outReport, outGraph, root = null) {
   const { lstat } = await import("node:fs/promises");
   const paths = publicationPaths(outReport, outGraph);
@@ -256,7 +326,11 @@ export async function readPublishedPair(outReport, outGraph, root = null) {
     const pointerInfo = await lstat(paths.pointer);
     if (pointerInfo.isSymbolicLink() || !pointerInfo.isFile())
       return fail("publication pointer must be a regular file");
-    const pointer = await readJson(paths.pointer);
+    let pointer = await readJson(paths.pointer);
+    if (pointer.report !== basename(outReport) || pointer.graph !== basename(outGraph)) {
+      const info = await lstat(paths.pairPointer).catch(() => null);
+      if (info?.isFile()) pointer = await readJson(paths.pairPointer);
+    }
     if (pointer.format !== "csm-ddd-publication-pointer/1")
       return fail("publication pointer has an unsupported format");
     if (pointer.report !== basename(outReport) || pointer.graph !== basename(outGraph))
@@ -378,10 +452,18 @@ export async function writeArtifacts(analysis, outReport, outGraph, options = {}
   let lockStat;
   try {
     const { open } = await import("node:fs/promises");
-    recoveryHandle = await open(paths.recoveryLock, "wx");
+    recoveryHandle = await open(paths.recoveryLock, "wx").catch(async (error) => {
+      if (
+        error.code === "EEXIST" &&
+        options.recoverAbandonedLock &&
+        (await archiveAbandonedRecoveryLock(paths, options))
+      )
+        return open(paths.recoveryLock, "wx");
+      throw error;
+    });
     recoveryStat = await lstat(paths.recoveryLock);
     await recoveryHandle.writeFile(
-      `${JSON.stringify({ format: "csm-ddd-recovery-lock/1", token })}\n`,
+      `${JSON.stringify({ format: "csm-ddd-recovery-lock/1", token, pid: process.pid, createdAt: new Date().toISOString() })}\n`,
     );
     lockHandle = await open(paths.lock, "wx");
     lockStat = await lstat(paths.lock);
@@ -397,8 +479,7 @@ export async function writeArtifacts(analysis, outReport, outGraph, options = {}
     }
     if (error.code === "EEXIST" && hadRecoveryHandle && options.recoverAbandonedLock) {
       const lock = await readJson(paths.lock).catch(() => null);
-      const age = lock?.createdAt ? Date.now() - Date.parse(lock.createdAt) : 0;
-      if (lock && age >= (options.staleLockMs ?? 60_000)) {
+      if (isAbandoned(lock, lock?.createdAt, options.staleLockMs)) {
         await options.beforeStaleLockRecheck?.(lock);
         const candidate = `${paths.lock}.stale-candidate-${randomUUID()}`;
         try {
@@ -440,9 +521,10 @@ export async function writeArtifacts(analysis, outReport, outGraph, options = {}
         });
       }
     }
-    throw new Error(`DDD publication lock is owned by another or abandoned writer: ${paths.lock}`, {
-      cause: error,
-    });
+    throw new Error(
+      `DDD publication lock is owned by another or abandoned writer: ${paths.lock} (if no writer is running, rerun with --recover-abandoned-lock)`,
+      { cause: error },
+    );
   }
   const generation = join(paths.generationRoot, `${analysis.runId}-${token}`);
   const stagedReport = join(generation, "report.artifact");
@@ -534,6 +616,7 @@ export async function writeArtifacts(analysis, outReport, outGraph, options = {}
       reportSha256: pairManifest.reportSha256,
       graphSha256: pairManifest.graphSha256,
     };
+    await preserveDisplacedPointer(paths);
     await atomicWrite(paths.pointer, `${JSON.stringify(pointer, null, 2)}\n`, { root: reportDir });
     return {
       outReport,

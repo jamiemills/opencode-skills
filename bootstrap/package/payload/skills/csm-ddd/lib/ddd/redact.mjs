@@ -2,7 +2,17 @@
 
 import { SECRET_TOKEN_FAMILIES, spanMatcher } from "./token-families.mjs";
 
-const ABSOLUTE_PATH_RE = /(?:[A-Za-z]:\\[^\s"'`,;)\]]+|(?<![A-Za-z0-9/])\/(?!\/)[^\s"'`,;)\]]+)/g;
+// A slash preceded by a path-segment character (or by an earlier redaction
+// marker) continues a relative path; it does not start an absolute one.
+const PATH_START_RE = /(?:[A-Za-z]:\\|(?<![\p{L}\p{N}/_.\-)\]+@%]|<redacted-[a-z]+>)\/(?!\/))/u;
+// Well-known absolute roots are redacted after any punctuation or non-ASCII
+// letter too ("-d @/home/..."). Apart from /Users, "./" and "../" stay relative.
+const ROOTED_PATH_RE =
+  /(?<![A-Za-z0-9/])(?:\/Users\/|(?<!(?<![\p{L}\p{N}_.-])\.{1,2})\/(?:home|root|private|tmp|var|etc|opt|usr|Volumes|mnt|srv|data|workspaces?|Library|Applications)\/)/u;
+const ABSOLUTE_PATH_RE = new RegExp(
+  `(?:${PATH_START_RE.source}[^\\s"'\`,;)\\]]+|${ROOTED_PATH_RE.source}[^\\s"'\`,;)\\]]*)`,
+  "gu",
+);
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const SECRET_TOKEN_RE =
   /(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
@@ -10,6 +20,17 @@ const ASSIGN_SECRET_RE =
   /^\s*(?:[A-Z0-9_]*?(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(.+)$/gm;
 const WEBHOOK_TOKEN_RE =
   /https?:\/\/hooks\.[^/\s]+\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9_-]{8,}/g;
+const PRIVATE_KEY_BLOCK_RE =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const PREFIXED_TOKEN_RE =
+  /(?<![A-Za-z0-9])(?:sk-(?=[A-Za-z0-9_-]*[A-Z0-9])[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|github_pat_[A-Za-z0-9_]{22,}|gh[pousr]_[A-Za-z0-9]{20,})/g;
+const AUTHORIZATION_RE =
+  /(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)[^\s"',;]+/gi;
+// Bare "Bearer x": require a digit or real length so prose is left alone.
+const BEARER_RE =
+  /(\bbearer\s+)(?=[A-Za-z._~+/=-]*[0-9]|[A-Za-z0-9._~+/=-]{24})[A-Za-z0-9._~+/=-]{8,}/gi;
+const LABELLED_SECRET_RE =
+  /((?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_-]{0,40}["']?[ \t]*[:=][ \t]*)("[^"\n]*"|'[^'\n]*'|[^\s"',;]+)/gi;
 const HANDLE_RE = /@[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/g;
 
 export const PRIVACY_LIMITS = Object.freeze({
@@ -20,13 +41,20 @@ export const PRIVACY_LIMITS = Object.freeze({
 
 export function redactText(text) {
   let out = String(text);
-  out = out.replace(ABSOLUTE_PATH_RE, "<redacted-path>");
-  out = out.replace(EMAIL_RE, "<redacted-email>");
+  // Secrets go first: path, email and handle rules would otherwise consume part
+  // of a value and leave the rest behind.
+  out = out.replace(PRIVATE_KEY_BLOCK_RE, "<redacted-secret>");
+  out = out.replace(AUTHORIZATION_RE, "$1<redacted-secret>");
+  out = out.replace(BEARER_RE, "$1<redacted-secret>");
+  out = out.replace(PREFIXED_TOKEN_RE, "<redacted-secret>");
   out = out.replace(SECRET_TOKEN_RE, "<redacted-secret>");
   for (const { re } of SECRET_TOKEN_FAMILIES) {
     out = out.replace(spanMatcher(re), "<redacted-secret>");
   }
   out = out.replace(WEBHOOK_TOKEN_RE, "<redacted-secret>");
+  out = out.replace(LABELLED_SECRET_RE, "$1<redacted-secret>");
+  out = out.replace(ABSOLUTE_PATH_RE, "<redacted-path>");
+  out = out.replace(EMAIL_RE, "<redacted-email>");
   out = out.replace(HANDLE_RE, "<redacted-identity>");
   out = out.replace(
     ASSIGN_SECRET_RE,
@@ -40,8 +68,11 @@ function boundedText(value, limits) {
   if (Buffer.byteLength(text, "utf8") <= limits.maxStringBytes) return text;
   const suffix = "<redacted-oversize>";
   const budget = Math.max(0, limits.maxStringBytes - Buffer.byteLength(suffix, "utf8"));
-  while (Buffer.byteLength(text, "utf8") > budget) text = text.slice(0, -1);
-  return `${text}${suffix}`;
+  // Cut once on a character boundary: trimming one unit at a time is quadratic.
+  const bytes = Buffer.from(text, "utf8");
+  let end = budget;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return `${bytes.toString("utf8", 0, end)}${suffix}`;
 }
 
 function serializeValue(value, limits, depth, seen) {
@@ -70,11 +101,17 @@ export function serializePrivacy(value, options = {}) {
   return serializeValue(value, limits, 0, new WeakSet());
 }
 
+// Artifact collections are already bounded by the scan caps. Dropping items
+// here would leave claims and evidence that refer to records no longer present.
+export function serializeArtifact(value) {
+  return serializePrivacy(value, { maxCollectionItems: Number.MAX_SAFE_INTEGER });
+}
+
 export function containsAbsoluteRootPath(text) {
   const hit = String(text).match(/^(?:[A-Za-z]:\\|\/(?:home|Users|tmp|var|etc|opt|usr)\/)/m);
   return hit !== null;
 }
 
 export function redactEvidenceRecords(records) {
-  return serializePrivacy(records);
+  return serializeArtifact(records);
 }
