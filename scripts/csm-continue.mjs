@@ -23,6 +23,7 @@ import {
 } from "./opencode-plugin/csm-continue-core.mjs";
 import {
   DEFAULT_MAX_CONTINUES,
+  isPlanUnavailable,
   loadPlanTasks,
   locateActiveRecord,
   resolvePlanPath,
@@ -83,7 +84,7 @@ export async function runContinuationCli(argv = process.argv.slice(2)) {
     const declared = record.planPath;
     if (planFlag !== undefined) record.planPath = path.resolve(planFlag);
     const tasks = await planTasks(record, planFlag, declared);
-    const planUnavailable = tasks === null && String(record.schema).startsWith("csm-build-state/");
+    const planUnavailable = isPlanUnavailable(record, tasks);
     const parsed = Number.parseInt(process.env.CSM_CONTINUE_MAX ?? "", 10);
     const decision = decideContinuation({
       record,

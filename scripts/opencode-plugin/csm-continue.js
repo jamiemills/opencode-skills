@@ -75,6 +75,12 @@ function isNonTerminalBuildState(value) {
   return true;
 }
 
+// Only a live build state depends on its plan to say what is left: null tasks
+// there mean unknown work, not finished work. The CLI shares this rule.
+export function isPlanUnavailable(record, tasks) {
+  return tasks === null && isNonTerminalBuildState(record);
+}
+
 // Read an explicit `CSM_CONTINUE_RECORD` override, or the conventional
 // `active.json`. Either one, once named or present, is authoritative: if it
 // cannot be read, the result carries `unreadable` and nothing else is tried.
@@ -328,7 +334,7 @@ export async function CsmContinuePlugin({ client, directory } = {}) {
       ...(planPath ? { planPath } : {}),
     };
     const tasks = await loadPlanTasks(record, dir);
-    const planUnavailable = tasks === null && isNonTerminalBuildState(record);
+    const planUnavailable = isPlanUnavailable(record, tasks);
     const guard = evaluateReadiness({ record, tasks: tasks ?? [], planUnavailable });
     const key = runKey(record);
     const digest = progressDigest(record, tasks);

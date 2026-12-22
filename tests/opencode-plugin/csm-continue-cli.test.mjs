@@ -164,3 +164,30 @@ test("E-15: --plan naming the record's own re-issued plan is accepted, as the pl
       "no-work-remaining",
     );
   }));
+
+// No `completion` block: the top-level live status alone is not outstanding work.
+const buildState = (schema, status, currentState) => ({
+  schema,
+  runId: "r",
+  status,
+  control: { currentState, activeTasks: [] },
+});
+
+test("E-15: CLI and plugin agree on a build state whose plan cannot be read", async () => {
+  const cases = [
+    [buildState("csm-build-state/2", "complete", "COMPLETE"), "stop"],
+    [buildState("csm-build-state/2", "superseded", "SUPERSEDED"), "stop"],
+    [buildState("csm-build-state/2", "blocked", "BLOCKED"), "pause"],
+    [buildState("csm-build-state/3", "in_progress", "CHECKPOINT"), "stop"],
+    [buildState("csm-build-state/2", "in_progress", "CHECKPOINT"), "continue"],
+  ];
+  for (const [record, action] of cases)
+    await withTemp(async (dir) => {
+      writeJson(dir, ACTIVE, record);
+      const label = `${record.schema} ${record.status}`;
+      // The CLI first: it writes nothing, the plugin spends budget.
+      assert.equal(decide(dir).action, action, label);
+      assert.equal(decide(dir, "--record", ACTIVE).action, action, label);
+      assert.equal(await pluginPrompts(dir), action === "continue" ? 1 : 0, label);
+    });
+});
