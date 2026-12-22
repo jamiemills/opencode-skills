@@ -21,13 +21,13 @@
 // stored in 0600 state.json.
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { sessionDir } from "../lib/session.mjs";
 import { secureAppend } from "../lib/security.mjs";
 import { spawnExecTunnel } from "../lib/docker.mjs";
+import { isEntryPoint } from "../lib/entry-point.mjs";
 
 const LINE_TIMEOUT_MS = 10000;
 const MAX_LINE_BYTES = 16384;
@@ -382,7 +382,7 @@ export function createGate({
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────
-const isCli = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isCli = isEntryPoint(import.meta.url);
 if (isCli) {
   const args = process.argv.slice(2);
   let sid = null,

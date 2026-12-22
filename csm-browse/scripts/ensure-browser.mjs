@@ -53,7 +53,6 @@ import { readFile, rm, open, stat, utimes } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { spawn, execFile as execFileCb } from "node:child_process";
@@ -62,10 +61,11 @@ import { createConnection } from "node:net";
 import { ensurePrivateDir, secureWrite, redactTelemetry, redactUrl } from "../lib/security.mjs";
 import { cdpFetchJson, cdpProbe } from "../lib/fetch.mjs";
 import { argvIsSessionDaemon, readProcessArgvSync } from "../lib/pid-identity.mjs";
+import { isEntryPoint } from "../lib/entry-point.mjs";
 
 const realExecFile = promisify(execFileCb);
 
-const isCli = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isCli = isEntryPoint(import.meta.url);
 
 let sid = null;
 let dryRun = false;
@@ -372,7 +372,7 @@ async function neutralizeSharedRelay() {
 // Returns false only on positive evidence: the caller then removes the shared
 // container, which ends every session's Chromium. An inspection that fails
 // (timeout, restarting container, exec failure) proves nothing and throws.
-async function containerIsHardened(name) {
+async function containerIsHardened(name, dryRunMode = false) {
   try {
     const { stdout } = await dockerCli(
       [
@@ -409,6 +409,12 @@ async function containerIsHardened(name) {
       { timeout: 10000 },
     );
     if (!relay.stdout.includes("LIVE")) return true;
+    if (dryRunMode) {
+      console.log(
+        `# Live 0.0.0.0:9222 relay in ${name}. Would kill it, and migrate the container if it survives.`,
+      );
+      return true;
+    }
     await neutralizeSharedRelay();
     const remaining = await dockerCli(
       [
@@ -565,7 +571,7 @@ async function ensureContainer(dryRunMode) {
 
   let running = await isContainerRunning(CONTAINER_NAME);
   let exists = running || (await containerExists(CONTAINER_NAME));
-  let hardened = exists ? await containerIsHardened(CONTAINER_NAME) : false;
+  let hardened = exists ? await containerIsHardened(CONTAINER_NAME, dryRunMode) : false;
 
   if (exists && !hardened) {
     if (dryRunMode) {
@@ -602,6 +608,13 @@ async function ensureContainer(dryRunMode) {
   }
 
   if (running && hardened) {
+    if (dryRunMode) {
+      console.log(
+        `# Container ${CONTAINER_NAME} is running and hardened. Would reuse it, restarting it only if CDP does not answer.`,
+      );
+      await ensureSharedGate(true);
+      return;
+    }
     console.log(
       `Container ${CONTAINER_NAME} already running (reusing) — probing shared CDP via the token gate...`,
     );
@@ -1205,8 +1218,14 @@ async function ensureDaemon(targetSid, state) {
 
 async function main() {
   if (cleanupStale) {
-    await ensureContainer(false);
-    const ip = await containerIP(CONTAINER_NAME);
+    await ensureContainer(dryRun);
+    let ip = "";
+    try {
+      ip = await containerIP(CONTAINER_NAME);
+    } catch (e) {
+      // A dry run leaves a missing container missing.
+      if (!dryRun) throw e;
+    }
     console.log(`Container IP: ${ip}`);
     const res = await sweep({ containerName: CONTAINER_NAME, ip, ageMinutes, dryRun });
     console.log(JSON.stringify({ cleaned: res.swept.length, removed: res.swept }));
