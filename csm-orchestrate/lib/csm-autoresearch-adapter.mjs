@@ -9,8 +9,8 @@ import { optimize } from "../../csm-autoresearch/lib/optimizer/index.mjs";
 import { hash } from "../../csm-autoresearch/lib/ledger/index.mjs";
 import { promote, rollback } from "../../csm-autoresearch/lib/population/index.mjs";
 import { sharedRunId } from "../../csm-autoresearch/lib/artifacts/index.mjs";
-import { realpath } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
+import { assertNoSymlinkComponents } from "../../lib/durable-json/index.mjs";
 import { validateProducerArtifacts } from "../../csm-autoresearch/lib/artifacts/index.mjs";
 import { createArtifactDescriptor } from "../../csm-autoresearch/lib/artifacts/index.mjs";
 
@@ -28,6 +28,9 @@ const boundedId = (value, max = 100) => {
 };
 
 const failure = (code, message) => ({ class: "policy", code, message });
+
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 
 function receipt(context, status = "completed") {
   const body = {
@@ -149,17 +152,16 @@ export function autoresearchEffectiveIsolation(mode, provider = null) {
 
 async function nativeArtifacts(result, native, boundSharedRunId, context, artifactRoot) {
   const { paths } = result;
-  const root = await realpath(resolve(artifactRoot));
+  const root = resolve(artifactRoot);
+  // Containment is judged on the paths as the producer wrote them: the manifest
+  // records those spellings, so resolving a system link (macOS /var) here would
+  // no longer match it. Symlinks a user can control are refused outright.
   const contained = async (path) => {
-    const absolute = resolve(path);
-    const relativePath = relative(root, absolute);
+    const relativePath = relative(root, resolve(path));
     if (relativePath.startsWith("..") || isAbsolute(relativePath))
       throw new TypeError("autoresearch artifact path is not contained");
-    const actual = await realpath(absolute);
-    const actualRelativePath = relative(root, actual);
-    if (actualRelativePath.startsWith("..") || isAbsolute(actualRelativePath))
-      throw new TypeError("autoresearch artifact path is not contained");
-    return actual;
+    await assertNoSymlinkComponents(path, { root });
+    return path;
   };
   const ledgerPath = await contained(paths.ledger);
   const reportPath = await contained(paths.report);
@@ -181,7 +183,7 @@ async function nativeArtifacts(result, native, boundSharedRunId, context, artifa
     nativeRunId: native,
     kind: "autoresearch-manifest",
     digest: `sha256:${createHash("sha256").update(manifestBytes).digest("hex")}`,
-    location: manifestPath.replace(/^\//, ""),
+    location: resolve(manifestPath).replace(/^\//, ""),
     contentType: "application/json",
     lifecycleStatus: report.status === "blocked" ? "blocked" : "completed",
     createdAt: new Date().toISOString(),
@@ -205,7 +207,7 @@ async function nativeArtifacts(result, native, boundSharedRunId, context, artifa
       path: manifestPath,
     },
   ];
-  return values.map((item) => artifactRef({ ...item, context, native }));
+  return values.map((item) => artifactRef({ ...item, path: resolve(item.path), context, native }));
 }
 
 function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promotion = {} } = {}) {
@@ -259,22 +261,59 @@ function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promo
     const environmentHash = input.environmentHash ?? provider.environmentHash;
     assertHash(evaluatorHash, "evaluatorHash");
     assertHash(environmentHash, "environmentHash");
-    const evaluate = async (candidate, details) => {
+    const sharedInput = input.evaluatorInput ?? input.value ?? {};
+    if (
+      input.candidateInputs !== undefined &&
+      !(
+        isPlainObject(input.candidateInputs) &&
+        Object.values(input.candidateInputs).every(isPlainObject)
+      )
+    )
+      throw new TypeError("candidateInputs must map candidate ids to objects");
+    // Per-candidate fields (for example the generated source each candidate
+    // hashes to) are laid over the shared input.
+    const inputFor = (candidate, base) => {
+      const own = input.candidateInputs;
+      return own && Object.hasOwn(own, candidate.id) ? { ...base, ...own[candidate.id] } : base;
+    };
+    const dispatch = async (candidate, attempt, evaluatorInput) => {
       if (signal?.aborted)
         throw Object.assign(new Error("candidate evaluation cancelled"), { code: "cancelled" });
       return provider.evaluate({
         format: "csm-autoresearch-evaluator-request/1",
-        requestId: boundedId(`${context.runId}-${candidate.id}-${details.attempt ?? 0}`),
+        requestId: boundedId(`${context.runId}-${candidate.id}-${attempt}`),
         runId: boundedId(native),
         candidate,
         limits: { ...contract.policy.execution.limits, network: "disabled" },
-        input: input.evaluatorInput ?? input.value ?? {},
+        input: evaluatorInput,
       });
     };
+    const evaluate = (candidate, details) =>
+      dispatch(candidate, details.attempt ?? 0, inputFor(candidate, sharedInput));
+    // The held-out evaluation is owned by this adapter and the host provider; a
+    // caller supplies only its data. Refuse before any candidate is evaluated
+    // rather than failing half way through the run.
+    const needsHeldOut = (contract.policy.hardGates ?? []).some(
+      (gate) => gate.kind === "hidden-validation",
+    );
+    // An empty held-out input would silently repeat the training evaluation.
+    if (
+      needsHeldOut &&
+      !(isPlainObject(input.validationInput) && Object.keys(input.validationInput).length > 0)
+    )
+      throw new TypeError("hidden-validation gates require a non-empty input.validationInput");
+    const validate = needsHeldOut
+      ? (candidate) =>
+          dispatch(candidate, "held-out", {
+            ...inputFor(candidate, sharedInput),
+            ...input.validationInput,
+          })
+      : undefined;
     const result = await optimizeRun({
       contract,
       policy: contract.policy,
       evaluate,
+      ...(validate ? { validate } : {}),
       candidates: input.candidates ?? [],
       baseline: input.baseline,
       ledgerRoot: input.artifactRoot ?? ".agents/autoresearch",
@@ -302,8 +341,20 @@ function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promo
       artifactRoot,
     );
     const evidenceRefs = artifacts.map((artifact) => artifact.evidenceId);
+    // A blocked report means no verdict was reached. "incomplete" (not
+    // "blocked") keeps the ledger and report attached for audit.
+    const blocked = result.report.status === "blocked";
+    const verdict = blocked ? "fail" : "pass";
     return {
-      status: "completed",
+      status: blocked ? "incomplete" : "completed",
+      ...(blocked
+        ? {
+            failure: failure(
+              "autoresearch-blocked",
+              `autoresearch run is blocked: ${result.report.gates.failed.join("; ")}`.slice(0, 500),
+            ),
+          }
+        : {}),
       effects: ["workspace-write"],
       artifacts,
       output: {
@@ -325,10 +376,17 @@ function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promo
         rollback: result.report.rollback ?? null,
         rollbackBoundary: "exact-before-state-required",
       },
-      receipt: receipt(context),
+      receipt: receipt(context, blocked ? "blocked" : "completed"),
       evidence: [],
-      technical: [{ status: "pass", scenarioId: "docker-attestation", evidenceRefs }],
-      functional: [{ status: "pass", scenarioId: "autoresearch-evaluation", evidenceRefs }],
+      technical: [
+        {
+          status: verdict,
+          // Only the generated route runs in an attested Docker sandbox.
+          scenarioId: mode === "generated" ? "docker-attestation" : "autoresearch-provider-trust",
+          evidenceRefs,
+        },
+      ],
+      functional: [{ status: verdict, scenarioId: "autoresearch-evaluation", evidenceRefs }],
     };
   };
   const promoteCandidate = async (request) => {
