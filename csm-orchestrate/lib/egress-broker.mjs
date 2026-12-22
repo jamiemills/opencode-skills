@@ -223,11 +223,52 @@ export const EGRESS_ERROR_REASONS = Object.freeze({
   tooManyConnections: "too-many-connections",
   bufferOverflow: "buffer-overflow",
   queueOverflow: "queue-overflow",
+  invalidTarget: "invalid-target",
+  unauthorizedPeer: "unauthorized-peer",
 });
 
 const MAX_RELAY_BUFFER_BYTES = 1_048_576;
 const MAX_RELAY_CONNECTIONS = 256;
 const MAX_RELAY_QUEUE = 1024;
+
+// The one place a worker-supplied target is typed. The same snapshot is then
+// evaluated, forwarded and ledgered, so a request can never be sent in a shape
+// the ledger would later refuse to record. Returns null (deny) for anything that
+// is not already canonical; a canonical decimal port string is the one coercion.
+function normalizePort(value) {
+  const port = typeof value === "string" && /^[1-9][0-9]{0,4}$/.test(value) ? Number(value) : value;
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+const optionalString = (value) =>
+  value === undefined || value === null || typeof value === "string";
+
+function normalizeEgressTarget(target) {
+  if (!isPlainObject(target)) return null;
+  const snapshot = { ...target };
+  const port = normalizePort(snapshot.port);
+  if (port === null || typeof snapshot.host !== "string" || !snapshot.host) return null;
+  if (![snapshot.scheme, snapshot.method, snapshot.path, snapshot.origin].every(optionalString))
+    return null;
+  // Only origin-form paths: an absolute-form request target overrides Host.
+  if (typeof snapshot.path === "string" && !snapshot.path.startsWith("/")) return null;
+  return { ...snapshot, port };
+}
+
+// A refused target still gets an audit row. The frozen /1 schema requires a host
+// and a port, so unusable values are recorded as the reserved name
+// `invalid.invalid` and the reserved port 65535, under `invalid-target`.
+function refusedTarget(target) {
+  const text = (value) => (typeof value === "string" ? value : null);
+  return {
+    host: text(target?.host) || "invalid.invalid",
+    port: normalizePort(target?.port) ?? 65535,
+    scheme: text(target?.scheme),
+    method: text(target?.method),
+    path: text(target?.path),
+    origin: text(target?.origin),
+  };
+}
 
 function finiteNonNegative(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -711,7 +752,15 @@ export function createEgressBroker({
   // Pure decision: policy match + budget enforcement + credential resolution.
   // No ledger write and no emission, so a transport listener can forward first
   // and then record the real (allow/timeout) outcome exactly once.
-  function decide(target = {}, meta = {}) {
+  function decide(rawTarget = {}, meta = {}) {
+    const target = normalizeEgressTarget(rawTarget);
+    if (!target)
+      return {
+        decision: "denied",
+        reasonCode: EGRESS_ERROR_REASONS.invalidTarget,
+        injection: null,
+        credentialRef: meta.credentialRef ?? null,
+      };
     // T004: enforce the matched rule's declared byte/time budgets before the
     // request can be forwarded or credentialed.
     let decision = enforceEgressLimits(evaluateEgress(policy, target), target, meta);
@@ -735,7 +784,11 @@ export function createEgressBroker({
   }
 
   // Single authoritative ledger write + correlated telemetry for a decision.
-  function record(decided, target = {}, meta = {}) {
+  function record(decided, rawTarget = {}, meta = {}) {
+    const target =
+      decided.reasonCode === EGRESS_ERROR_REASONS.invalidTarget
+        ? refusedTarget(rawTarget)
+        : (normalizeEgressTarget(rawTarget) ?? rawTarget);
     const recordRow = ledger.append({
       decision: decided.decision,
       scheme: target.scheme,
@@ -802,6 +855,60 @@ function withoutSecret(decided) {
   return { ...safe, injection: null };
 }
 
+// Headers that choose the upstream virtual host or the request framing belong to
+// the host side. A worker-chosen Host redirects the injected credential to
+// another tenant (and drives SNI); a worker-chosen length smuggles a second,
+// unmediated request down the same connection.
+const HOST_OWNED_HEADERS = new Set([
+  "connection",
+  "content-length",
+  "expect",
+  "forwarded",
+  "host",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "x-forwarded-host",
+]);
+
+function outboundHeaders(requested, injection, body, bytes) {
+  const injected = injection?.header.toLowerCase();
+  const headers = Object.fromEntries(
+    Object.entries(requested).filter(([name]) => {
+      const lower = name.toLowerCase();
+      return !HOST_OWNED_HEADERS.has(lower) && lower !== injected;
+    }),
+  );
+  if (injection) headers[injection.header] = injection.value;
+  if (body !== null) headers["content-length"] = String(bytes);
+  return headers;
+}
+
+// Real size of a body in bytes. A request body must be text or bytes, because
+// that is all that can be measured exactly as sent; returns null otherwise.
+function requestBodyBytes(body) {
+  if (body === null) return 0;
+  if (typeof body === "string") return Buffer.byteLength(body, "utf8");
+  return ArrayBuffer.isView(body) ? body.byteLength : null;
+}
+
+// Response size. A transport may return a parsed body, measured as its JSON;
+// a body that cannot be measured counts as over any budget.
+function responseBodyBytes(upstream) {
+  const body = upstream?.body ?? null;
+  const exact = requestBodyBytes(body);
+  if (exact !== null) return exact;
+  try {
+    return Buffer.byteLength(JSON.stringify(body), "utf8");
+  } catch {
+    return Number.MAX_SAFE_INTEGER;
+  }
+}
+
 // T001 (broker listener): a policy-bound listener on the wire. The worker talks
 // only to this listener on the internal (worker-facing) network; the listener
 // forwards allowed requests to the upstream reached through the host's egress
@@ -825,15 +932,39 @@ export function createEgressBrokerListener({
     throw new EgressPolicyError("egress broker listener requires a forward function");
   return {
     async handle(request = {}, meta = {}) {
-      const target = request.target ?? request;
+      const rawTarget = request.target ?? request;
+      const normalized = normalizeEgressTarget(rawTarget);
+      const requested = request.headers ?? {};
+      const body = request.body ?? null;
+      const requestBytes = requestBodyBytes(body);
+      // Ledger byte counts are the listener's own measurements, never the
+      // worker's declaration.
+      const measured = (bytesIn = null) =>
+        normalized ? { ...normalized, bytesOut: requestBytes, bytesIn } : rawTarget;
+      const refuse = (reasonCode, from = {}) => ({
+        decision: "denied",
+        reasonCode,
+        limits: from.limits ?? null,
+        injection: null,
+        credentialRef: from.credentialRef ?? null,
+      });
+      const deny = (decided, { bytesIn = null, elapsedMs = null, ...extra } = {}) => ({
+        ...withoutSecret(decided),
+        upstream: null,
+        record: activeBroker.record(decided, measured(bytesIn), meta),
+        elapsedMs,
+        ...extra,
+      });
+
+      if (!normalized) return deny(refuse(EGRESS_ERROR_REASONS.invalidTarget));
+      if (requestBytes === null || !isPlainObject(requested))
+        return deny(refuse(EGRESS_ERROR_REASONS.malformedRequest));
+      const target = normalized;
       let decided = activeBroker.decide(target, meta);
-      if (decided.decision !== "allowed")
-        return {
-          ...withoutSecret(decided),
-          upstream: null,
-          record: activeBroker.record(decided, target, meta),
-          elapsedMs: null,
-        };
+      if (decided.decision !== "allowed") return deny(decided);
+      const maxBytes = finiteNonNegative(decided.limits?.maxBytes);
+      if (maxBytes !== null && requestBytes > maxBytes)
+        return deny(refuse(EGRESS_LIMIT_REASONS.maxBytes, decided));
 
       const budgetMs = finiteNonNegative(decided.limits?.timeoutMs);
       const controller = new AbortController();
@@ -845,8 +976,7 @@ export function createEgressBrokerListener({
           controller.abort();
         }, budgetMs);
       }
-      const headers = { ...request.headers };
-      if (decided.injection) headers[decided.injection.header] = decided.injection.value;
+      const headers = outboundHeaders(requested, decided.injection, body, requestBytes);
       const startedAt = now();
       let upstream = null;
       try {
@@ -854,50 +984,34 @@ export function createEgressBrokerListener({
           target,
           method: target.method ?? "GET",
           headers,
-          body: request.body ?? null,
+          body,
+          maxResponseBytes: maxBytes === null ? null : maxBytes - requestBytes,
           signal: controller.signal,
         });
       } catch {
-        if (!timedOut) {
-          const failed = {
-            decision: "denied",
-            reasonCode: EGRESS_ERROR_REASONS.forwardError,
-            limits: decided.limits ?? null,
-            injection: null,
-            credentialRef: decided.credentialRef ?? null,
-          };
-          return {
-            ...withoutSecret(failed),
-            upstream: null,
-            record: activeBroker.record(failed, target, meta),
+        if (!timedOut)
+          return deny(refuse(EGRESS_ERROR_REASONS.forwardError, decided), {
             elapsedMs: Math.max(0, now() - startedAt),
             error: EGRESS_ERROR_REASONS.forwardError,
-          };
-        }
+          });
       } finally {
         if (timer) clearTimeout(timer);
       }
       const elapsedMs = Math.max(0, now() - startedAt);
-      if (timedOut) {
-        decided = {
-          decision: "denied",
-          reasonCode: EGRESS_LIMIT_REASONS.timeoutMs,
-          limits: decided.limits,
-          injection: null,
-          credentialRef: decided.credentialRef,
-        };
-        return {
-          ...withoutSecret(decided),
-          upstream: null,
-          record: activeBroker.record(decided, target, meta),
+      if (timedOut) return deny(refuse(EGRESS_LIMIT_REASONS.timeoutMs, decided), { elapsedMs });
+      // The request has left by now; an over-budget exchange is recorded as a
+      // denial and the response never reaches the worker.
+      const responseBytes = responseBodyBytes(upstream);
+      if (maxBytes !== null && requestBytes + responseBytes > maxBytes)
+        return deny(refuse(EGRESS_LIMIT_REASONS.maxBytes, decided), {
+          bytesIn: responseBytes,
           elapsedMs,
-        };
-      }
+        });
       decided = { ...decided, elapsedMs };
       return {
         ...withoutSecret(decided),
         upstream,
-        record: activeBroker.record(decided, target, meta),
+        record: activeBroker.record(decided, measured(responseBytes), meta),
         elapsedMs,
       };
     },
