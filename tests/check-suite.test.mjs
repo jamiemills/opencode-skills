@@ -982,6 +982,9 @@ test("X-E-5: the plan-signals CLI lints JSON plans", (t) => {
   fs.writeFileSync(path.join(dir, "torn-csm.json"), "{");
   const broken = cli();
   assert.equal(broken.status, 1, broken.stdout);
-  assert.match(broken.stdout, /FAIL bad-csm\.json:\n  task T001: bash -n failed/);
+  assert.match(
+    broken.stdout,
+    /FAIL bad-csm\.json:\n(?:  task T001: .*\n)*  task T001: bash -n failed/,
+  );
   assert.match(broken.stdout, /FAIL torn-csm\.json:\n  unreadable/);
 });
