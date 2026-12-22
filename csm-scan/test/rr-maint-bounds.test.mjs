@@ -64,3 +64,12 @@ test("G2-26: two identical repetitive files are reported as duplicates", () => {
     ],
   );
 });
+
+test("G2-19a: a long rust attribute is not cut off", () => {
+  const lints = Array.from({ length: 200 }, (_, i) => `    clippy::some_long_lint_name_${i},\n`);
+  const text = `#![allow(\n${lints.join("")}    dead_code,\n    unused_imports,\n${lints.join("")})]\n`;
+  assert.deepEqual(detectDeadCodeSourceSignals({ path: "a.rs", dialect: "rust", text }), [
+    { kind: "allow_dead_code", path: "a.rs", count: 1 },
+    { kind: "unused_import", path: "a.rs", count: 1 },
+  ]);
+});
