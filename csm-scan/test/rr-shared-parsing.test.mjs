@@ -170,6 +170,8 @@ test("G2-14a Python test modules outside a top-level tests directory are counted
     "test/test_c.py": "def test_c(): pass\n",
     "util_test.py": "def test_d(): pass\n",
     "test/unit/widget_test.py": "def test_e(): pass\n",
+    "test_root.py": "def test_f(): pass\n",
+    "packages/a/test/test_g.py": "def test_g(): pass\n",
     "scripts/smoke_test.py": "def smoke(): pass\n",
   };
   await withFixture("rr-shared-pytests", {}, async (dir) => {
@@ -179,6 +181,6 @@ test("G2-14a Python test modules outside a top-level tests directory are counted
     }
     execFileSync("git", ["init", "-q"], { cwd: dir });
     const { findings } = await scanTesting(dir);
-    assert.equal(findings.fileCount, 5, JSON.stringify(findings.sampleFiles));
+    assert.equal(findings.fileCount, 7, JSON.stringify(findings.sampleFiles));
   });
 });

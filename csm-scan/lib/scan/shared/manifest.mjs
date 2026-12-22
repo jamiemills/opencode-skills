@@ -5,7 +5,7 @@
 // ESM only. Zero npm deps. Builtins only.
 // Read-only with respect to the scanned repo.
 
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { deepFreeze } from "../contracts/evidence.mjs";
 import { createProviderResult } from "../providers/base.mjs";
@@ -26,7 +26,7 @@ function readManifestText(repoPath, relPath, skipped) {
     byteLimit: MANIFEST_BYTE_LIMIT,
     containmentRoot: repoPath,
   });
-  if (text === null && lstatSync(path, { throwIfNoEntry: false })) skipped.add(relPath);
+  if (text === null && existsSync(path)) skipped.add(relPath);
   return text;
 }
 

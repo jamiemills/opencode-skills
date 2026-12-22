@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { commandBroker } from "./command.mjs";
 import { isIgnoredPath } from "./ignore.mjs";
@@ -69,10 +69,10 @@ function ignoredButTracked(repoPath, tracked, listed) {
     if (seen.has(path) || isIgnoredPath(path)) return false;
     if (path.split("/").some((part) => part.startsWith("."))) return false;
     try {
-      const full = join(repoPath, path);
-      if (!lstatSync(full).isFile()) return false;
       root ??= realpathSync(repoPath);
-      return realpathSync(full).startsWith(`${root}${sep}`);
+      // The real path differs when any component is a symlink, inside or out.
+      const full = `${root}${sep}${path}`;
+      return realpathSync(full) === join(full) && statSync(full).isFile();
     } catch {
       return false;
     }
