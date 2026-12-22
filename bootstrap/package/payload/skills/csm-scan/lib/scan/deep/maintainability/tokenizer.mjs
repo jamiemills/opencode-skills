@@ -774,9 +774,11 @@ function functionScopeRanges(stream, source, dialect) {
     if (value === "{") {
       braceDepth++;
       bar = null;
-      if (pending !== null) {
-        openScope(pending, braceDepth);
-        pending = null;
+      // A `{` inside the parameter list is a pattern or default, not the body.
+      if (pending !== null && !(parenDepth > pending.parenDepth)) {
+        const { outer = null, parenDepth: _paren, bracketDepth: _bracket, ...head } = pending;
+        openScope(head, braceDepth);
+        pending = outer;
       } else if (pendingBlock !== null) {
         openScope(pendingBlock, braceDepth);
         pendingBlock = null;
@@ -789,14 +791,8 @@ function functionScopeRanges(stream, source, dialect) {
           NAME_TOKEN_PATTERN.test(lastParenInfo.previous) &&
           !CONTROL_KEYWORDS.has(lastParenInfo.previous)
         ) {
-          openScope(
-            {
-              functionName: disclosedFunctionName(lastParenInfo.previous),
-              startLine: stream[closeIndex].line,
-              startIndex: Math.max(0, lastParenInfo.openIndex - 1),
-            },
-            braceDepth,
-          );
+          const startIndex = Math.max(0, lastParenInfo.openIndex - 1);
+          openScope(header(disclosedFunctionName(lastParenInfo.previous), startIndex), braceDepth);
         }
       }
       continue;
@@ -809,25 +805,30 @@ function functionScopeRanges(stream, source, dialect) {
 
     if (script) {
       if (value === "function") {
-        pending = namedHeader(index);
+        // A function in a parameter default leaves the outer one waiting.
+        const outer = pending !== null && parenDepth > pending.parenDepth ? pending : null;
+        pending = { ...namedHeader(index), parenDepth, braceDepth, outer };
       } else if (value === "=>") {
         const next = stream[index + 1]?.value;
         if (dialect === "typescript" && next === "void") {
           if (AFTER_VOID_TYPE.has(stream[index + 2]?.value)) continue;
         }
+        let typeStart = index;
+        while (typeIndexes.has(typeStart - 1)) typeStart--;
+        const afterParameters =
+          previousTokenValue(stream, index) === ")" ||
+          (typeStart < index &&
+            stream[typeStart - 1]?.value === ":" &&
+            stream[typeStart - 2]?.value === ")");
         const startIndex =
-          previousTokenValue(stream, index) === ")" && lastParenInfo !== null
+          afterParameters && lastParenInfo !== null
             ? lastParenInfo.openIndex
             : Math.max(0, index - 1);
-        const arrow = {
-          functionName: ANONYMOUS_FUNCTION_LABEL,
-          startLine: token.line,
-          startIndex,
-        };
+        const arrow = header(ANONYMOUS_FUNCTION_LABEL, startIndex);
         if (next === "{") pendingBlock = arrow;
         else arrows.push({ ...arrow, level: parenDepth + bracketDepth + braceDepth });
       } else if (value === ";") {
-        pending = null;
+        while (pending !== null && braceDepth <= pending.braceDepth) pending = pending.outer;
       }
       continue;
     }

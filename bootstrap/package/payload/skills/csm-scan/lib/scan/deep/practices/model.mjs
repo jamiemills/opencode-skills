@@ -30,6 +30,7 @@ import { PRACTICE_TOOLS } from "../../shared/detection.mjs";
 import { isIgnoredPath } from "../../shared/ignore.mjs";
 import { assertPrivacySafe, redactText } from "../../shared/privacy.mjs";
 import { ARTIFACT_LIMITS } from "../../shared/artifacts.mjs";
+import { projectCommand } from "../security.mjs";
 
 export const PRACTICES_DIMENSION_ID = "DIM-practices-v1";
 
@@ -901,6 +902,89 @@ const ENFORCEMENT_TOOLS = Object.freeze(
   ),
 );
 
+// Hook tools that `projectCommand` does not know but that are safe to name.
+const HOOK_PROGRAMS = new Set(
+  [
+    "actionlint bandit black cargo-fmt clang-format commitlint gitleaks gofmt",
+    "golangci-lint hadolint isort ktlint markdownlint rubocop semgrep shellcheck",
+    "shfmt stylelint swiftformat swiftlint trivy vulture yamllint",
+  ]
+    .join(" ")
+    .split(" "),
+);
+// Words that only prepare the shell: the command comes in a later segment.
+const SHELL_SETUP_WORDS = new Set("cd declare export local readonly set typeset unset".split(" "));
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
+const ENV_VALUE_FLAGS = new Set(["-u", "-C", "--unset", "--chdir"]);
+
+// The command segments of a shell line, each as its words. Quotes, backslash
+// escapes, backticks and `$(...)` keep a word together, so no part of a value
+// can be taken for a separate word. A `(...)` group is entered like a list, and
+// comments are dropped.
+function shellSegments(line) {
+  const segments = [[]];
+  let word = "";
+  let quote = null;
+  let depth = 0;
+  const endWord = () => {
+    if (word !== "") segments[segments.length - 1].push(word);
+    word = "";
+  };
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (char === "\\" && quote !== "'") {
+      word += char + (line[++index] ?? "");
+    } else if (quote !== null) {
+      if (char === quote) quote = null;
+      word += char;
+    } else if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      word += char;
+    } else if (depth === 0 && (char === ")" || (char === "(" && word === ""))) {
+      endWord();
+      segments.push([]);
+    } else if (char === "(" || char === ")") {
+      depth += char === "(" ? 1 : -1;
+      word += char;
+    } else if (depth === 0 && char === "#" && word === "") {
+      while (index + 1 < line.length && line[index + 1] !== "\n") index++;
+    } else if (depth === 0 && ";&|\n".includes(char)) {
+      endWord();
+      segments.push([]);
+    } else if (depth === 0 && /\s/.test(char)) {
+      endWord();
+    } else {
+      word += char;
+    }
+  }
+  endWord();
+  return segments;
+}
+
+// The program a hook line runs, or null when it only sets variables. A word
+// outside the closed vocabulary may itself be a secret, so it is redacted, and
+// the result is always a single token.
+function hookProgram(line) {
+  for (const words of shellSegments(line)) {
+    let index = 0;
+    while (words[index] === "{" || words[index] === "}" || words[index] === "!") index++;
+    while (ASSIGNMENT_WORD.test(words[index] ?? "")) index++;
+    if (words[index] === "env") {
+      for (index++; index < words.length; index++) {
+        if (ENV_VALUE_FLAGS.has(words[index])) index++;
+        else if (!words[index].startsWith("-") && !ASSIGNMENT_WORD.test(words[index])) break;
+      }
+    }
+    const program = words[index];
+    if (program === undefined || SHELL_SETUP_WORDS.has(program)) continue;
+    if (HOOK_PROGRAMS.has(program)) return program;
+    // A quoted or substituted word can project to several tokens.
+    const projected = projectCommand(program);
+    return /\s/.test(projected) ? "[redacted]" : projected;
+  }
+  return null;
+}
+
 function lefthookCommands(text) {
   let parsed;
   try {
@@ -918,11 +1002,10 @@ function lefthookCommands(text) {
     else if (command !== null && typeof command === "object" && typeof command.run === "string")
       raw = command.run;
     if (raw === null) return;
-    const first = raw.trim().split(/\s+/)[0] ?? "";
-    const cleaned = first.replace(/[^A-Za-z0-9._-]/g, "").slice(0, PRACTICES_LIMITS.kind);
-    if (cleaned.length > 0 && !seen.has(cleaned)) {
-      seen.add(cleaned);
-      commands.push(cleaned);
+    const program = hookProgram(raw);
+    if (program !== null && !seen.has(program)) {
+      seen.add(program);
+      commands.push(program);
     }
   };
 
