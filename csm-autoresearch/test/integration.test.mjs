@@ -230,7 +230,7 @@ test("accepted candidate promotes and rolls back by exact identity", async () =>
   let state = "baseline";
   const promotion = await promote({
     candidate,
-    approval: { approved: true, candidateId: candidate.id },
+    approval: { approved: true, candidateId: candidate.id, contentHash: candidate.contentHash },
     read: () => state,
     apply: () => {
       state = "promoted";

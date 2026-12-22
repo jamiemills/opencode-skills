@@ -71,7 +71,7 @@ test("promotion requires human approval, refuses protected paths, recovers atomi
     () =>
       promote({
         candidate: { ...candidate, changedPaths: ["policy/config.json"] },
-        approval: { approved: true, candidateId: candidate.id },
+        approval: { approved: true, candidateId: candidate.id, contentHash: candidate.contentHash },
         protectedPaths: ["policy"],
       }),
     /protected paths/,
@@ -80,7 +80,7 @@ test("promotion requires human approval, refuses protected paths, recovers atomi
     () =>
       promote({
         candidate,
-        approval: { approved: true, candidateId: candidate.id },
+        approval: { approved: true, candidateId: candidate.id, contentHash: candidate.contentHash },
         read: () => state,
         apply: (value) => {
           state = value === candidate ? "new" : value;
@@ -92,7 +92,7 @@ test("promotion requires human approval, refuses protected paths, recovers atomi
   assert.equal(state, "old");
   const promotion = await promote({
     candidate,
-    approval: { approved: true, candidateId: candidate.id },
+    approval: { approved: true, candidateId: candidate.id, contentHash: candidate.contentHash },
     read: () => state,
     apply: () => {
       state = "new";
@@ -143,7 +143,7 @@ test("archive persists and promotion records verified before and after state has
   const candidate = { ...history[0], id: "promoted" };
   const promotion = await promote({
     candidate,
-    approval: { approved: true, candidateId: candidate.id },
+    approval: { approved: true, candidateId: candidate.id, contentHash: candidate.contentHash },
     read: () => state,
     apply: () => {
       state = { version: 2 };
