@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -45,6 +46,12 @@ import {
   commentObservations,
   commentProviderResult,
 } from "../lib/scan/shared/comments.mjs";
+
+import { extractAssuranceArtifact } from "../lib/scan/deep/assurance/parsers.mjs";
+import { buildAssuranceModel } from "../lib/scan/deep/assurance/model.mjs";
+import { assuranceProviderResult } from "../lib/scan/providers/assurance.mjs";
+import { assuranceCatalogResults } from "../lib/scan/providers/assurance-catalog.mjs";
+import { runExpandedPipeline } from "../lib/scan/pipeline/run.mjs";
 
 const TEST_ROOT = dirname(fileURLToPath(import.meta.url));
 const LIB_ROOT = join(TEST_ROOT, "..", "lib");
@@ -1183,4 +1190,148 @@ test("T210 inert: provider modules export only pure factories, never scan/run/ex
       assert.equal(source.includes(forbidden), false, `${path} must not expose execution surfaces`);
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// G112/sbom-provider-limit — a large SBOM or SARIF must not exceed the bounds
+// of a provider result.
+// ---------------------------------------------------------------------------
+
+function sbomDocument(count, { licenses = 0 } = {}) {
+  return {
+    bomFormat: "CycloneDX",
+    specVersion: "1.6",
+    components: Array.from({ length: count }, (_, index) => ({
+      name: `p${index}`,
+      version: "1.0.0",
+      purl: `pkg:npm/p${index}@1.0.0`,
+      ...(index < licenses ? { licenses: [{ license: { id: `LicenseRef-${index}` } }] } : {}),
+    })),
+  };
+}
+
+function sarifDocument(count) {
+  return {
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "eslint",
+            rules: Array.from({ length: count }, (_, index) => ({ id: `rule-${index}` })),
+          },
+        },
+        results: [],
+      },
+    ],
+  };
+}
+
+function recordsFor(path, value) {
+  return extractAssuranceArtifact({ path, format: "json", value }).records;
+}
+
+function assuranceResults(records) {
+  return assuranceProviderResult(buildAssuranceModel({ records }));
+}
+
+function observationsOf(results, category) {
+  return results
+    .flatMap((result) => result.observations)
+    .filter((entry) => entry.category === category);
+}
+
+for (const count of [1200, 4096, 5000]) {
+  test(`G112 assurance: a ${count}-component SBOM yields a trimmed, counted observation`, () => {
+    const [entry] = observationsOf(
+      assuranceResults(recordsFor("bom.json", sbomDocument(count))),
+      "sbom",
+    );
+    const listed = entry.details.packageCoordinates;
+    const known = Math.min(count, 4096);
+    assert.equal(entry.details.componentCount, count);
+    assert.ok(listed.length > 0 && listed.length < known);
+    assert.equal(entry.details.omittedPackageCoordinateCount, known - listed.length);
+    assert.deepEqual(listed, listed.toSorted());
+    assert.equal("omittedLicenseCount" in entry.details, false);
+  });
+}
+
+test("G112 assurance: long licence and coordinate lists share the bound", () => {
+  const [entry] = observationsOf(
+    assuranceResults(recordsFor("bom.json", sbomDocument(2000, { licenses: 1500 }))),
+    "sbom",
+  );
+  const { licenses, packageCoordinates } = entry.details;
+  assert.equal(licenses.length + entry.details.omittedLicenseCount, 1500);
+  assert.equal(packageCoordinates.length + entry.details.omittedPackageCoordinateCount, 2000);
+  assert.ok(licenses.length > 400 && packageCoordinates.length > 400);
+});
+
+test("G112 assurance: a SARIF with 4096 rules yields a trimmed, counted observation", () => {
+  const [entry] = observationsOf(
+    assuranceResults(recordsFor("scan.sarif", sarifDocument(4096))),
+    "sarif",
+  );
+  assert.equal(entry.details.resultCount, 0);
+  assert.equal(entry.details.rules.length + entry.details.omittedRuleCount, 4096);
+  assert.deepEqual(entry.details.tools, ["eslint"]);
+  assert.equal("omittedToolCount" in entry.details, false);
+});
+
+test("G112 assurance: 64 large SBOMs span several results", () => {
+  const document = sbomDocument(1200);
+  const results = assuranceResults(
+    Array.from({ length: 64 }, (_, index) => recordsFor(`s${index}/bom.json`, document)).flat(),
+  );
+  assert.ok(results.length > 1);
+  assert.equal(observationsOf(results, "sbom").length, 64);
+});
+
+test("G112 assurance: lists within the bound are unchanged and carry no omitted count", () => {
+  // 700 coordinates and no licences fitted one observation before the trim.
+  const [entry] = observationsOf(
+    assuranceResults(recordsFor("bom.json", sbomDocument(700))),
+    "sbom",
+  );
+  assert.deepEqual(Object.keys(entry.details), [
+    "status",
+    "format",
+    "specVersion",
+    "componentCount",
+    "licenses",
+    "packageCoordinates",
+  ]);
+  assert.equal(entry.details.packageCoordinates.length, 700);
+});
+
+test("G112 catalog: a 1200-component SBOM does not cost the other dimensions their results", () => {
+  const { results } = assuranceCatalogResults({
+    languages: ["JavaScript"],
+    ecosystems: ["node"],
+    security: { gitignoreEnvProtected: true },
+    assurance: buildAssuranceModel({ records: recordsFor("bom.json", sbomDocument(1200)) }),
+  });
+  assert.deepEqual(
+    results.map((result) => result.dimensionId),
+    ["DIM-assurance-v1", "DIM-security-v1"],
+  );
+});
+
+// Acceptance pin: the unknown-language fallback reaches the report either way.
+test("G112 pipeline: a 1200-component SBOM keeps the generic catalog results", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "csm-scan-sbom-"));
+  const out = await mkdtemp(join(tmpdir(), "csm-scan-sbom-out-"));
+  t.after(() => Promise.all([root, out].map((dir) => rm(dir, { recursive: true, force: true }))));
+  await writeFile(join(root, "main.zig"), "pub fn main() void {}\n");
+  await writeFile(join(root, "bom.json"), JSON.stringify(sbomDocument(1200)));
+
+  const run = await runExpandedPipeline({ repos: [root], out: join(out, "NORMS.json") });
+  const evidence = run.findings.repos[0].deep.flatMap(
+    (entry) => entry.findings?.providerObservations ?? [],
+  );
+  assert.ok(
+    evidence.some((record) => record.category === "file_metric"),
+    "the generic catalog results survive",
+  );
 });
