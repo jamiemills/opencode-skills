@@ -72,10 +72,10 @@ export function resolveReattestationCadenceMs(policy, fallback = null) {
 }
 
 // T001 (AC6): mirror the expectations `provider.start` attested against so a
-// re-attestation snapshot compares like-for-like. With no policy the network
-// check falls back to `none` and the image pin is not required.
+// re-attestation snapshot compares like-for-like. With no policy the image pin
+// is not required, but a provisioned internal network is still the expected one.
 export function reattestationExpectations(policy, started) {
-  if (!policy) return {};
+  if (!policy) return { expectedNetwork: started?.egress?.internalNetwork ?? null };
   const imageRef = policy.image;
   const expectedImageDigest =
     typeof imageRef === "string" && imageRef.includes("@")
@@ -311,6 +311,60 @@ async function collectDropsWithRetry(provider, options, poll = null) {
   return last;
 }
 
+// The broker ledger needs an integer port, so a decimal-string port from the
+// worker is converted and anything else is refused before it can be forwarded.
+function normalizeEgressTarget(target) {
+  const raw = target?.port;
+  const port = typeof raw === "string" && /^[0-9]{1,5}$/.test(raw) ? Number(raw) : raw;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { ...target, port };
+}
+
+const sessionError = (failureClass, code, message) => ({ class: failureClass, code, message });
+
+// A session is only a success when the worker reported `done` and then exited
+// cleanly. An injected provider that reports no exit facts is judged on `done`.
+function sessionFailure(session, done) {
+  if (session?.aborted === true)
+    return sessionError("timeout", "aborted", "sandbox worker session was aborted");
+  if (session?.timedOut === true)
+    return sessionError("timeout", "sandbox-session-timeout", "sandbox worker session timed out");
+  if (session?.handlerError)
+    return sessionError(
+      "policy",
+      "sandbox-broker-error",
+      `mediation failed: ${session.handlerError}`,
+    );
+  if (session?.exitCode !== undefined && session.exitCode !== 0)
+    return sessionError(
+      "child",
+      "sandbox-worker-exit",
+      `sandbox worker exited ${String(session.exitCode ?? session.signal)}`,
+    );
+  if (!done)
+    return sessionError(
+      "incomplete",
+      "sandbox-worker-no-result",
+      "sandbox worker reported no result",
+    );
+  return null;
+}
+
+// The host observed the sandboxed run complete, so it issues the child receipt
+// that orchestrate() requires. No receipt without a run and skill identity.
+function sandboxChildReceipt(request, output) {
+  const { childRunId, skill } = request;
+  if (typeof childRunId !== "string" || typeof skill !== "string") return null;
+  const body = {
+    schema: "csm-orchestrate-child-receipt/1",
+    receiptId: `receipt-${childRunId.replace(/^run-/, "")}-sandbox`,
+    runId: childRunId,
+    owner: skill,
+    status: "completed",
+  };
+  return { ...body, digest: digest({ ...body, outputDigest: digest(output) }) };
+}
+
 // T003: the default in-sandbox executor. It owns the mediated worker protocol.
 // With N5 relay mode the worker is handed `input.egressRelay` (the broker's
 // internal address + the relay port) and dials the broker container for every
@@ -334,6 +388,7 @@ export function createDefaultSandboxExecutor() {
       throw new TypeError("verified-sandbox default executor requires a provider session");
     const decisions = [];
     let output = null;
+    let done = false;
     const meta = {
       runId: request.parentRunId ?? null,
       workerId: worker?.id ? `worker-${worker.id}` : null,
@@ -347,7 +402,7 @@ export function createDefaultSandboxExecutor() {
         : null;
     const input = { ...request.input };
     if (relayTarget) input.egressRelay = relayTarget;
-    await provider.session({
+    const session = await provider.session({
       id: worker.id,
       messages: [{ type: "work", input }],
       signal,
@@ -355,17 +410,17 @@ export function createDefaultSandboxExecutor() {
       onResponse: async (message) => {
         if (message?.type === "done") {
           output = message.output ?? null;
+          done = true;
           return null;
         }
         if (message?.type === "egress") {
-          const handled = await listener.handle(
-            {
-              target: message.target,
-              headers: message.headers ?? {},
-              body: message.body ?? null,
-            },
-            meta,
-          );
+          const target = normalizeEgressTarget(message.target);
+          const handled = target
+            ? await listener.handle(
+                { target, headers: message.headers ?? {}, body: message.body ?? null },
+                meta,
+              )
+            : { decision: "denied", reasonCode: "invalid-target-port" };
           decisions.push({
             id: message.id ?? null,
             decision: handled.decision,
@@ -382,7 +437,15 @@ export function createDefaultSandboxExecutor() {
         return null;
       },
     });
-    return { status: "completed", output, egress: { decisions } };
+    const failure = sessionFailure(session, done);
+    if (failure) return { status: "failed", failure, output, egress: { decisions } };
+    const childReceipt = sandboxChildReceipt(request, output);
+    return {
+      status: "completed",
+      output,
+      egress: { decisions },
+      ...(childReceipt ? { childReceipt } : {}),
+    };
   };
 }
 
@@ -407,6 +470,8 @@ export function createLiveVerifiedSandboxRuntime({
       docker,
       ...(image ? { image } : {}),
       ...(declaredTrustDomain ? { anchorTrustDomain: declaredTrustDomain } : {}),
+      // `external` is refused by the provider unless the key comes from outside.
+      ...(base.workerAnchorKey ? { anchorKey: base.workerAnchorKey } : {}),
       egressEnforcer: egressEnforcer ?? createEgressNetworkEnforcer({ docker }),
     });
   if (typeof activeProvider.start !== "function" || typeof activeProvider.stop !== "function")
@@ -482,6 +547,12 @@ export function createLiveVerifiedSandboxRuntime({
       let ledger = null;
       let relay = null;
       let monitor = null;
+      let result;
+      let failure = null;
+      // Drift aborts the executor, so a worker that could not be killed does not
+      // keep its session and mediation open.
+      const drifted = new AbortController();
+      const executorSignal = signal ? AbortSignal.any([signal, drifted.signal]) : drifted.signal;
       try {
         if (typeof composeBroker === "function") {
           const composed = await composeBroker({ request, emit: (event) => emitEgress?.(event) });
@@ -523,10 +594,10 @@ export function createLiveVerifiedSandboxRuntime({
               base.reattestationCadenceMs ?? null,
             ),
             expected: reattestationExpectations(sandboxPolicy, started),
+            onDrift: () => drifted.abort(),
           });
           monitor.start();
         }
-        let result;
         try {
           result = await sandboxExecutor({
             request,
@@ -537,7 +608,7 @@ export function createLiveVerifiedSandboxRuntime({
             ledger,
             relay,
             emitEgress,
-            signal,
+            signal: executorSignal,
           });
         } catch (error) {
           throw reattestationFailure(monitor?.snapshots?.().at(-1) ?? null) ?? error;
@@ -563,13 +634,15 @@ export function createLiveVerifiedSandboxRuntime({
         // T010: consume the provider's degraded-capture fact. A run that
         // REQUIRES drop capture fails closed when capture degraded mid-run; a
         // best-effort caller still sees the degradation surfaced in `result`.
+        // The sandbox policy is authoritative: no other setting can switch a
+        // required capture off.
         const requireDropCapture =
-          request.requireDropCapture ??
-          base.requireDropCapture ??
-          base.egress?.requireDropCapture ??
-          base.policy?.dropCapture?.required ??
-          false;
-        if (dropCapture?.degraded === true && requireDropCapture === true)
+          sandboxPolicy?.dropCapture?.required === true ||
+          egressConfig?.requireDropCapture === true ||
+          (request.requireDropCapture ??
+            base.requireDropCapture ??
+            base.policy?.dropCapture?.required) === true;
+        if (dropCapture?.degraded === true && requireDropCapture)
           throw Object.assign(new Error("drop capture degraded while required"), {
             code: "drop-capture-degraded",
           });
@@ -608,6 +681,9 @@ export function createLiveVerifiedSandboxRuntime({
               : null,
           };
         return result;
+      } catch (error) {
+        failure = error;
+        throw error;
       } finally {
         if (monitor) monitor.stop();
         if (relay && typeof relay.close === "function") {
@@ -620,8 +696,12 @@ export function createLiveVerifiedSandboxRuntime({
         if (started?.id) {
           try {
             await activeProvider.stop({ id: started.id });
-          } catch {
-            // teardown is best-effort; the provider's stop remains authoritative
+          } catch (error) {
+            // Teardown never replaces the outcome, but a surviving worker is
+            // recorded on whatever the caller receives.
+            const teardown = { removed: false, reason: String(error?.message ?? error) };
+            if (failure) failure.teardown = teardown;
+            else if (result && typeof result === "object") result.teardown = teardown;
           }
         }
       }
@@ -686,6 +766,16 @@ export function createVerifiedSandboxRuntime(config = {}) {
             timeoutMs: config.forwardTimeoutMs ?? null,
             maxBytes: config.forwardMaxBytes ?? null,
           });
+  // A persisted chain can only be re-verified with the key that wrote it.
+  if (config.ledgerFilePath && !config.ledgerKey)
+    throw Object.assign(new TypeError("verified-sandbox ledgerFilePath requires a ledgerKey"), {
+      code: "verified-sandbox-config",
+    });
+  // Without a configured key one is generated per runtime, not per invocation.
+  const ledgerKey = config.ledgerKey ?? randomBytes(32).toString("hex");
+  // One in-memory chain per run for a persisted file, so overlapping
+  // invocations append to it instead of forking it.
+  const persistedLedgers = new Map();
   const ledgerFactory =
     typeof config.ledgerFactory === "function"
       ? config.ledgerFactory
@@ -694,11 +784,11 @@ export function createVerifiedSandboxRuntime(config = {}) {
           // N2: a per-runtime generated key keeps the chain verifiable within the
           // run when the caller does not supply a key/anchor. External anchoring
           // still requires an explicit `ledgerKey` (+ publish/readAnchor).
-          const key = randomBytes(32).toString("hex");
           const runId = config.ledgerRunId ?? request.parentRunId ?? request.childRunId;
-          return createEgressLedger({
+          if (persistedLedgers.has(runId)) return persistedLedgers.get(runId);
+          const ledger = createEgressLedger({
             runId,
-            key,
+            key: ledgerKey,
             filePath: config.ledgerFilePath ?? null,
             // T002: an explicit `trustAnchor` provider carries its own trust
             // domain; legacy publish/read callbacks stay OS-user-bounded.
@@ -706,6 +796,8 @@ export function createVerifiedSandboxRuntime(config = {}) {
             publishAnchor: config.publishAnchor ?? null,
             readAnchor: config.readAnchor ?? null,
           });
+          if (config.ledgerFilePath) persistedLedgers.set(runId, ledger);
+          return ledger;
         };
   const defaults = {
     policy,
@@ -721,6 +813,7 @@ export function createVerifiedSandboxRuntime(config = {}) {
     // the recorded g3-ruling boundary `os-user-bound`; declaring `external` (or
     // supplying a host-external anchor) forces host-external re-authorization.
     anchorTrustDomain: config.anchorTrustDomain ?? null,
+    workerAnchorKey: config.workerAnchorKey ?? null,
     // T001 (AC6): cadence used when no sandbox policy declares one. A policy's
     // `attestation.cadenceMs` always wins.
     reattestationCadenceMs: config.reattestationCadenceMs ?? null,
