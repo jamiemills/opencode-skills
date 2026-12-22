@@ -97,3 +97,38 @@ test("H-15 unrelated confirmations are not clicked", () => {
     "a permission grant that never mentions cookies",
   );
 });
+
+test("H-15 a cookie name on an outer wrapper does not make a dialog a banner", () => {
+  for (const label of ["OK", "Yes", "Allow", "Continue"]) {
+    const app = (button) =>
+      new El("div", { id: "root", class: "app has-cookie-banner" }, [
+        words("Manage cookies in the footer"),
+        new El("div", { role: "dialog", position: "fixed" }, [
+          words("Delete your account?"),
+          button,
+        ]),
+      ]);
+    assert.equal(clicks(label, app), false, label);
+  }
+  // Nor does a floating app shell around the unrelated dialog.
+  const shell = (button) =>
+    new El("div", { class: "has-cookie-banner", position: "fixed" }, [
+      words("Manage cookies in the footer"),
+      new El("div", { role: "dialog" }, [words("Delete your account?"), button]),
+    ]);
+  assert.equal(clicks("Yes", shell), false);
+});
+
+test("H-15 banners split across wrappers are still accepted", () => {
+  const inOverlay = (button) =>
+    new El("div", { position: "fixed" }, [
+      new El("div", { id: "cookie-banner" }, [words("We use cookies"), button]),
+    ]);
+  assert.equal(clicks("Accept all", inOverlay), true);
+  const actions = (button) =>
+    new El("div", { class: "cookie-banner", position: "fixed" }, [
+      words("We use cookies"),
+      new El("div", { position: "sticky" }, [button]),
+    ]);
+  assert.equal(clicks("Accept all", actions), true);
+});

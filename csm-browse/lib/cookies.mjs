@@ -27,20 +27,24 @@ const WALL_SRC_RE = /cmpv2|sourcepoint|privacy-mgmt|consent|didomi|onetrust|cook
 export const CONSENT_CLICK_EXPRESSION = `(function(){
   var texts=${JSON.stringify(ACCEPT_TEXTS)};
   var named=/cookie|consent|gdpr|privacy[-_]?(banner|notice|popup)/i;
+  // The three signals must belong to one banner: the overlay holding the
+  // button is itself named or has a named element inside it, and its own text
+  // mentions cookies. A name on a wrapper further out says nothing about it.
   function isBanner(b){
-    var marked=false,floating=false,mentions=false;
+    var marked=false,banner=false;
     for(var e=b.parentElement;e&&e!==document.body&&e!==document.documentElement;e=e.parentElement){
       var tag=String(e.tagName).toLowerCase();
       if(tag==='form')return false;
-      if(named.test((e.id||'')+' '+(e.getAttribute('class')||''))){
-        marked=true;
-        if(/cookie/i.test(e.textContent||''))mentions=true;
-      }
+      if(named.test((e.id||'')+' '+(e.getAttribute('class')||'')))marked=true;
       var position=getComputedStyle(e).position;
       var role=e.getAttribute('role');
-      if(position==='fixed'||position==='sticky'||tag==='dialog'||role==='dialog'||role==='alertdialog')floating=true;
+      var modal=position==='fixed'||tag==='dialog'||role==='dialog'||role==='alertdialog';
+      if(!modal&&position!=='sticky')continue;
+      if(/cookie/i.test(e.textContent||'')){if(marked)banner=true}
+      // The nearest dialog is about something else.
+      else if(modal&&!banner)return false;
     }
-    return marked&&mentions&&floating;
+    return banner;
   }
   var buttons=document.querySelectorAll('button,[role="button"],a.button');
   for(var i=0;i<buttons.length;i++){
