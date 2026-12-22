@@ -39,6 +39,31 @@ test("candidate execution uses argument arrays and an explicit environment allow
   assert.equal((await cleanupWorkspace(root)).cleaned, true);
 });
 
+test("a cancellation that arrives before the child starts still blocks the run", async () => {
+  const root = await temp();
+  const candidate = {
+    command: node,
+    args: ["-e", "require('fs').writeFileSync('ran', '1'); setTimeout(() => {}, 1000)"],
+    cwd: root,
+    timeoutMs: 1000,
+    workspace: root,
+  };
+  const already = new AbortController();
+  already.abort();
+  const first = await executeCandidate({ ...candidate, signal: already.signal });
+  assert.equal(first.status, "blocked");
+  assert.deepEqual(first.diagnostics, ["cancelled"]);
+  // Aborted while the workspace is still being inspected, before any listener exists.
+  const during = new AbortController();
+  const pending = executeCandidate({ ...candidate, signal: during.signal });
+  during.abort();
+  const second = await pending;
+  assert.equal(second.status, "blocked");
+  assert.deepEqual(second.diagnostics, ["cancelled"]);
+  await assert.rejects(readFile(join(root, "ran")), { code: "ENOENT" });
+  await cleanupWorkspace(root);
+});
+
 test("output, timeout, cancellation, and workspace limits fail closed", async () => {
   const outputRoot = await temp();
   const output = await executeCandidate({

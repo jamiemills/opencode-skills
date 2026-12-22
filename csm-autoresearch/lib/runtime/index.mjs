@@ -207,6 +207,10 @@ async function executeCandidate({
         diagnostics: ["workspace limit exceeded before execution"],
       };
   }
+  // An abort that fired before this point has no listener to reach, and the
+  // code from here to addEventListener below never yields.
+  if (signal?.aborted)
+    return { status: "blocked", valid: false, stdout: "", stderr: "", diagnostics: ["cancelled"] };
   const child = spawn(command, args, {
     cwd,
     env: allowedEnv,
