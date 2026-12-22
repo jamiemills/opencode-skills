@@ -9,11 +9,10 @@
 // a screencast-stop deterministically resolves to {ok:false, error:'not
 // recording'} without touching ffmpeg or CDP, so it is the lightweight
 // vehicle for queue mechanics. Per-command out-files are keyed by the command
-// uuid, and processing ORDER is observed via fs.watch rename events on out/
-// (inotify preserves event order), replacing the goto handler removed by
-// T012/F-066.
-import { mkdir, writeFile, readFile, utimes, readdir } from "node:fs/promises";
-import { watch } from "node:fs";
+// uuid, and processing ORDER is read from the out-files' nanosecond mtimes
+// (set when each result is written and kept by the rename into place).
+// fs.watch is not used: macOS can drop or reorder its events.
+import { mkdir, writeFile, readFile, utimes, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -32,14 +31,6 @@ const STALE = "1111111111111-aaaaaaaa-0000-0000-0000-000000000001.json";
 const FIRST = "9999999999999-bbbbbbbb-0000-0000-0000-000000000002.json"; // filename sorts LAST
 const SECOND = "0000000000000-cccccccc-0000-0000-0000-000000000003.json"; // filename sorts FIRST
 const BROKEN = "1234567890123-dddddddd-0000-0000-0000-000000000004.json";
-
-// Out-file appearance order for FIRST/SECOND, observed via rename events.
-const processedOrder = [];
-const watcher = watch(outDir, (event, filename) => {
-  if (event === "rename" && (filename === FIRST || filename === SECOND)) {
-    if (!processedOrder.includes(filename)) processedOrder.push(filename);
-  }
-});
 
 const client = {
   async send() {
@@ -89,6 +80,9 @@ for (;;) {
   if (staleOut && firstOut && secondOut && brokenOut) {
     const entries = await readdir(cmdDir);
     const runningEntries = await readdir(runningDir);
+    const writtenAt = async (name) => (await stat(join(outDir, name), { bigint: true })).mtimeNs;
+    const processedOrder =
+      (await writtenAt(FIRST)) <= (await writtenAt(SECOND)) ? [FIRST, SECOND] : [SECOND, FIRST];
     result = {
       processedOrder,
       first: FIRST,
@@ -107,6 +101,5 @@ for (;;) {
   await sleep(50);
 }
 
-watcher.close();
 await writeFile(resultFileArg, JSON.stringify(result, null, 2));
 process.exit(0);

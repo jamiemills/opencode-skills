@@ -17,6 +17,7 @@ const { sweep } = await import("../../lib/sweep.mjs");
 const { releasePorts, stopDaemon } = await import("../../lib/cleanup.mjs");
 const { releasePortLock, breakStaleLock, claimedPortSet } = await import("../../lib/ports.mjs");
 const { setExecLayerForTests } = await import("./helpers/exec-layer.mjs");
+const { readProcessArgv } = await import("../../lib/pid-identity.mjs");
 
 const LOCK = join(root, ".ports.lock");
 const SID_RE = /^[a-z0-9][a-z0-9_-]{0,40}$/;
@@ -185,16 +186,14 @@ function spawnDaemonish(sid) {
   return spawn(process.execPath, args, { stdio: "ignore" });
 }
 
+// Wait until the child's argv is visible (/proc on Linux, ps on macOS).
 async function waitForProc(child) {
   const deadline = Date.now() + 3000;
   while (Date.now() < deadline) {
-    try {
-      await readFile(`/proc/${child.pid}/cmdline`, "utf-8");
-      return;
-    } catch {}
+    if ((await readProcessArgv(child.pid))?.length) return;
     await new Promise((r) => setTimeout(r, 20));
   }
-  throw new Error(`child ${child.pid} never gained a /proc entry`);
+  throw new Error(`child ${child.pid} argv never became visible`);
 }
 
 function childAlive(pid) {
