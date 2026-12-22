@@ -51,6 +51,39 @@ test("F-02 Authorization values and prefixed env keys are redacted inside script
   }
 });
 
+test("F-02 any literal Authorization value is redacted, whatever its shape", () => {
+  const basic = Buffer.from(["user", "pass"].join(":")).toString("base64");
+  for (const [scheme, secret] of [
+    ["Bearer", `my${"secret"}${"token"}`],
+    ["Bearer", `hunter${2}`],
+    ["Basic", basic],
+    ["token", "abc"],
+    ["Bearer", "authenticationkey"],
+    ["Bearer", `pa!ss${"word"}`],
+  ]) {
+    for (const text of [
+      `curl -H 'Authorization: ${scheme} ${secret}' x`,
+      `{"Authorization": "${scheme} ${secret}"}`,
+      `curl -H 'Authorization: ${scheme} "${secret}"' x`,
+    ]) {
+      const out = redactArtifactValue(text);
+      assert.ok(!out.includes(secret), out);
+      assert.doesNotThrow(() => assertArtifactRedacted(out));
+    }
+  }
+  for (const clean of [
+    "Authorization: Bearer $TOKEN",
+    "Authorization: Bearer ${TOKEN}",
+    "Authorization: token ${{ secrets.GITHUB_TOKEN }}",
+    "Authorization: Bearer $(cat token.txt)",
+    'Authorization: Bearer "$TOKEN"',
+    "Uses Authorization: Basic authentication.",
+    "const h = { Authorization: 'Bearer ' + token };",
+  ]) {
+    assert.equal(redactArtifactValue(clean), clean);
+  }
+});
+
 function listing(seed) {
   let text = "";
   for (let i = seed; text.length < 20_000; i += 1) {

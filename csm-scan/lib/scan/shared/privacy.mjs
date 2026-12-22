@@ -23,8 +23,10 @@ const POSIX_DOUBLE_SLASH =
   /(?:^|[\s"'=(])\/\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%+-]+)*/;
 const WINDOWS_ABSOLUTE = /(?:^|[\s"'=(])[A-Za-z]:[\\/][^\s"'<>]*/;
 const UNC_PATH = /(?:^|[\s"'=(])(?:\\\\|\\\\\\\\)[^\\\s]+(?:\\|\\\\)[^\s"'<>]+/;
+// After `Authorization: <scheme>` every literal is a credential, however short;
+// only placeholders and the prose word "authentication" are exempt.
 const SECRET =
-  /(?:-----BEGIN[ ](?:RSA |EC |OPENSSH )?PRIVATE[ ]KEY-----|\b(?:bearer|password|passwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session)\s*[:=]\s*\S+|\b[a-z][a-z0-9_-]*_token\s*[:=]\s*\S+|\b(?:gh[opusr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b|authorization["']?\s*[:=]\s*["'`]?(?:bearer|basic|token)\s+(?=[A-Za-z._~+/=-]*\d|[A-Za-z0-9._~+/=-]{20})[A-Za-z0-9._~+/=-]{8,})/i;
+  /(?:-----BEGIN[ ](?:RSA |EC |OPENSSH )?PRIVATE[ ]KEY-----|\b(?:bearer|password|passwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session)\s*[:=]\s*\S+|\b[a-z][a-z0-9_-]*_token\s*[:=]\s*\S+|\b(?:gh[opusr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b|authorization["']?\s*[:=]\s*["'`]?(?:bearer|basic|token)\s+(?:["'](?=[^\s"'`,;)+]))?(?!<[^<>\n]{0,64}>|\$[A-Za-z_{(]|authentication(?![A-Za-z0-9_~+/=-]))[^\s"'`\\]+)/i;
 const URL_CREDENTIAL = /\bhttps?:\/\/[^\s/@:]+:[^\s/@]+@/i;
 const OWNER_IDENTITY = /(?:^|[\s"'])@[A-Za-z0-9][A-Za-z0-9_-]{1,38}\b/;
 const PERSONAL_NAME = /\b[A-Z][a-z]{1,30}\s+[A-Z][a-z]{1,30}\b/;
