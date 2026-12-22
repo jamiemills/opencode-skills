@@ -1,10 +1,12 @@
 "use strict";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { entryFromArgs, parseArgs, runTraceCli, safeRunId } from "../scripts/trace.mjs";
 
@@ -96,4 +98,20 @@ test("entryFromArgs rejects a missing required field", () => {
 test("safeRunId refuses traversal and generates a safe id", () => {
   assert.match(safeRunId("../../evil"), /^run-/, "traversal is replaced by a generated id");
   assert.equal(safeRunId("run-abc_1.2"), "run-abc_1.2");
+});
+
+// G104 X-D-2
+test("the CLI behaves the same through a symlinked checkout", () => {
+  const dir = mkdtempSync(join(tmpdir(), "csm-trace-link-"));
+  try {
+    const link = join(dir, "link");
+    symlinkSync(fileURLToPath(new URL("..", import.meta.url)), link);
+    const run = spawnSync(process.execPath, [join(link, "scripts", "trace.mjs"), "bogus"], {
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /first argument must be action or decision/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

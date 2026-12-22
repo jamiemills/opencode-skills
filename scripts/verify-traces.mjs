@@ -9,9 +9,9 @@
 // The gate's own failure audit action is EXCLUDED from matching so recording a
 // failure cannot satisfy the invariant (no self-healing).
 
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { repoLogPath } from "./lib/repo-state.mjs";
 import { resolveTraceLogPath } from "./lib/trace-config.mjs";
@@ -294,7 +294,13 @@ export async function runVerifyTracesCli({
 }
 
 function isDirectInvocation() {
-  return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+  // realpath on both sides: a symlinked path must not skip the CLI and exit 0.
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
 if (isDirectInvocation()) {

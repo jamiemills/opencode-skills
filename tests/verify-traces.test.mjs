@@ -8,12 +8,15 @@ import {
   openSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import { runVerifyTracesCli, verifyTraces } from "../scripts/verify-traces.mjs";
 
@@ -189,6 +192,23 @@ test("an unflagged malformed line and a trailing fragment still fail", () => {
     assert.equal(verifyTraces({ file, runId: "run-a" }).reason, "malformed-record");
     writeFileSync(file, `${record()}\n{"torn`);
     assert.equal(verifyTraces({ file, runId: "run-a" }).reason, "malformed-record");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// G104 X-D-2: a symlinked path must not turn the gate into a silent success.
+test("the CLI behaves the same through a symlinked checkout", () => {
+  const dir = mkdtempSync(join(tmpdir(), "csm-verify-link-"));
+  try {
+    const link = join(dir, "link");
+    symlinkSync(fileURLToPath(new URL("..", import.meta.url)), link);
+    const args = ["--file", join(dir, "absent.jsonl"), "--run-id", "nope"];
+    const run = spawnSync(process.execPath, [join(link, "scripts", "verify-traces.mjs"), ...args], {
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stdout, /verify-traces: /);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

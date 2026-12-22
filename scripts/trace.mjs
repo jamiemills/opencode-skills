@@ -15,7 +15,8 @@
 // runId comes from --run-id, else CSM_RUN_ID, else a generated id. The library
 // supplies ts (UTC now) and re-validates the required fields and redaction.
 
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { appendTrace, recordDecision } from "./lib/trace-log.mjs";
 
@@ -120,7 +121,13 @@ export async function runTraceCli({
 }
 
 function isDirectInvocation() {
-  return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+  // realpath on both sides: a symlinked path must not skip the CLI and exit 0.
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
 if (isDirectInvocation()) {
