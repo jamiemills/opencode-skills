@@ -68,6 +68,8 @@ export const M = [
   "test/rr-data-extraction.test.mjs",
   "test/rr-api-extractor.test.mjs",
   "test/rr-deploy-extractor.test.mjs",
+  "test/rr-arch-conventions-git-stack.test.mjs",
+  "test/rr-arch-graph.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
