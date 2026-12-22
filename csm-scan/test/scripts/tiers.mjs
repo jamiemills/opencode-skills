@@ -65,6 +65,7 @@ export const M = [
   "test/rr-shared-files.test.mjs",
   "test/rr-shared-parsing.test.mjs",
   "test/rr-pipeline-remediation.test.mjs",
+  "test/rr-data-extraction.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
