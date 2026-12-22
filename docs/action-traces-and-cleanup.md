@@ -153,13 +153,23 @@ Cleanup removes **only**:
   available and clean, that have landed work of their own, and whose branch is
   merged into `main`; and
 - registered temp dirs under the allowlist `/tmp/csm-*` or `/tmp/opencode/csm-*`
-  (never the current session's own directory).
+  (never the current session's own directory) whose owning process has exited
+  and that were not kept on purpose.
 
 It **refuses and skips** anything else — the main checkout, unmanaged or
 detached worktrees, non-`wt/` branches, non-allowlisted paths — and never uses
 `git worktree remove --force` for an unverified path. Every removal **and every
 refusal** is written to the trace log. Cleanup is idempotent and tolerates
 registry entries whose path no longer exists.
+
+A registered temp directory records the process that owns it. While that
+process is alive, cleanup leaves the directory alone and lists it as skipped, in
+a dry run and with `--apply`. A directory kept on purpose (`pack --keep-staging`
+or `--release`) is also skipped after the process exits; remove it with
+`node scripts/wt-session.mjs cleanup --apply --remove-kept <dir>` (the flag may
+be repeated, and the directory must still be inside the temp allowlist). Skips
+are traced as `cleanup-skip` and do not change the exit code. Entries without an
+owner are removed as before.
 
 A lane that has not started is refused with "has no landed work of its own
 (not started)". The stale-resource sweep run by `create` leaves temporary
