@@ -93,3 +93,20 @@ test("I-20 adding candidates keeps the lineage of pruned ancestors", () => {
     ["child", "grand", "root"],
   );
 });
+
+test("X-Ib-4 an absolute protected path is refused rather than ignored", () => {
+  for (const entry of ["/r/policy", "C:\\r\\policy", "../policy"])
+    assert.throws(
+      () => protectedPathRefusal({ changedPaths: ["policy/x"] }, [entry]),
+      /must be relative to the workspace/,
+      entry,
+    );
+});
+
+test("X-Ib-4 protected paths match across Unicode normal forms", () => {
+  for (const [path, entry] of [
+    ["po\u0301l/x", "p\u00f3l"],
+    ["p\u00f3l/x", "po\u0301l"],
+  ])
+    assert.throws(() => protectedPathRefusal({ changedPaths: [path] }, [entry]), /protected paths/);
+});

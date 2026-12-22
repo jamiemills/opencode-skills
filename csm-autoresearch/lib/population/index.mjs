@@ -235,14 +235,27 @@ function migrate(archive, islands = [], options = {}) {
   });
 }
 
-// Compared case-insensitively: on a case-insensitive filesystem "Policy" is "policy".
+// Compared case-insensitively and in NFC: on a case-insensitive filesystem
+// "Policy" is "policy", and macOS treats composed and decomposed names as one.
 function comparablePath(path) {
-  return posix.normalize(String(path).replaceAll("\\", "/")).replace(/\/+$/, "").toLowerCase();
+  return posix
+    .normalize(String(path).replaceAll("\\", "/"))
+    .replace(/\/+$/, "")
+    .normalize("NFC")
+    .toLowerCase()
+    .normalize("NFC");
 }
 
 function protectedPathRefusal(candidate, protectedPaths = []) {
   const changed = [...(candidate.changedPaths ?? []), ...(candidate.paths ?? [])];
-  const guarded = protectedPaths.map(comparablePath);
+  const guarded = protectedPaths.map((entry) => {
+    const path = comparablePath(entry);
+    // Changes are declared relative to the workspace, so such an entry would
+    // silently protect nothing.
+    if (/^(?:\/|[a-z]:|\.\.(?:\/|$))/.test(String(entry).replaceAll("\\", "/").toLowerCase()))
+      throw new Error(`protected paths must be relative to the workspace: ${entry}`);
+    return path;
+  });
   const forbidden = changed.filter((value) => {
     const path = comparablePath(value);
     // An absolute or escaping path cannot be shown to miss a protected one.
