@@ -731,7 +731,7 @@ function readBounded(repoPath, relPath, cap) {
 // above, so the rendered count is reproducible by a reader.
 const PYTHON_COUNTING_RULE =
   "tests/test_*.py + tests/**/test_*.py + conftest.py, excluding tests/fixtures/**, tests/support/**, _fuzz_harnesses.py, strategies.py, __init__.py";
-// Disclosed instead when a nested glob counted a file the anchored ones miss.
+// Disclosed instead when a counted file lies outside the root `tests/` layout.
 const PYTHON_NESTED_COUNTING_RULE =
   "test_*.py + *_test.py + conftest.py at any depth, excluding test fixtures/support dirs, scripts/ outside a test dir, virtualenv and vendored packages, _fuzz_harnesses.py, strategies.py, __init__.py";
 
@@ -971,7 +971,11 @@ export async function scan(repoPath, overview) {
   // Each is conditional-absent so non-python repos and python repos without
   // the pattern keep byte-identical findings.
   const isPython = ecosystems.includes("python");
-  const nested = PYTHON_NESTED_GLOBS.some((glob) => namingFinal.includes(glob));
+  // Judged from the files, not the globs, so it holds however the descriptor
+  // spells its patterns.
+  const nested = [...(byEco.get("python") ?? [])].some(
+    (file) => !/^tests\/(?:.*\/)?test_[^/]*\.py$|(?:^|\/)conftest\.py$/.test(file),
+  );
   const pythonRule = nested ? PYTHON_NESTED_COUNTING_RULE : PYTHON_COUNTING_RULE;
   const countingRule = isPython ? pythonRule : undefined;
   const metaTests = isPython ? detectMetaTests(matchedSorted) : undefined;
