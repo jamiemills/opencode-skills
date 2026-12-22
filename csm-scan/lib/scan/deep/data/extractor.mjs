@@ -566,6 +566,8 @@ function extractSql(text, path) {
     // anything named, or led by an unquoted constraint keyword.
     if (named || SQL.otherConstraint.test(core)) return;
     if (/^PERIOD\s+FOR\b/i.test(core) || SQL.like.test(core)) return;
+    // Oracle and Snowflake `ADD` forms that are settings, not columns.
+    if (/^(?:SUPPLEMENTAL\s+LOG|SEARCH\s+OPTIMIZATION)\b/i.test(core)) return;
     const plain = core.match(SQL.plainIndex);
     if (plain && (plain[1] !== undefined || !SQL_TYPE_NAMES.test(plain[3] ?? ""))) {
       const columns = parseColumnList(parenContent(core, plain[0].length - 1));

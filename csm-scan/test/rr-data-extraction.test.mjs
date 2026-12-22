@@ -202,6 +202,8 @@ test("G1-06: ALTER TABLE ADD of a constraint never records a column", () => {
     "ADD NOT NULL a",
     "ADD FULLTEXT (a)",
     "ADD SPATIAL (a)",
+    "ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
+    "ADD SEARCH OPTIMIZATION",
     "ADD (CONSTRAINT df DEFAULT 0 FOR a)",
   ];
   for (const form of forms) {
