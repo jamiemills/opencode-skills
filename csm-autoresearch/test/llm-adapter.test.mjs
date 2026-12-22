@@ -7,6 +7,7 @@ import {
   LiveModeRefusedError,
   createProposer,
   screenProposals,
+  stable,
 } from "../lib/llm/index.mjs";
 import { proposalRequest } from "./fixtures/llm-stub.mjs";
 
@@ -92,4 +93,22 @@ test("I-32 only absolute paths are redacted, so proposals stay distinct", async 
     ["~/notes/key", `~${redacted}`],
   ])
     assert.deepEqual(await propose([input]), [expected], input);
+});
+
+test("X-Ib-2 proposals that differ only in a redacted part are both kept", async () => {
+  const routes = ["cache GET /api/users", "cache GET /api/orders"];
+  const proposer = createProposer({
+    transport: () =>
+      [...routes, `  ${routes[0].toUpperCase()} `, routes[1]].map((content) => ({ content })),
+  });
+  const result = await proposer.propose({ id: "q", content: "c" });
+  assert.deepEqual(
+    result.proposals.map((item) => item.content),
+    ["cache GET [PATH_REDACTED]", "cache GET [PATH_REDACTED]"],
+  );
+  assert.equal(new Set(result.proposals.map((item) => item.id)).size, 2);
+  const emitted = JSON.stringify(result);
+  for (const route of routes)
+    for (const secret of ["/api/", stable(route), stable(route.toLowerCase())])
+      assert.equal(emitted.includes(secret), false, secret);
 });
