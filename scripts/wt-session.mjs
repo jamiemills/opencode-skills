@@ -21,6 +21,8 @@
 //       explicit --reconcile opt-in instead stashes tracked foreign edits to a
 //       named stash, merges, and restores them after the check-only post-merge
 //       verification; untracked collisions always refuse (never auto-stashed).
+//       The branch is rebased onto local main, or onto origin/main when main is
+//       behind it; a diverged main is refused.
 //       Exits non-zero when the merge happened but verification failed, the
 //       stash could not be re-applied, or a requested push did not happen.
 //   node scripts/wt-session.mjs nuke <goal-slug> [--force] [--root <repo>]
@@ -433,10 +435,14 @@ function dirtyPaths(root) {
   return { tracked, untracked, renamed };
 }
 
-function mainUpdatePaths(root, branch) {
-  return gitRaw(root, ["diff", "--name-only", "--no-renames", "-z", "main", branch])
-    .split("\0")
-    .filter(Boolean);
+// What the ff-only merge would change in main: the branch's own differences and,
+// when the base is ahead of main, the base's (the rebase brings those along).
+function mainUpdatePaths(root, branch, base) {
+  const diff = (ref) =>
+    gitRaw(root, ["diff", "--name-only", "--no-renames", "-z", "main", ref])
+      .split("\0")
+      .filter(Boolean);
+  return [...new Set([...diff(branch), ...diff(base)])];
 }
 
 // Same path, or one is a directory containing the other (file/directory clash).
@@ -447,8 +453,8 @@ function pathsOverlap(a, b) {
 // Refuse, or (with `reconcile`) stash the tracked foreign edits, when the main
 // checkout has uncommitted changes to paths the merge would update. Returns the
 // created stash (identified by commit id, never by stack position), else null.
-function guardDirtyMain(root, slug, branch, { reconcile = false } = {}) {
-  const updatePaths = mainUpdatePaths(root, branch);
+function guardDirtyMain(root, slug, branch, base, { reconcile = false } = {}) {
+  const updatePaths = mainUpdatePaths(root, branch, base);
   if (updatePaths.length === 0) return null;
   const { tracked, untracked, renamed } = dirtyPaths(root);
   const collides = (p) => updatePaths.some((u) => pathsOverlap(p, u));
@@ -556,6 +562,20 @@ function hasLandedWork(root, branch) {
   }
 }
 
+// The ref a lane is rebased onto. Unpushed commits on local main (lanes merged
+// serially, pushed once at the end) must be part of it, or the ff-only merge
+// into main can never succeed.
+function mergeBaseRef(root, hasRemote) {
+  if (!hasRemote || !gitOk(root, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]))
+    return "main";
+  const contains = (ref, ancestor) => gitOk(root, ["merge-base", "--is-ancestor", ancestor, ref]);
+  if (contains("refs/heads/main", "refs/remotes/origin/main")) return "main";
+  if (contains("refs/remotes/origin/main", "refs/heads/main")) return "origin/main";
+  throw new Error(
+    "main and origin/main have diverged — reconcile them in the main checkout before merging",
+  );
+}
+
 export function mergeWorktree(root, slug, { push = false, reconcile = false } = {}) {
   const branch = `wt/${slug}`;
   if (!gitOk(root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])) {
@@ -588,13 +608,13 @@ export function mergeWorktree(root, slug, { push = false, reconcile = false } = 
     }
   }
   if (push && !hasRemote) throw new Error("no origin remote — cannot push");
-  const base = hasRemote ? "origin/main" : "main";
+  const base = mergeBaseRef(root, hasRemote);
   // S6 guard — AFTER base resolution and BEFORE the rebase (which would mutate
   // the wt history): when both main and wt/<slug> changed skill-source or
   // generated paths since their merge-base, the rebase + ff-only merge would
   // fight over derived trees. Abort deterministically with zero mutation.
   // Using merge-base(base, branch) (the same base the rebase uses) prevents
-  // mis-fires when local main is simply behind origin/main.
+  // mis-fires when local main is behind origin/main, or ahead of it.
   const mb = git(root, ["merge-base", base, branch]);
   const mainTouchedGuard = gitDiffDirty(root, mb, "main", S6_GUARD_PATHS);
   const wtTouchedGuard = gitDiffDirty(root, mb, branch, S6_GUARD_PATHS);
@@ -605,8 +625,8 @@ export function mergeWorktree(root, slug, { push = false, reconcile = false } = 
   // T010 clean-main precondition — BEFORE the rebase (zero mutation on refusal):
   // refuse a merge whose updated paths collide with uncommitted main edits, or
   // stash those tracked edits behind the explicit --reconcile opt-in.
-  const reconcileStash = guardDirtyMain(root, slug, branch, { reconcile });
-  const hasOwnCommits = git(root, ["rev-list", "--count", `main..${branch}`]) !== "0";
+  const reconcileStash = guardDirtyMain(root, slug, branch, base, { reconcile });
+  const hasOwnCommits = git(root, ["rev-list", "--count", `${base}..${branch}`]) !== "0";
   let verification = null;
   let restored = true;
   try {

@@ -774,3 +774,91 @@ test(
     for (const c of calls) assert.equal(c.options.env.NPM_CONFIG_WORKSPACE_DIR, c.options.cwd);
   }),
 );
+
+// A throwaway repo whose main is published to a local bare "origin".
+function addOrigin(root, base) {
+  const remote = path.join(base, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(root, ["remote", "add", "origin", remote]);
+  git(root, ["push", "-q", "origin", "main"]);
+  return remote;
+}
+
+// Move origin/main ahead of local main, as another clone's push would.
+function advanceOrigin(remote, base, rel) {
+  const clone = path.join(base, `clone-${path.basename(rel)}`);
+  execFileSync("git", ["clone", "-q", remote, clone], { stdio: "ignore" });
+  git(clone, ["config", "user.email", "t@test"]);
+  git(clone, ["config", "user.name", "test"]);
+  commitFile(clone, rel, "theirs", `origin ${rel}`);
+  git(clone, ["push", "-q", "origin", "main"]);
+}
+
+test(
+  "L-06: lanes merge serially while local main is ahead of origin",
+  withRepo((root, base) => {
+    const remote = addOrigin(root, base);
+    const lane = (slug) => createWorktree(root, slug, base).dir;
+    const [a, b, c] = [lane("a"), lane("b"), lane("c")];
+    commitFile(a, "csm-a/SKILL.md", "a", "a");
+    commitFile(b, "plain.txt", "b", "b");
+    commitFile(c, "csm-c/SKILL.md", "c", "c");
+
+    mergeWorktree(root, "a"); // not pushed
+    mergeWorktree(root, "b");
+    assert.ok(fs.existsSync(path.join(root, "plain.txt")));
+
+    // S6 still refuses a lane that has not been rebased onto the merged main...
+    const tip = git(c, ["rev-parse", "HEAD"]);
+    assert.throws(() => mergeWorktree(root, "c"), /merge guard \(S6\)[\s\S]*git rebase main,/);
+    assert.equal(git(c, ["rev-parse", "HEAD"]), tip);
+    // ...and following its advice now works, including the final push.
+    git(c, ["rebase", "-q", "main"]);
+    assert.equal(mergeWorktree(root, "c", { push: true }).pushed, true);
+    assert.equal(git(remote, ["rev-parse", "main"]), git(root, ["rev-parse", "main"]));
+  }),
+);
+
+test(
+  "L-06: local main behind origin still merges onto origin/main",
+  withRepo((root, base) => {
+    const remote = addOrigin(root, base);
+    const { dir } = createWorktree(root, "work", base);
+    commitFile(dir, "work.txt", "w", "w");
+    createWorktree(root, "idle", base);
+    advanceOrigin(remote, base, "theirs.txt");
+
+    // An untracked file that origin's commit would overwrite refuses up front.
+    fs.writeFileSync(path.join(root, "theirs.txt"), "mine");
+    const tip = git(dir, ["rev-parse", "HEAD"]);
+    assert.throws(() => mergeWorktree(root, "work"), /would update/);
+    assert.equal(git(dir, ["rev-parse", "HEAD"]), tip);
+    fs.rmSync(path.join(root, "theirs.txt"));
+
+    mergeWorktree(root, "work");
+    assert.ok(fs.existsSync(path.join(root, "work.txt")));
+    assert.ok(fs.existsSync(path.join(root, "theirs.txt")));
+
+    // Fast-forwarding an unstarted lane onto origin is not landed work of its own.
+    git(root, ["push", "-q", "origin", "main"]);
+    advanceOrigin(remote, base, "more.txt");
+    mergeWorktree(root, "idle");
+    const report = wt.detectLeftovers(root, { managedRoot: base });
+    assert.equal(report.worktrees.find((w) => w.branch === "wt/idle").landed, false);
+  }),
+);
+
+test(
+  "L-06: diverged main and origin/main are refused without mutation",
+  withRepo((root, base) => {
+    const remote = addOrigin(root, base);
+    const { dir } = createWorktree(root, "d", base);
+    commitFile(dir, "d.txt", "d", "d");
+    advanceOrigin(remote, base, "theirs.txt");
+    commitFile(root, "ours.txt", "ours", "ours");
+    const tips = () => [git(root, ["rev-parse", "main"]), git(dir, ["rev-parse", "HEAD"])];
+    const before = tips();
+    assert.throws(() => mergeWorktree(root, "d"), /diverged/);
+    assert.deepEqual(tips(), before);
+  }),
+);
