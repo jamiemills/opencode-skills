@@ -67,6 +67,7 @@ export const M = [
   "test/rr-pipeline-remediation.test.mjs",
   "test/rr-data-extraction.test.mjs",
   "test/rr-api-extractor.test.mjs",
+  "test/rr-deploy-extractor.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",
