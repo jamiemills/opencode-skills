@@ -72,6 +72,15 @@ function response(
   return value;
 }
 
+// Every response says whether the host scored the metrics or the candidate reported them.
+function labelled(metricsSource, evaluate) {
+  return async (request) => {
+    const value = await evaluate(request);
+    value.provenance.limits.metricsSource = metricsSource;
+    return value;
+  };
+}
+
 function policyChecks({
   sandbox,
   network,
@@ -181,9 +190,12 @@ function createGeneratedProvider({
   credentials = "none",
   sandboxProvider = "unverified",
   scoreOutput,
+  requireScorer = false,
 } = {}) {
   if (scoreOutput !== undefined && typeof scoreOutput !== "function")
     throw new TypeError("scoreOutput must be a function");
+  if (requireScorer && !scoreOutput) throw new TypeError("requireScorer needs scoreOutput");
+  const metricsSource = scoreOutput ? "host-scored" : "candidate-reported";
   if (!HASH.test(evaluatorHash ?? "") || !HASH.test(environmentHash ?? ""))
     throw new TypeError("provider hashes must be sha256");
   if (
@@ -219,6 +231,7 @@ function createGeneratedProvider({
   diagnostics.push(...(attestation.diagnostics ?? []));
   const provider = Object.freeze({
     mode: "generated",
+    metricsSource,
     sandboxProvider,
     sandboxVerified: diagnostics.length === 0,
     sandboxAttestation: attestation.evidence ?? null,
@@ -253,7 +266,7 @@ function createGeneratedProvider({
       limits: { ...limits },
       cleanup: { supported: true, verifiable: true },
     }),
-    async evaluate(request) {
+    evaluate: labelled(metricsSource, async (request) => {
       validateRequest(request);
       if (diagnostics.length > 0)
         return response(
@@ -380,7 +393,7 @@ function createGeneratedProvider({
           sandboxProvider,
         );
       }
-    },
+    }),
   });
   return provider;
 }
@@ -422,4 +435,11 @@ function probeSandbox({ provider } = {}) {
   };
 }
 
-export { createGeneratedProvider, hash, policyChecks, probeSandbox, REQUIRED_ATTESTATION_CONTROLS };
+export {
+  createGeneratedProvider,
+  hash,
+  labelled,
+  policyChecks,
+  probeSandbox,
+  REQUIRED_ATTESTATION_CONTROLS,
+};

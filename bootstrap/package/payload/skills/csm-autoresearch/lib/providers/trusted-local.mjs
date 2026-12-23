@@ -6,6 +6,7 @@ import { relative, resolve, sep } from "node:path";
 import { assertNoSymlinkComponents } from "../../../../lib/durable-json/index.mjs";
 import { cleanupWorkspace, createWorkspace, executeCandidate } from "../runtime/index.mjs";
 import { validateRequest, validateResponse } from "../protocol/index.mjs";
+import { labelled } from "./generated.mjs";
 
 const HASH = /^sha256:[0-9a-f]{64}$/;
 const FORBIDDEN = /^(?:evaluator|tests?|fixtures?|policy|credentials?)$/i;
@@ -179,9 +180,12 @@ async function createTrustedLocalProvider({
   approval: approvalMetadata,
   candidateSources = {},
   scoreOutput,
+  requireScorer = false,
 } = {}) {
   if (scoreOutput !== undefined && typeof scoreOutput !== "function")
     throw new TypeError("scoreOutput must be a function");
+  if (requireScorer && !scoreOutput) throw new TypeError("requireScorer needs scoreOutput");
+  const metricsSource = scoreOutput ? "host-scored" : "candidate-reported";
   if (
     !HASH.test(sourceHash ?? "") ||
     !HASH.test(evaluatorHash ?? "") ||
@@ -246,6 +250,7 @@ async function createTrustedLocalProvider({
   }
   return Object.freeze({
     mode: "trusted-local",
+    metricsSource,
     trust: "trusted-process-no-os-isolation",
     approval: approved,
     sourceHash,
@@ -253,7 +258,7 @@ async function createTrustedLocalProvider({
     mutationAllowlist: [...mutationAllowlist],
     dependencyAllowlist: [...dependencies],
     envAllowlist: [...envAllowlist],
-    async evaluate(request) {
+    evaluate: labelled(metricsSource, async (request) => {
       validateRequest(request);
       const variant = variants.get(request.candidate.id);
       const expectedHash = variant?.sourceHash ?? sourceHash;
@@ -391,7 +396,7 @@ async function createTrustedLocalProvider({
           /* executeCandidate performs and verifies normal cleanup */
         }
       }
-    },
+    }),
   });
 }
 
