@@ -13,8 +13,28 @@ import { regenPlan, runRegen, verifyFresh } from "../scripts/regen.mjs";
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+// Ambient git variables (hooks set them) and user config must not point this
+// file's git at another repository. Read at call time, so a test can plant them.
+function gitEnv() {
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"])
+    delete env[name];
+  return env;
+}
+
+const git = (cwd, args) => spawnSync("git", args, { cwd, env: gitEnv(), encoding: "utf8" });
+
+// Makes a copy its own checkout with every file in it tracked.
+function initCopy(dest) {
+  for (const args of [
+    ["init", "-q"],
+    ["add", "-A"],
+  ])
+    assert.equal(git(dest, args).status, 0, `git ${args[0]} failed`);
+}
+
 function trackedRels() {
-  const r = spawnSync("git", ["ls-files"], { cwd: REPO, encoding: "utf8" });
+  const r = git(REPO, ["ls-files"]);
   assert.equal(r.status, 0, "git ls-files failed");
   return new Set(r.stdout.split("\n").filter(Boolean));
 }
@@ -86,6 +106,40 @@ test("verifyFresh confirms the committed generated mirrors are current", async (
   assert.equal(ok, true, issues.join("; "));
 });
 
+test("FU-031: an inherited GIT_DIR or GIT_INDEX_FILE cannot redirect the test's git", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "csm-regen-decoy-"));
+  const names = ["GIT_DIR", "GIT_INDEX_FILE"];
+  const saved = names.map((name) => [name, process.env[name]]);
+  try {
+    const decoy = join(sandbox, "decoy");
+    const copy = join(sandbox, "repo");
+    for (const [dir, file] of [
+      [decoy, "victim.txt"],
+      [copy, "copied.txt"],
+    ]) {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(join(dir, file), `${file}\n`);
+    }
+    initCopy(decoy);
+    const index = join(decoy, ".git", "index");
+    const before = sha256(fs.readFileSync(index));
+
+    process.env.GIT_DIR = join(decoy, ".git");
+    process.env.GIT_INDEX_FILE = index;
+    initCopy(copy);
+
+    assert.equal(sha256(fs.readFileSync(index)), before, "the decoy index changed");
+    assert.equal(git(copy, ["ls-files"]).stdout, "copied.txt\n");
+    assert.ok(trackedRels().has("scripts/regen.mjs"), "trackedRels listed another repository");
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
 test("regenerating twice in a temp copy leaves generated artifacts identical", async () => {
   const tracked = trackedRels();
   const sandbox = await mkdtemp(join(tmpdir(), "csm-regen-"));
@@ -97,11 +151,7 @@ test("regenerating twice in a temp copy leaves generated artifacts identical", a
   const generators = regenPlan(copy).filter((step) => step.id !== "fmt");
   try {
     cloneTracked(copy, tracked);
-    for (const args of [
-      ["init", "-q"],
-      ["add", "-A"],
-    ])
-      assert.equal(spawnSync("git", args, { cwd: copy }).status, 0, `git ${args[0]} failed`);
+    initCopy(copy);
     await symlink(join(REPO, "node_modules"), join(copy, "node_modules"), "dir");
 
     runRegen({ root: copy, steps: generators, stdio: "pipe" });

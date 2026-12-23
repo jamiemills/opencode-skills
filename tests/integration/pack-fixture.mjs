@@ -19,6 +19,7 @@ export function cleanEnv() {
   return env;
 }
 
+// The 300 s timeout is a per-child hang guard; the J-11 test (two nested suites) took 167 s in total on a loaded machine.
 export function run(command, args, cwd) {
   return execFileAsync(command, args, {
     cwd,

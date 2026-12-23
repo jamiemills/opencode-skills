@@ -92,13 +92,17 @@ function isPid(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+// The start time in the text of /proc/<pid>/stat (field 22); null when the line
+// is too short. The command name (field 2) may itself hold spaces and ")".
+export function procStartTime(statText) {
+  return statText.slice(statText.lastIndexOf(")") + 2).split(" ")[19] || null;
+}
+
 // When a process started, as an opaque token; null when it cannot be told.
 function processStart(pid) {
   try {
     if (process.platform === "linux") {
-      // Field 22; the command name (field 2) may itself hold spaces and ")".
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || null;
+      return procStartTime(fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
     }
     const started = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",

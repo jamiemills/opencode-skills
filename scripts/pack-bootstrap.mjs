@@ -339,6 +339,7 @@ async function assertNoSymlinkPath(path, label = "destination") {
 // /tmp and /var). This is the trusted-system-symlink rule of lib/durable-json,
 // restated because the packer runs without installed dependencies. Every other
 // link is refused; the returned path holds none, so all later checks are strict.
+// Change this together with isTrustedSystemSymlink in lib/durable-json.
 async function canonicalOutputRoot(path) {
   const pending = resolve(path).split(sep).filter(Boolean);
   let current = sep;
@@ -424,6 +425,7 @@ const isNoise = (rel) => rel === ".DS_Store" || rel.endsWith("/.DS_Store");
 // Returns the tracked files under `paths` (repo-relative). Untracked files that
 // git does not ignore refuse the pack, because they may be new sources someone
 // forgot to add; ignored files are left out and named on stderr.
+// scripts/check-suite.mjs mappedSources applies the same source set; change both together.
 async function listSources(paths) {
   const [tracked, untracked, ignored] = await Promise.all([
     gitFiles(["--cached"], paths),

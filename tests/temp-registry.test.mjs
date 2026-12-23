@@ -433,3 +433,11 @@ test("X-D-1: an owner is alive until proved gone, and a reused pid is not the ow
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("FU-033: procStartTime reads field 22 past a command name with spaces and parentheses", () => {
+  // Fields 3..52 of /proc/<pid>/stat, each holding 1000 + its own number.
+  const fields = Array.from({ length: 50 }, (_, i) => String(1003 + i));
+  const line = `4242 (a ) b (c) ${fields.join(" ")}\n`;
+  assert.equal(registry.procStartTime(line), "1022");
+  assert.equal(registry.procStartTime(`4242 (a ) b (c) ${fields.slice(0, 19).join(" ")}`), null);
+});
