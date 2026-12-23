@@ -994,12 +994,14 @@ test("V10b: the trace passage names the plugin as a writer that does not redact"
   const doc = read("docs/action-traces-and-cleanup.md").replace(/\s+/g, " ");
   assert.ok(
     doc.includes(
-      "`scripts/opencode-plugin/csm-continue.js` appends to the same log with its own " +
-        "`appendFileSync` and calls neither `redact` nor `redactString`",
+      "`scripts/opencode-plugin/csm-continue.js` appends with its own `appendFileSync` " +
+        "to the file that `traceTarget` in the same script returns",
     ),
     "the passage no longer names the plugin as a writer that does not redact",
   );
+  assert.ok(doc.includes("The function calls neither `redact` nor `redactString`"));
   assert.ok(!doc.includes("Trace records are redacted before they are written."));
+  assert.ok(!doc.includes("appends to the same log"));
 });
 
 // The inputs are fixed here so that a changed one is noticed; what is written

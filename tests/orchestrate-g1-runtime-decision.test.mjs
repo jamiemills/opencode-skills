@@ -949,6 +949,10 @@ test("CO-27c: a piece beside one marker is replaced only at an end of the secret
   const marker = ["[REDAC", "TED]"].join("");
   assert.equal(wireText(`${marker}Qthird3 x`, env), `${marker}${marker} x`);
   assert.equal(wireText(`${marker}Qsecond2 x`, env), `${marker}Qsecond2 x`);
+  // A middle piece that is all of the text on one side of the marker stays too.
+  assert.equal(wireText(`${marker}Qsecond2`, env), `${marker}Qsecond2`);
+  assert.equal(wireText(`Qsecond2${marker}`, env), `Qsecond2${marker}`);
+  assert.equal(wireText(`${marker}Qsecond2${marker}`, env), `${marker}${marker}${marker}`);
 });
 
 test("CO-27c: the console line finds a secret that holds a line break", (t) => {
@@ -1043,5 +1047,11 @@ test("CO-27c: a header name in an array still hides the item after it", (t) => {
 test("CO-27c: redactLine leaves a backslash run that stands before a quote", () => {
   const value = ["Qv", "bnMkLpOiUy"].join("");
   assert.equal(redactLine(`token=\\"${value}`), `token=\\"${value}`);
+  for (const quote of ['"', "'"]) {
+    for (const run of ["\\", "\\\\", "\\\\\\"]) {
+      const line = `token=${run}${quote}${value}`;
+      assert.equal(redactLine(line), line, JSON.stringify(line));
+    }
+  }
   assert.equal(redactLine(`token=\\${value}`), "[redacted]");
 });

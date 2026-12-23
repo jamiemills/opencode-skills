@@ -82,10 +82,13 @@ credentials out of trace fields.
 `writeTrace` in `scripts/lib/trace-log.mjs` passes the record it makes from an
 entry to `redact` before it writes the line, and `appendTrace` and
 `recordDecision` write through `writeTrace`. The `trace` function in
-`scripts/opencode-plugin/csm-continue.js` appends to the same log with its own
-`appendFileSync` and calls neither `redact` nor `redactString`: for a build
-record whose `runId` is `password: <value>` (`<value>` as defined below), its
-line holds `password: <value>` as given.
+`scripts/opencode-plugin/csm-continue.js` appends with its own `appendFileSync`
+to the file that `traceTarget` in the same script returns, and writes nothing
+when that returns none. `traceTarget` reads `CSM_TRACE_LOG` and no configuration
+file, so a `traceLogPath` set there does not move the plugin's lines. The
+function calls neither `redact` nor `redactString`: for a build record whose
+`runId` is `password: <value>` (`<value>` as defined below), its line holds
+`password: <value>` as given.
 
 The rules are `redactString`
 and `redact` in `scripts/lib/trace-log.mjs`, with `TRIGGERS`, `WORD`,

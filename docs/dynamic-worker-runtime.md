@@ -170,7 +170,9 @@ and a string value in the data of a trace record also have replaced, where the
 text holds it whole, the value of an environment variable whose name
 `CREDENTIAL_KEY_RE` (`artifact.mjs`) matches, if that value has four characters
 or more. An array item that `HEADER_NAME_RE` (`artifact.mjs`) matches is kept as
-written in a trace record. `redactText` (`recovery.mjs`) decides what else of
+written in a trace record, unless a key above it matches `SECRET_KEY`
+(`recovery.mjs`): the value of such a key is replaced as a whole. `redactText`
+(`recovery.mjs`) decides what else of
 such a value is replaced. Names whose value is replaced on a console line and in
 a trace record when the text only repeats it:
 
