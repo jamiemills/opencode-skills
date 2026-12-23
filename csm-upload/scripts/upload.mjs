@@ -96,9 +96,15 @@ const SECRET_PATTERNS = [
   ),
   // A quoted key, including one inside an escaped JSON string (\\"authToken\\":).
   new RegExp(String.raw`["'][A-Za-z0-9_.-]*${SINGULAR_KEY}\\*["']\s*:\s*\\*["']?[^\s"'<>]+`, "i"),
-  // x["password"] = "v" and "password" => "v": only a quoted value counts.
+  // x["password"] = "v" and "password" => "v": only a quoted value counts. A
+  // template literal that opens with an interpolation names no value.
   new RegExp(
-    String.raw`["'][A-Za-z0-9_.-]*${SINGULAR_KEY}\\*["']\s*(?:\]\s*)?(?:=>|:=|=(?![=>]))\s*${NOT_EMPTY}(?:\\*["']){1,3}[^\s"'<>]+`,
+    String.raw`["'][A-Za-z0-9_.-]*${SINGULAR_KEY}\\*["']\s*(?:\]\s*)?(?:=>|:=|=(?![=>]))\s*${NOT_EMPTY}(?:(?:\\*["']){1,3}|(?:\\*\x60){1,3}(?!\x60|\$\{))[^\s"'<>]+`,
+    "i",
+  ),
+  // A value joined on to an empty string: token = "" + "v".
+  new RegExp(
+    String.raw`(?:${SINGULAR_KEY}|${PLURAL_KEY})\\*["']?\s*(?:\]\s*)?${OPERATOR}\s*(?:(?<e>\\*["'\x60])\k<e>\s*\+\s*){1,8}${NOT_EMPTY}(?:\\*["'\x60]){1,3}(?!\$\{)[^\s"'<>\x60]+`,
     "i",
   ),
   new RegExp(
@@ -111,7 +117,16 @@ const SECRET_PATTERNS = [
     String.raw`(?:${SINGULAR_KEY}|${PLURAL_KEY})["']?[ \t]*:[ \t]*>[-+0-9]{0,2}[ \t]*(?:#[^\r\n]{0,512})?\r?\n(?:[ \t]*\r?\n){0,100}[ \t]+\S`,
     "i",
   ),
+  // The first item of a YAML block list under a plural key. The key starts its
+  // line, so that no blank or comment line is rescanned from a second key; the
+  // comments stop at U+2028 and U+2029 because "^" matches after those too.
+  new RegExp(
+    String.raw`^[ \t]*(?:-[ \t]+)?["']?[A-Za-z0-9_.-]{0,128}${PLURAL_KEY}["']?[ \t]*:[ \t]*(?:#[^\r\n\u2028\u2029]*)?\r?\n(?:[ \t]*(?:#[^\r\n\u2028\u2029]*)?\r?\n){0,100}[ \t]*-[ \t]+${PLURAL_VALUE}`,
+    "im",
+  ),
   // netrc entries separate the field from its value by white space only.
+  // Without a login, only a line starting with "machine" tells one from prose.
+  /^[ \t]*machine\s+\S+\s+password\s+[^\s"'<>]+/im,
   /\bmachine\s+\S+\s+(?:(?:login|account|port)\s+\S+\s+){1,3}password\s+[^\s"'<>]+/i,
   /\bmachine\s+\S+\s+password\s+\S+\s+login\s+\S/i,
   /\bdefault\s+(?:(?:login|account)\s+\S+\s+){1,2}password\s+[^\s"'<>]+/i,

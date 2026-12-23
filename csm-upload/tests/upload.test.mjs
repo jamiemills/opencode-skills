@@ -1378,6 +1378,42 @@ test("X-H-6: near misses of those shapes are accepted", async () => {
   assert.equal(result.code, 0, `${result.stderr}`);
 });
 
+const FU079_SECRETS = {
+  backtickIndexed: `x["${PASS}"] = \`${filler}\``,
+  backtickIndexedTriple: `x["${PASS}"] = \`\`\`${filler}\`\`\``,
+  pluralYamlList: `${PASS}s:\n  - ${filler}`,
+  pluralYamlListQuoted: `db_${PASS}s: # rotated\n\n  # primary\n  - "${filler}"`,
+  netrcNoLogin: `machine h.invalid ${PASS} ${filler}`,
+  netrcNoLoginLines: `machine h.invalid\n  ${PASS} ${filler}`,
+  emptyConcat: `${TOK}=""+"${filler}"`,
+  emptyConcatSpaced: `const ${TOK} = '' + "" + '${filler}';`,
+  emptyConcatIndexed: `x["${TOK}"] = "" + \`${filler}\``,
+};
+
+test("FU-079: backtick, YAML list, login-less netrc and empty concatenation are refused", async () => {
+  const missed = [];
+  for (const [shape, content] of Object.entries(FU079_SECRETS)) {
+    const result = await scanOutcome("data.txt", content);
+    if (!/Content scan refused/.test(result.stderr)) missed.push(shape);
+  }
+  assert.deepEqual(missed, []);
+});
+
+test("FU-079: near misses of those shapes are accepted", async () => {
+  const clean = [
+    `The machine needs a ${PASS} before use`,
+    `${TOK}s:\n  - name`,
+    `x["${TOK}"] = \`\${t}\``,
+    `x["${TOK}"] = \`\`;`,
+    `${TOK} = ""`,
+    `${TOK} = "" + "";`,
+    `${TOK} = "" + value;`,
+    `${TOK} = "" + \`\${t}\`;`,
+  ];
+  const result = await scanOutcome("notes.txt", clean.join("\n"));
+  assert.equal(result.code, 0, `${result.stderr}`);
+});
+
 test("X-H-6: the scan stays linear on long adversarial input", async () => {
   const size = 250_000;
   const inputs = [
@@ -1403,9 +1439,18 @@ for (const [shape, unit] of [
   ["plural key with no value", `${PASS}s=`],
   ["plural key with a slashed value", `${TOK}s=x/`],
   ["folded block header inside its own comment", `${PASS}:>#`],
+  ["indexed key opening an interpolated template", `"${TOK}"]=\`\${`],
+  ["plural list header with no item", `${PASS}s:\n`],
+  ["plural list header over blank lines", `${PASS}s:\n\n\n`],
+  ["plural list header inside comment lines", `#${PASS}s:\n`],
+  ["plural list header inside its own comment", `${PASS}s:#`],
+  ["plural list header before a Unicode line separator", `${PASS}s:#\u2028`],
+  ["netrc machine line with no password", `machine h.invalid\n`],
+  ["netrc keyword over blank lines", `machine\n\n\n`],
+  ["empty concatenation with no value", `${TOK}=""+`],
 ]) {
   test(`X-H-6: the scan stays linear on a repeated ${shape}`, async () => {
-    const content = unit.repeat(Math.floor((1024 * 1024 - 1) / unit.length));
+    const content = unit.repeat(Math.floor((1024 * 1024 - 1) / Buffer.byteLength(unit)));
     const started = Date.now();
     const result = await scanOutcome("big.txt", content);
     const elapsed = Date.now() - started;
