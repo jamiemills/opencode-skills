@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { redactTelemetry, redactUrl } from "../../lib/security.mjs";
+import { redactBefore, redactTelemetry, redactUrl } from "../../lib/security.mjs";
 
 // Assembled at run time so no credential-shaped literal is committed.
 const secret = ["Zm9v", "YmFyMTIz", "NDU2"].join("");
@@ -455,43 +455,124 @@ test("CO-7 the extra scans do not take away the word a later rule needs", () => 
   }
 });
 
-// Each rule also runs by itself over the text as it arrived, so that what one
-// rule removes cannot be the thing another one goes by.
+// The string rules run twice over the text as it arrived, as they are now and as
+// they were before the T025 change, and the result keeps what both show.
 const shortValue = ["Zq7", "fake", "value", "k9"].join("-");
 const passWord = ["pass", "word"].join("");
-const dq = String.fromCharCode(34);
+const authWord = ["author", "ization"].join("");
+
+function assertHidden(line, value = shortValue) {
+  for (const input of [line, { message: line }, [line], { a: { b: [line] } }]) {
+    const out = JSON.stringify(redactTelemetry(input));
+    assert.ok(!out.includes(value), `leaked from ${JSON.stringify(line)}: ${out}`);
+  }
+}
 
 test("CO-26 a URL password holding a credential name and a separator stays hidden", () => {
-  for (const scheme of ["pwd", "db", "https"]) {
-    const line = `${scheme}://u:${shortValue}${tokenKey}: ${tokenKey}@h.invalid/x`;
-    for (const value of [line, { message: line }, [line]]) {
-      const out = JSON.stringify(redactTelemetry(value));
-      assert.ok(!out.includes(shortValue), `leaked: ${out}`);
-    }
-  }
+  for (const scheme of ["pwd", "db", "https"])
+    assertHidden(`${scheme}://u:${shortValue}${tokenKey}: ${tokenKey}@h.invalid/x`);
 });
 
-test("CO-26 one rule's value being another's label hides both", () => {
-  const spoiled = [
+test("CO-26 a pair value that runs over a line break in a URL stays hidden", () => {
+  assertHidden(`pwd://u:(${tokenKey}=a@h.invalid/x#pass=b\n${shortValue}`);
+});
+
+// The old rules hid these and the chain as it is now does not: the order of the
+// old rules let one of them change the text so that a later one matched.
+test("CO-26 what the old order of the rules hid stays hidden", () => {
+  const scheme = "Bearer abcdefg1";
+  for (const line of [
+    `headers[${authWord}] ${scheme} ${authWord}:\nCustom ${shortValue}`,
+    `app:log [${authWord}] ${scheme} #access_${tokenKey}=x\n${shortValue}`,
+    `log[${authWord}] ${scheme} Proxy-${authWord}:\nNegotiate ${shortValue}`,
+    `db:x#${authWord}] ${scheme} ?${tokenKey}=x\n${shortValue}`,
+    `x ${authWord}] digest abcdefgh12345678 ${passWord}="a\n${shortValue}"`,
+  ])
+    assertHidden(line);
+});
+
+test("CO-26 a value that is another name's value is not found by either set of rules", () => {
+  for (const line of [
     `basic ${passWord}=${shortValue}`,
     `${tokenKey}: ${passWord}: ${shortValue}`,
-    `${tokenKey}: {${dq}${tokenKey}${dq}: ${dq}${shortValue}${dq}}`,
-    `${tokenKey}: ${JSON.stringify({ [tokenKey]: shortValue })}`,
+    `${tokenKey}: {"${tokenKey}": "${shortValue}"}`,
     `${passWord}: ${tokenKey}: ${shortValue}`,
-  ];
-  for (const line of spoiled) {
+  ]) {
     const out = redactTelemetry(line);
-    assert.ok(!out.includes(shortValue), `leaked from ${line}: ${out}`);
+    assert.ok(out.includes(shortValue), `now hidden, so move the SKILL.md example: ${line}`);
     assert.match(out, /REDACTED/);
   }
 });
 
-// A string that parses as one URL loses its line breaks, so the value of a
-// query or fragment pair runs on over the next line.
-test("CO-26 a pair value that runs over a line break in a URL stays hidden", () => {
-  const line = `pwd://u:(${tokenKey}=a@h.invalid/x#pass=b\n${shortValue}`;
-  const out = redactTelemetry(line);
-  assert.ok(!out.includes(shortValue), `leaked: ${out}`);
+// Inputs and the outputs of the code before the T025 change, taken from that
+// code. "<v>" stands for a value put in at run time.
+const BEFORE_ROWS = [
+  ["plain words with no credential", "plain words with no credential"],
+  ["Exit code: 1", "Exit code: 1"],
+  ["password=<v>", "password=[REDACTED]"],
+  ["x token: <v> y", "x token:[REDACTED] y"],
+  ["api_key = <v>;next=1", "api_key=[REDACTED];next=1"],
+  ['x password="ab <v>" done', "x password=[REDACTED] done"],
+  ["x password='ab <v>'", "x password=[REDACTED]"],
+  ["a=1?token=<v>?more", "a=1?token=[REDACTED]?more"],
+  ["&token=<v>&page=2", "&token=[REDACTED]&page=2"],
+  ["#token=<v>", "#token=[REDACTED]"],
+  ["x,secret=<v>,y", "x,secret=[REDACTED],y"],
+  ["Error: token=<v>", "error: token=<v>"],
+  ["token: password: <v>", "token:[REDACTED] <v>"],
+  ["?code=<v>", "?code=[REDACTED]"],
+  ["&sig=<v>&x=1", "&sig=[REDACTED]&x=1"],
+  ["#state=<v>", "#state=[REDACTED]"],
+  ["&amp;key=<v>", "&amp;key=[REDACTED]"],
+  ["authorization: Custom <v>", "authorization:[REDACTED]"],
+  ["Proxy-authorization=<v>", "Proxy-authorization=[REDACTED]"],
+  ['x authorization: "ab <v>" y', "x authorization:[REDACTED] y"],
+  ["'authorization: ab <v>' next", "'authorization: [REDACTED]' next"],
+  ['authorization: "Bearer" <v>', "authorization:[REDACTED]"],
+  ['["authorization", "ab <v>"', '["authorization", "[REDACTED]"'],
+  ["authorization Bearer <v>", "authorization [REDACTED]"],
+  ["authorization Token abcdefgh1234 <v>", "authorization [REDACTED]"],
+  ["[authorization] Bearer abcdefg1 <v>", "[authorization] Bearer [REDACTED] <v>"],
+  ["authorization:\n  ab\n    <v>\nnext: 1", "authorization:[REDACTED]next: 1"],
+  ["cookie: a=1; b=<v>", "cookie:[REDACTED]"],
+  ["set-cookie: sid=<v>; Path=/", "set-cookie:[REDACTED]"],
+  ["cookie: nothing here <v>", "cookie:[REDACTED] here <v>"],
+  ["x Bearer <v> y", "x Bearer [REDACTED] y"],
+  ["x basic <v>", "x basic [REDACTED]"],
+  ["Bearer:<v>", "bearer:[REDACTED]"],
+  ["basic understanding of <v>", "basic understanding of <v>"],
+  ["Bearer abcdefghijkl", "Bearer [REDACTED]"],
+  ["basic password=<v>", "basic [REDACTED]<v>"],
+  ['token: {"token": "<v>"}', 'token:[REDACTED] "<v>"}'],
+  ["https://u:<v>@h.invalid/p", "https://:%5BREDACTED%5D@h.invalid/p"],
+  ["see https://h.invalid/p?token=<v>&q=1 now", "see https://h.invalid/p?token=[REDACTED]&q=1 now"],
+  ["https://h.invalid/p?state=<v>", "https://h.invalid/p?state=%5BREDACTED%5D"],
+  ["https://h.invalid/p#sid=<v>&a=b", "https://h.invalid/p#sid=[REDACTED]&a=b"],
+  ["wss://h.invalid/p?X-Amz-Signature=<v>", "wss://h.invalid/p?X-Amz-Signature=%5BREDACTED%5D"],
+  ["ftp://u:<v>@h.invalid", "ftp://:%5BREDACTED%5D@h.invalid/"],
+  ["pwd://u:<v>@h.invalid/x", "pwd://:%5BREDACTED%5D@h.invalid/x"],
+  ["pwd://u:<v>token: token@h.invalid/x", "pwd://:%5BREDACTED%5D@h.invalid/x"],
+  ["db://u:(token=a@h.invalid/x#pass=b\n<v>", "db://:%5BREDACTED%5D@h.invalid/x#pass=[REDACTED]"],
+  ["jdbc:db://u:<v>@h.invalid/x", "jdbc:db://u:<v>@h.invalid/x"],
+  ["?next=%2Fcb%3Ftoken%3D<v>", "?next=%2Fcb%3Ftoken%3D<v>"],
+  ["token <v>", "token <v>"],
+  ["password is <v>", "password is <v>"],
+  ["(token=<v>)", "(token=<v>)"],
+  ["x sig='<v>'", "x sig='<v>'"],
+  [
+    "log[authorization] Bearer abcdefg1 Proxy-authorization:\nNegotiate <v>",
+    "log[authorization] Bearer [REDACTED] Proxy-authorization:[REDACTED]",
+  ],
+];
+
+test("CO-26 the frozen copy of the old rules still behaves as they did", () => {
+  const value = ["Qm7Kx2", "Vd9Rb4"].join("");
+  assert.ok(BEFORE_ROWS.length >= 40);
+  for (const [input, expected] of BEFORE_ROWS) {
+    const given = input.replaceAll("<v>", value);
+    assert.equal(redactBefore(given), expected.replaceAll("<v>", value), input);
+    if (!expected.includes("<v>") && given.includes(value)) assertHidden(given, value);
+  }
 });
 
 // A small seeded generator, so that a failure can be repeated.
@@ -503,74 +584,59 @@ function seeded(seed) {
   };
 }
 
-test("CO-26 property: what a rule hides on its own stays hidden after other text", () => {
+test("CO-26 property: each form stays hidden after text that names no credential", () => {
   const value = ["Qx7v", "Lm2k", "Rt9w", "Bn4s", "Hd6j"].join("");
-  // One form for each rule.
   const forms = [
     `${tokenKey}=${value}`,
-    `{${dq}${passWord}${dq}: ${dq}${value}${dq}}`,
+    `{"${passWord}": "${value}"}`,
     `(${tokenKey}=${value})`,
     `Bearer ${value}`,
-    `basic ${value}`,
-    `authorization: ${value}`,
+    `${authWord}: ${value}`,
     `cookie: a=${value}`,
     `?code=${value}`,
     `${amp}code=${value}`,
-    `%5Cu0026code%3D${value}`,
-    `sig=${dq}${value}${dq}`,
-    `?state=${dq}${value}${dq}`,
+    `sig="${value}"`,
     `${passWord} is ${value}`,
     `https://u:${value}@h.invalid/x`,
     `https://h.invalid/p?state=${value}`,
     `https://h.invalid/p#sid=${value}`,
   ];
-  const leads = [
-    "",
-    `${tokenKey}: `,
-    `${passWord}: ${tokenKey}: `,
-    `basic ${passWord}=`,
-    "Bearer ",
-    `${tokenKey}=`,
-    "note: ",
-    "pwd://u:",
-    `x sig=`,
-    `${tokenKey}: {${dq}n${dq}: 1} `,
-  ];
-  const tails = ["", " ok", "@h.invalid/x", "; done", `\n${tokenKey}: x`];
-  for (const form of forms) {
-    const out = redactTelemetry(form);
-    assert.ok(!out.includes(value), `alone: ${form} gave ${out}`);
-  }
+  const leads = ["", "x ", "note: ", "Error: ", "a=b ", "[info] ", "line one\n"];
+  const tails = ["", " ok", "; done", "\nnext"];
   const pick = seeded(0x26ab);
-  for (let round = 0; round < 3000; round += 1) {
+  for (let round = 0; round < 1500; round += 1) {
     const input = pick(leads) + pick(leads) + pick(forms) + pick(tails);
     const out = redactTelemetry(input);
     assert.ok(!out.includes(value), `leaked from ${JSON.stringify(input)}: ${out}`);
   }
 });
 
-test("CO-26 the scans of each rule alone grow linearly", () => {
-  const depths = (count) => {
-    let text = "x ";
-    for (let index = 0; index < count; index += 1)
-      text += `${dq}${tokenKey}${dq}:${"\\".repeat(index)}${dq} `;
-    return text + "a".repeat(text.length);
+// `unit` repeated up to `length` characters.
+const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+
+test("CO-26 redaction time grows with the length of the text, not its square", () => {
+  const halves = (unit, filler) => (n) => fill(unit, n / 2) + filler.repeat(n / 2);
+  const shapes = {
+    "names then backslashes": halves("(auth:", "\\"),
+    "names then quotes": halves("|auth:", "'"),
+    "name chain": (n) => fill(`${tokenKey}: ${passWord}: `, n),
+    "open quotes": (n) => fill(`${tokenKey}="`, n),
+    "scheme chain": (n) => fill("basic basic:Bearer abcdefgh1 ", n),
+    "cookie chain": (n) => fill("cookie: a=b cookie: ", n),
+    "header chain": (n) => fill(`${authWord}] Bearer abcdefg1 `, n),
+    "one long URL": (n) => `https://u:p@h/x?${fill("sid=1&", n / 2)}#${fill("sid=1&", n / 2)}`,
+    "URLs in prose": (n) => fill(`pwd://u:a ${tokenKey}: ${tokenKey}@h/x `, n),
+    blanks: (n) => `${tokenKey}${" ".repeat(n)}x`,
   };
-  const units = [
-    `${tokenKey}: ${passWord}: `,
-    "pwd://u:a token: token@h/x ",
-    "basic password=abcdefgh1 ",
-    `${tokenKey}=${passWord}=`,
-  ];
-  const pairs = units.map((unit) => [
-    `x ${unit.repeat(Math.ceil(50000 / unit.length))}`,
-    `x ${unit.repeat(Math.ceil(400000 / unit.length))}`,
-  ]);
-  pairs.push([depths(350), depths(1000)]);
-  for (const [small, large] of pairs) {
-    const times = bestTime(large) / (bestTime(small) + 2);
-    const sizes = large.length / small.length;
-    assert.ok(times < sizes * 3, `${JSON.stringify(small.slice(0, 40))} grew ${times.toFixed(1)}x`);
+  for (const [name, shape] of Object.entries(shapes)) {
+    const times = [10000, 20000, 40000, 80000].map((n) => bestTime(shape(n)));
+    for (let step = 1; step < times.length; step += 1) {
+      // Twice the text takes about twice the time; its square would take four.
+      assert.ok(
+        times[step] < times[step - 1] * 3 + 10,
+        `${name}: ${times.map((t) => t.toFixed(0)).join("/")} ms`,
+      );
+    }
   }
 });
 

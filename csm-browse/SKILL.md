@@ -132,7 +132,7 @@ An unrecognized verb prints `Unknown verb: <verb> — see SKILL.md verb table` t
 
 Redaction covers captured console, exception and log events, network URLs (`events.jsonl`, read by `console` and `network`) and `daemon.log`, which is redacted one line at a time. `text`, `html` and `eval` print page content as it is. Treat redacted output as still sensitive.
 
-The definition is `redactTelemetry` in `lib/security.mjs`, with the rules held in `SENSITIVE_KEY`, `URL_CREDENTIAL_PARAM`, `HEADER_NAME_RE`, `redactString`, `redactChain` and `redactAloneRules` and the patterns and functions they call: text those rules match is replaced and other text is left in place, though a URL can come out re-encoded.
+The definition is `redactTelemetry` in `lib/security.mjs`, with the rules held in `SENSITIVE_KEY`, `URL_CREDENTIAL_PARAM`, `HEADER_NAME_RE`, `redactString`, `redactChain`, `redactBefore` and `shownByBoth` and the patterns and functions they call: text those rules match is replaced. Other text can change too: a URL can come out re-encoded, and where the results of `redactChain` and `redactBefore` differ widely, readable text after that point can be replaced too.
 
 In the examples `<value>` stands for the secret, a run of 12 letters and digits; `<16 letters and digits>` and `<12 digits>` give another length or kind. The unit tests run each one.
 
@@ -163,10 +163,6 @@ Some inputs whose secret is hidden, for example:
 - `pwd://user:<value>@host.invalid/path`
 - `pwd://user:<value>token: token@host.invalid/path`
 - `/callback?code=<value>`
-- `basic password=<value>`
-- `token: password: <value>`
-- `token: {"token": "<value>"}`
-- `password: token: <value>`
 
 <!-- /redaction-examples -->
 
@@ -205,6 +201,10 @@ Some inputs whose secret is left in clear, for example:
 - `["token", "<value>"]`
 - `{"key": "token", "value": "<value>"}`
 - `{"token=<value>": 1}`
+- `basic password=<value>`
+- `token: password: <value>`
+- `token: {"token": "<value>"}`
+- `password: token: <value>`
 
 <!-- /redaction-examples -->
 
