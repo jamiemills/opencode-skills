@@ -197,3 +197,122 @@ test("B-22: terminal worker states stick until a retry or a later attempt", () =
     "running",
   );
 });
+
+test("J-06 (related limit): only an explicit required lowers a declared verified sandbox", () => {
+  const capability = { execution: { isolation: "verified-sandbox", attestation: "required" } };
+  const gateFor = (report) =>
+    isolationGate({ capability, adapter: { effectiveIsolation: report } });
+  for (const report of [{ isolation: "trusted-in-process" }, "trusted-in-process"]) {
+    const bare = gateFor(report);
+    assert.equal(bare.ok, false, JSON.stringify(report));
+    assert.equal(bare.failure.failure.code, "isolation-unavailable");
+    assert.equal(bare.required, "verified-sandbox");
+    assert.equal(bare.attestation, "required");
+  }
+  const lowered = gateFor({ isolation: "trusted-in-process", required: "trusted-in-process" });
+  assert.equal(lowered.ok, true);
+  assert.equal(lowered.attestation, "none");
+});
+
+const unconfined = [
+  "seccomp=unconfined",
+  "seccomp:unconfined",
+  "apparmor=unconfined",
+  "apparmor:unconfined",
+];
+const securityOpt = (...extra) => ({
+  host: { SecurityOpt: ["no-new-privileges:true", ...extra] },
+});
+
+test("FU-015: an unconfined seccomp or apparmor option fails a control", () => {
+  assert.equal(attest().confinementDefault, true);
+  assert.equal(attest(securityOpt("seccomp=builtin")).confinementDefault, true);
+  for (const option of unconfined)
+    assert.equal(attest(securityOpt(option)).confinementDefault, false, option);
+});
+
+test("FU-015: re-attestation refuses a worker that reports an unconfined option", async () => {
+  const provider = {
+    start: async () => ({ id: "cid-rr", egress: { internalNetwork: "n1" } }),
+    inspect: async () => inspectJson(securityOpt("seccomp=unconfined")),
+    stop: async () => {},
+  };
+  const runtime = createLiveVerifiedSandboxRuntime({
+    provider,
+    defaults: {
+      workerSource: "export {};\n",
+      reattestationCadenceMs: 20,
+      sandboxExecutor: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return { status: "completed" };
+      },
+    },
+  });
+  await assert.rejects(
+    async () => {
+      const result = await runtime.invoke({ request: { childRunId: "run-rr-child" } });
+      if (result.status !== "completed") throw Object.assign(new Error(), result.failure);
+    },
+    { code: "verified-sandbox-attestation-drift" },
+  );
+});
+
+test("FU-015: userinfo in a URL that does not start the value is a credential", () => {
+  const credentialsNone = (value) =>
+    attestDockerWorker({ ...inspectJson(), env: [`UPSTREAM=${value}`] }).credentialsNone;
+  const userinfo = ["user", "pw@db.invalid/app"].join(":");
+  assert.equal(credentialsNone(`jdbc:postgresql://${userinfo}`), false);
+  assert.equal(credentialsNone(`see postgres://${userinfo}`), false);
+  assert.equal(credentialsNone("jdbc:postgresql://db.invalid:5432/app"), true);
+});
+
+const envCredentialsNone = (value) =>
+  attestDockerWorker({ ...inspectJson(), env: [`UPSTREAM=${value}`] }).credentialsNone;
+const fakePassword = ["fake", "value"].join("-");
+
+test("CO-6: a URL password with an empty user name is a credential", () => {
+  for (const url of [
+    `redis://:${fakePassword}@cache.invalid:6379/0`,
+    `rediss://:${fakePassword}@cache.invalid`,
+    `jdbc:postgresql://:${fakePassword}:tail@db.invalid/app`,
+  ])
+    assert.equal(envCredentialsNone(url), false, url);
+  for (const value of [
+    "redis://cache.invalid:6379/0",
+    "http://host.invalid:8080/a@b",
+    "http://host.invalid:8080/path?to=a@b",
+    "http://[::1]:8080/a@b",
+    "redis://:@cache.invalid",
+    "cache.invalid:6379",
+  ])
+    assert.equal(envCredentialsNone(value), true, value);
+});
+
+test("CO-6: re-attestation refuses an empty-user URL password", async () => {
+  const provider = {
+    start: async () => ({ id: "cid-rr", egress: { internalNetwork: "n1" } }),
+    inspect: async () => ({
+      ...inspectJson(),
+      env: [`UPSTREAM=redis://:${fakePassword}@cache.invalid`],
+    }),
+    stop: async () => {},
+  };
+  const runtime = createLiveVerifiedSandboxRuntime({
+    provider,
+    defaults: {
+      workerSource: "export {};\n",
+      reattestationCadenceMs: 20,
+      sandboxExecutor: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return { status: "completed" };
+      },
+    },
+  });
+  await assert.rejects(
+    async () => {
+      const result = await runtime.invoke({ request: { childRunId: "run-rr-child" } });
+      if (result.status !== "completed") throw Object.assign(new Error(), result.failure);
+    },
+    { code: "verified-sandbox-attestation-drift" },
+  );
+});

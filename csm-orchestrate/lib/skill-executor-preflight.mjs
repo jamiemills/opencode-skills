@@ -14,6 +14,7 @@ const blocked = (code, message) => ({
 // declaration would wrongly refuse the csm-autoresearch trusted-local/registered
 // route, whose effective isolation is trusted-in-process). Precedence:
 // adapter-reported effective isolation > static capability declaration > refuse.
+// The REQUIRED tier is the declared one unless the report sets `required` itself.
 // Unknown/unsupported effective isolation is always refused (fail closed).
 export const VERIFIED_SANDBOX = "verified-sandbox";
 export const TRUSTED_IN_PROCESS = "trusted-in-process";
@@ -196,13 +197,13 @@ export function resolveEffectiveIsolation({
   const declared = declaredIsolation(capability);
   const report = readEffectiveIsolation(adapter, request);
   const isolation = report?.isolation ?? declared ?? "unknown";
-  // The report is authoritative for the requirement too: a mode-aware adapter
-  // that runs a weaker (trusted) route must be able to override the static
-  // verified-sandbox declaration without being refused.
-  const required = report?.required ?? report?.isolation ?? declared ?? isolation;
+  // A mode-aware adapter that runs a weaker (trusted) route overrides the static
+  // verified-sandbox declaration only by setting `required`. A report that merely
+  // names a weaker isolation is held to the declared tier and refused.
+  const required = report?.required ?? declared ?? report?.isolation ?? isolation;
   // A declared attestation requirement belongs to the declared tier: it holds
-  // unless the report legitimately runs a weaker tier, and a report cannot
-  // waive it otherwise.
+  // unless the report explicitly lowers `required`, and a report cannot waive it
+  // otherwise.
   const lowered = ISOLATION_RANK[required] < ISOLATION_RANK[declared];
   const declaredAttestation = lowered ? null : (capability?.execution?.attestation ?? null);
   const attestation =
