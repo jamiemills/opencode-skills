@@ -174,6 +174,8 @@ The definition is `redactArtifactValue` in `lib/scan/shared/privacy.mjs`, with t
 
 In the examples `<value>` stands for the secret, a run of 12 letters and digits, and `<word>` for 12 letters. A count gives another length or kind, as in `<36 letters and digits>` or `<4 digits>`. `<address>` stands for a made-up email address, `<newline>` for a line break and `<backtick>` for a backtick. The unit tests run each example as one string, apart from the argument array in the last list, which is passed as data.
 
+The rules also change text that holds no secret. The prose line `see --password below`, for example, is written as `see --password [redacted]`: the word after the flag is replaced, not the word before it.
+
 Some inputs whose secret is hidden, for example:
 
 <!-- redaction-examples: redactArtifactValue hidden -->
