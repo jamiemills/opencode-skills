@@ -715,8 +715,9 @@ test("CO-26 a URL's credential parameters are marked in one pass over its query"
   assert.equal(redactUrl("x:a ?sid=1"), viaSet.toString());
 });
 
-// The collectors redact a payload and then the whole entry again, so each value
-// here is read back from events.jsonl, after both calls.
+// Each value here is read back from events.jsonl. The collectors redact a
+// payload and then the whole entry again; fields they put in the entry itself,
+// such as errorText, are redacted once.
 const bearer = "Bearer abcdefg1";
 const twiceLines = [
   `app:log [${authWord}] ${bearer}&${tokenKey}=x\n${shortValue}`,
@@ -844,6 +845,52 @@ test("CO-26 each rule set is applied until its own result stops changing", () =>
     const out = redactTelemetry(input);
     assert.ok(!out.includes(found), `${JSON.stringify(input)}: ${out}`);
   }
+});
+
+// A text the two rule sets treat differently, so that their results are joined.
+const quoted = ["Qm7Kx2", "Vd9Rb4"].join("");
+const queried = ["Hn5Tq8", "Wz3Lc6"].join("");
+const diverging = JSON.stringify(`x sig='${quoted}' (${tokenKey}=${queried}) done`);
+
+test("CO-26 a JSON text nested past what calls can follow is still written", async () => {
+  for (const depth of [3000, 20000]) {
+    const text = "[".repeat(depth) + diverging + "]".repeat(depth);
+    const events = await written([consoleText(text), logged(text)]);
+    assert.equal(events.length, 2, `${depth}: an event was dropped`);
+    for (const out of [...events, redactTelemetry(text)])
+      assert.ok(!out.includes(quoted) && !out.includes(queried), `${depth}: shown`);
+  }
+});
+
+// A limit on one size: comparing whole subtrees at every level takes seconds
+// here, one descent some tens of milliseconds.
+test("CO-26 joining nested JSON does not compare each level with all below it", () => {
+  const depth = 1000;
+  const text =
+    "[".repeat(depth) + "[" + "1,".repeat(100 * depth) + diverging + "]" + "]".repeat(depth);
+  const start = performance.now();
+  const out = redactTelemetry(text);
+  const taken = performance.now() - start;
+  assert.ok(out.includes("1,1,1") && !out.includes(quoted), "joined as values");
+  assert.ok(taken < 1000, `${taken.toFixed(0)} ms`);
+
+  // The same for the last two applications, which differ only at the bottom.
+  const nested = (leaf) => {
+    let value = [...Array.from({ length: 100 * depth }, () => 1), leaf];
+    for (let at = 0; at < depth; at += 1) value = [value];
+    return value;
+  };
+  const [last, next] = [nested("a"), nested("b")];
+  const before = performance.now();
+  withoutUnsettled(last, next);
+  const compared = performance.now() - before;
+  assert.ok(compared < 1000, `${compared.toFixed(0)} ms`);
+});
+
+test("CO-26 settled JSON texts with different keys are the marker", () => {
+  // Not JSON as it arrives; the two rule sets rewrite it into different keys.
+  const text = `{"":" ${tokenKey}:"" ","sig=''":"${quoted}"}`;
+  assert.equal(redactTelemetry(text), '"[REDACTED]"');
 });
 
 test("CO-26 property: two calls show nothing that two calls of either rule set hide", () => {
