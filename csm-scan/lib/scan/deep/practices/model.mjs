@@ -916,6 +916,66 @@ const HOOK_PROGRAMS = new Set(
 const SHELL_SETUP_WORDS = new Set("cd declare export local readonly set typeset unset".split(" "));
 const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
 const ENV_VALUE_FLAGS = new Set(["-u", "-C", "--unset", "--chdir"]);
+// A `<<WORD` heredoc opener; `<<<` and the shift in `$((1<<2))` are not one.
+const HEREDOC_OPEN = /(?<![<\d])<<(?!<)-?[ \t]*["'\\]?[A-Za-z_]/;
+// `run: |` or `run: >`, with optional chomping, indentation digit and comment.
+const BLOCK_RUN = /^( *(?:- +)?)run: +([|>])(?:[+-]?([1-9])?|([1-9])[+-])? *(?:\s#.*)?$/;
+
+// A line of a folded block that joins its neighbours.
+const isFoldable = (line) => line !== "" && !/^[ \t]/.test(line);
+const indentOf = (line) => line.match(/^ */)[0].length;
+
+// A folded block joins neighbouring lines with a space; blank and more-indented
+// lines keep their newlines.
+function blockValue(style, lines) {
+  if (style === "|") return lines.join("\n");
+  let value = lines[0] ?? "";
+  for (let index = 1; index < lines.length; index++) {
+    value += (isFoldable(lines[index - 1]) && isFoldable(lines[index]) ? " " : "\n") + lines[index];
+  }
+  return value;
+}
+
+// The shallow YAML parser rejects block scalars, so each block under `run:` is
+// swapped for a quoted one-line placeholder that maps back to its text. A block
+// with inconsistent indentation is left in place, so the parser rejects it.
+function liftRunBlocks(text) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  const blocks = new Map();
+  const kept = [];
+  for (let index = 0; index < lines.length; index++) {
+    const header = lines[index].match(BLOCK_RUN);
+    if (header === null) {
+      kept.push(lines[index]);
+      continue;
+    }
+    const [, prefix, style, digitLast, digitFirst] = header;
+    const keyColumn = prefix.length;
+    let end = index + 1;
+    while (end < lines.length && (lines[end].trim() === "" || indentOf(lines[end]) > keyColumn)) {
+      end++;
+    }
+    const body = lines.slice(index + 1, end);
+    const digit = digitLast ?? digitFirst;
+    const first = body.find((line) => line.trim() !== "");
+    const indent = digit ? keyColumn + Number(digit) : indentOf(first ?? "");
+    if (body.some((line) => line.trim() !== "" && indentOf(line) < indent)) {
+      kept.push(lines[index]);
+      continue;
+    }
+    const placeholder = `\u0000block${blocks.size}`;
+    blocks.set(
+      placeholder,
+      blockValue(
+        style,
+        body.map((line) => line.slice(indent)),
+      ),
+    );
+    kept.push(`${prefix}run: "${placeholder}"`);
+    index = end - 1;
+  }
+  return { source: kept.join("\n"), blocks };
+}
 
 // The command segments of a shell line, each as its words. Quotes, backslash
 // escapes, backticks and `$(...)` keep a word together, so no part of a value
@@ -933,7 +993,9 @@ function shellSegments(line) {
   for (let index = 0; index < line.length; index++) {
     const char = line[index];
     if (char === "\\" && quote !== "'") {
-      word += char + (line[++index] ?? "");
+      const next = line[++index] ?? "";
+      // A backslash-newline continues the line: the shell removes both.
+      if (next !== "\n") word += char + next;
     } else if (quote !== null) {
       if (char === quote) quote = null;
       word += char;
@@ -961,11 +1023,18 @@ function shellSegments(line) {
   return segments;
 }
 
+// A heredoc body is data, not commands: nothing below its opening line is read.
+function beforeHeredocBody(script) {
+  const opener = script.search(HEREDOC_OPEN);
+  const end = opener === -1 ? -1 : script.indexOf("\n", opener);
+  return end === -1 ? script : script.slice(0, end);
+}
+
 // The program a hook line runs, or null when it only sets variables. A word
 // outside the closed vocabulary may itself be a secret, so it is redacted, and
 // the result is always a single token.
-function hookProgram(line) {
-  for (const words of shellSegments(line)) {
+function hookProgram(script) {
+  for (const words of shellSegments(beforeHeredocBody(script))) {
     let index = 0;
     while (words[index] === "{" || words[index] === "}" || words[index] === "!") index++;
     while (ASSIGNMENT_WORD.test(words[index] ?? "")) index++;
@@ -986,9 +1055,10 @@ function hookProgram(line) {
 }
 
 function lefthookCommands(text) {
+  const { source, blocks } = liftRunBlocks(text);
   let parsed;
   try {
-    parsed = parseYamlShallow(text);
+    parsed = parseYamlShallow(source);
   } catch {
     return null;
   }
@@ -1002,7 +1072,7 @@ function lefthookCommands(text) {
     else if (command !== null && typeof command === "object" && typeof command.run === "string")
       raw = command.run;
     if (raw === null) return;
-    const program = hookProgram(raw);
+    const program = hookProgram(blocks.get(raw) ?? raw);
     if (program !== null && !seen.has(program)) {
       seen.add(program);
       commands.push(program);

@@ -85,3 +85,35 @@ for (const [shape, lefthook] of Object.entries(HOOK_SHAPES)) {
     assert.deepEqual([...(await hookKinds(lefthook(`PW=hunter2${MARK} npm test`)))], ["npm"]);
   });
 }
+
+const block = (header, lines, pad) => [header, ...lines.map((line) => `${pad}${line}`)].join("\n");
+
+test("FU-070 block-style lefthook run yields a redacted-safe program name", async () => {
+  const secret = `hunter2${MARK}`;
+  const shapes = {
+    commands: (header, lines) =>
+      `pre-commit:\n  commands:\n    a:\n      ${block(`run: ${header}`, lines, "        ")}\n`,
+    jobs: (header, lines) =>
+      `pre-commit:\n  jobs:\n    - ${block(`run: ${header}`, lines, "        ")}\n      name: a\n`,
+  };
+  for (const [shape, build] of Object.entries(shapes)) {
+    for (const header of ["|", "|-", ">", ">-", "| # note"]) {
+      assert.deepEqual([...(await hookKinds(build(header, ["npm test"])))], ["npm"], shape);
+    }
+    for (const [header, lines, expected] of [
+      ["|", [`PW=${secret} \\`, "npm test"], ["npm"]],
+      ["|", [`export PW=${secret}`, "", `# ${secret}`, "npm test"], ["npm"]],
+      [">-", [`PW=${secret}`, "npm test"], ["npm"]],
+      ["|", [`cat <<EOF`, secret, "EOF", "npm test"], ["[redacted]"]],
+      ["|", ["export A=1 <<EOF", "npm", secret, "EOF"], []],
+      ["|", [secret, "npm test"], ["[redacted]"]],
+    ]) {
+      const kinds = [...(await hookKinds(build(header, lines)))];
+      assert.deepEqual(kinds, expected, `${shape} ${header} ${lines[0].split("=")[0]}`);
+      assert.doesNotMatch(JSON.stringify(kinds), new RegExp(MARK));
+    }
+  }
+  // Text that is not a well-formed block stays unverified.
+  const broken = "pre-commit:\n  commands:\n    a:\n      run: |\n          npm test\n        x\n";
+  assert.deepEqual([...(await hookKinds(broken))], []);
+});

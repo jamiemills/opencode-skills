@@ -114,6 +114,8 @@ const PROSE_PAGE = /\.(?:md|markdown|rst|adoc|html)$/i;
 // A licence file is the stem with any suffix (`-binary`, `.en.md`, `.OpenSSL`)
 // except a source-code extension. A nested, lower-case "copyright"/"notice"
 // documentation page does not count either.
+// Accepted: nested lower-case notice/copyright markdown pages are not counted,
+// and a .pl suffix is read as Perl even on a Polish licence text.
 function isLicenseFile(path) {
   const base = basenameOf(path);
   const stem = base.match(LICENSE_STEM)?.[1];

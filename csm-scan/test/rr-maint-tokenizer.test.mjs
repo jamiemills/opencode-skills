@@ -496,7 +496,7 @@ test("X-G2a-2: a destructured or object-default parameter gives one function rec
     ["javascript", `function g({\n  a,\n  b = {},\n} = {}) {\n${body}`, 1, 7],
     ["javascript", `function g([{ a }, { b: { c } }]) {\n${body}`, 1, 4],
     ["javascript", `async function g({ a }) {\n${body}`, 1, 4],
-    ["javascript", `function* g({ a }) {\n${body}`, 1, 4, "anonymous"],
+    ["javascript", `function* g({ a }) {\n${body}`, 1, 4],
     ["typescript", `function g({ a }: { a: string; b?: number }) {\n${body}`, 1, 4],
     ["typescript", `function g({ a }: Props): { b: number } {\n${body}`, 1, 4],
     ["typescript", `function g<T extends { x: 1 }>({ a }: T): void {\n${body}`, 1, 4],
@@ -535,4 +535,17 @@ test("X-G2a-2: multi-line arrows and methods start on their first line", () => {
 test("X-G2a-2: a rust struct pattern parameter gives one function record", () => {
   const source = "fn g(Foo { a, .. }: Foo) -> u8 {\n    if a > 0 { }\n    a\n}\n";
   assert.deepEqual(functionsOf(source, "rust"), [["g", 1, 4, 1]]);
+});
+
+test("X-G2a-2 generator functions keep their names", () => {
+  for (const dialect of ["javascript", "typescript"]) {
+    for (const [source, name] of [
+      ["function* gen(a) { if (a) yield a; }\n", "gen"],
+      ["async function * gen2(a) { if (a) yield a; }\n", "gen2"],
+      ["const x = function* named(a) { if (a) yield a; };\n", "named"],
+      ["const x = function*(a) { if (a) yield a; };\n", "anonymous"],
+    ]) {
+      assert.deepEqual(functionsOf(source, dialect), [[name, 1, 1, 1]], `${dialect}: ${source}`);
+    }
+  }
 });
