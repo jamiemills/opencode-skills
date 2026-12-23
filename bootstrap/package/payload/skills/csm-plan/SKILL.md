@@ -132,7 +132,7 @@ Temporary sandbox mutation and the intentional creation or update of the plan do
 
 ## Interface
 
-- Consumes: a brief or validated JSON phase brief; optional registered JSON norms, review, research, and DDD artifacts; legacy `NORMS.md` and other Markdown history are accepted only for explicit human reconstruction, never as machine inputs
+- Consumes: a brief or validated JSON phase brief; optional registered JSON norms, review, research, and DDD artifacts; legacy `NORMS.md` and other Markdown history are accepted only for explicit human reconstruction, never as machine inputs. For norms, `resolvePlanInput("norms", …)` in `csm-plan/lib/input-resolver.mjs` takes the `NORMS.json` that csm-scan writes (a `csm-envelope/1`, as a file or an object), checks it on the `scan->plan` consumer edge and returns its `csm-norms/1` payload
 - Produces: one saved, verified canonical JSON CSM plan at `.agents/plans/<date>-<goal-slug>-csm.json`. Markdown is a generated human projection; existing `.md` plans are read-only history and require migration.
 - Hands off: the saved JSON plan, validated against `csm-plan/schemas/csm-plan.schema.json`, waits for a later, explicit csm-build invocation; Markdown is a disposable projection
 - Never invokes: csm-bdd-tdd, csm-browse, csm-build, csm-grill, csm-review, csm-scan, csm-upload, csm-make-tests, csm-review-python, csm-ddd, csm-autoresearch

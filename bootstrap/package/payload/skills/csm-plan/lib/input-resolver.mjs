@@ -68,6 +68,50 @@ async function load(input, { root = process.cwd(), kind } = {}) {
   return { value, path: loaded.path ?? descriptorPath(input) };
 }
 
+// csm-scan writes its norms record inside a csm-envelope/1, which the default
+// resolver refuses. Returns what to hand the scan->plan edge when the input is
+// such an envelope, and null for every other input.
+async function normsEnvelope(input, root) {
+  if (typeof input === "string") {
+    if (!/\.json$/i.test(input)) return null;
+    const peek = await resolveArtifactFile(input, {
+      root,
+      schemaRegistry: await registry(),
+      requireSourceDigest: false,
+    });
+    return peek.status === "resolved" && peek.value?.schema === "csm-envelope/1"
+      ? { source: input, path: peek.path }
+      : null;
+  }
+  const loaded = await loadMachineInput(input, { root });
+  if (loaded.status !== "loaded") return null;
+  const value = candidateValue(loaded.value);
+  return value?.schema === "csm-envelope/1" ? { source: value, path: descriptorPath(input) } : null;
+}
+
+// The edge validates the envelope, the payload against its schema and the digest.
+async function resolveNormsEnvelope({ source, path }, { expectedOwner, root }) {
+  const adapted = await resolveConsumerInput("scan->plan", source, { root });
+  if (adapted.status !== "resolved")
+    return rejected(adapted.code, adapted.message, { ...adapted, path });
+  if (expectedOwner && adapted.owner !== expectedOwner)
+    return rejected("ownership-mismatch", `expected owner ${expectedOwner}`, {
+      path,
+      owner: adapted.owner,
+    });
+  return Object.freeze({
+    status: "resolved",
+    kind: "norms",
+    schema: INPUTS.norms.schema,
+    path: path ?? null,
+    value: adapted.value,
+    owner: adapted.owner,
+    runId: adapted.runId,
+    sourceDigest: adapted.sourceDigest,
+    lineage: adapted.lineage,
+  });
+}
+
 function verifyDigests(value) {
   const checks = [];
   if (typeof value?.digest === "string") {
@@ -113,6 +157,10 @@ export async function resolvePlanInput(
       terminal: adapted.terminal,
       rollback: adapted.rollback,
     });
+  }
+  if (kind === "norms") {
+    const enveloped = await normsEnvelope(input, root);
+    if (enveloped) return resolveNormsEnvelope(enveloped, { expectedOwner, root });
   }
   const loaded = await load(input, { root, kind });
   if (loaded.status) return loaded;
