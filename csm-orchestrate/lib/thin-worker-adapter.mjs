@@ -17,12 +17,12 @@ import { scrubChildEnv } from "./env-scrub.mjs";
 
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_STDERR_CHARS = 65536;
-// How long pipes may stay open after the worker exits before whatever still
-// holds them is killed.
+// How long pipes may stay open after the worker exits before the run is finished
+// anyway.
 const DRAIN_MS = 500;
 
 // The worker leads its own process group, so killing the group also stops its
-// descendants.
+// descendants, except one that has left the group.
 function killGroup(child) {
   if (typeof child.pid === "number") {
     try {
@@ -85,6 +85,8 @@ function run(spawnFn, file, args, env, { timeoutMs, maxOutputBytes, signal }) {
     const finish = (code) => {
       if (settled) return;
       settled = true;
+      // However the worker ended, nothing it started in its group outlives it.
+      killGroup(child);
       clearTimeout(timer);
       clearTimeout(drainTimer);
       signal?.removeEventListener?.("abort", onAbort);
@@ -117,10 +119,7 @@ function run(spawnFn, file, args, env, { timeoutMs, maxOutputBytes, signal }) {
       finish(null);
     });
     child.on("exit", (code) => {
-      drainTimer = setTimeout(() => {
-        killGroup(child);
-        finish(code);
-      }, DRAIN_MS);
+      drainTimer = setTimeout(() => finish(code), DRAIN_MS);
     });
     child.on("close", finish);
   });

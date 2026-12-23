@@ -119,3 +119,17 @@ test("the reducer folds an appended suffix incrementally and matches a full fold
   assert.deepEqual(incremental.workers, full.workers);
   assert.equal(incremental.workers[0].state, "completed");
 });
+
+test("FU-014: whichever event first carries a new attempt re-queues a finished worker", () => {
+  const source = emitter();
+  const event = (eventType, attempt) =>
+    source.emit({ eventType, attempt, workerId: "worker-build-1" });
+  const failed = event("worker.failed", 0);
+  const stateOf = (...events) => foldWorkerState([failed, ...events]).workers[0].state;
+  assert.equal(stateOf(event("worker.heartbeat", 0)), "failed");
+  assert.equal(stateOf(event("worker.heartbeat", 1)), "queued");
+  assert.equal(
+    stateOf(event("worker.heartbeat", 1), event("tool.started", 1), event("worker.completed", 1)),
+    "completed",
+  );
+});

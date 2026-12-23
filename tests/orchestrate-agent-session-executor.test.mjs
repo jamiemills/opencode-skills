@@ -104,6 +104,9 @@ fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify(result, null, 2));
 `;
 
+const EXIT_5_STUB = `${SUCCESS_STUB}process.exit(5);
+`;
+
 const SLEEP_STUB = `#!/usr/bin/env node
 "use strict";
 setTimeout(() => process.exit(0), 60000);
@@ -261,6 +264,35 @@ test("an agent session that never writes child-output.json times out to a failed
       assert.equal(result.failure.class, "timeout");
       assert.equal(result.failure.code, "agent-session-timeout");
     });
+  } finally {
+    await rm(wt, { recursive: true, force: true });
+    await rm(agentRoot, { recursive: true, force: true });
+  }
+});
+
+// The output file is the contract: the exit code of the agent CLI is not read
+// once a complete output exists.
+test("FU-012: a complete child output followed by exit code 5 is completed", async () => {
+  const wt = await fixtureWorktree();
+  const agentRoot = await mkdtemp(join(tmpdir(), "agent-session-exit5-"));
+  const agentCli = join(agentRoot, "agent-stub");
+  await writeExecutable(agentCli, EXIT_5_STUB);
+  const children = [];
+  try {
+    await withExecEnv("1", async () => {
+      const executor = createCsmBuildAgentSessionExecutor({
+        agentCli,
+        worktreeRoot: wt,
+        spawn: (file, args, options) => {
+          children.push(spawn(file, args, options));
+          return children.at(-1);
+        },
+      });
+      const result = await handoff(executor.execute).execute(request());
+      assert.equal(result.status, "completed", JSON.stringify(result));
+    });
+    assert.equal(children.length, 1);
+    assert.equal(children[0].exitCode, 5);
   } finally {
     await rm(wt, { recursive: true, force: true });
     await rm(agentRoot, { recursive: true, force: true });

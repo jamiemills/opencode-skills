@@ -13,9 +13,10 @@ const SENSITIVE_ENV_PATTERNS = Object.freeze([
   /tokens?($|[^a-z0-9])/i,
   /privatekey|accesskey|signingkey|masterkey|encryptionkey/i,
   /^SSH_PRIVATE/i,
-  // Also run together, as in DBPASS or DISCORDWEBHOOK. A list, not any "pass",
-  // so that names such as BYPASS stay.
-  /(db|database|admin|root|user|smtp|mail|ftp|ssh|mysql|redis|sudo)pass($|[^a-z0-9])/i,
+  // A segment that ends in "pass", as in DBPASS or REPLPASS, unless the whole
+  // segment is an ordinary word such as BYPASS or COMPASS.
+  /(?<![a-z0-9])(?!(?:by|com|encom|sur|tres|under|over|low|high|multi)pass(?![a-z0-9]))[a-z0-9]*pass(?![a-z0-9])/i,
+  // Also run together, as in DISCORDWEBHOOK.
   /webhooks?($|[^a-z0-9])/i,
   // 1Password CLI session tokens, one per account, and stored sessions.
   /^OP_SESSION(_|$)/i,
@@ -32,17 +33,32 @@ const SENSITIVE_ENV_PATTERNS = Object.freeze([
 ]);
 // The shell's working-directory variables, not passwords.
 const BENIGN_ENV_NAMES = new Set(["PWD", "OLDPWD"]);
-// user:password@ or a token alone before the @.
-const URL_USERINFO = /^[a-z][a-z0-9+.-]*:\/\/[^/?#@\s]+@/i;
-// A password containing "/", "?" or "#". Digits followed by one of those are a
-// port, so that "host:4873/@scope" stays.
-const URL_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/?#@\s:]*:(?!\d{1,5}(?:[/?#]|$))[^@\s]*@/i;
+// Both kinds of URL are found anywhere in a value, as in "jdbc:postgresql://..."
+// or "--registry=https://...". One scheme character is enough to ask for. The
+// work stays linear in the length of the value, which every spawn pays for.
+// user:password@ or a token alone before the @. Each "/" ends the scan that the
+// "://" before it started, so no character is scanned twice.
+const URL_USERINFO = /[a-z0-9+.-]:\/\/[^/?#@\s]+@/i;
+// The start of a password containing "/", "?" or "#". Digits followed by one of
+// those are a port, so that "host:4873/@scope" stays; a password of that shape
+// stays too.
+const URL_PASSWORD_START = /[a-z0-9+.-]:\/\/[^/?#@\s:]*:(?!\d{1,5}(?:[/?#]|$))/i;
+
+// Whether an "@" follows such a start with no whitespace between. Only the first
+// start in each word is looked at: an "@" after a later one is after it too. One
+// regular expression for all of it would rescan the word from every "://".
+function hasUrlPassword(value) {
+  return value.split(/\s+/).some((word) => {
+    const start = URL_PASSWORD_START.exec(word);
+    return start !== null && word.includes("@", start.index + start[0].length);
+  });
+}
 
 export function scrubChildEnv(base = process.env) {
   const env = {};
   for (const [key, value] of Object.entries(base ?? {})) {
     if (value === undefined) continue;
-    if (URL_USERINFO.test(String(value)) || URL_PASSWORD.test(String(value))) continue;
+    if (URL_USERINFO.test(String(value)) || hasUrlPassword(String(value))) continue;
     if (!BENIGN_ENV_NAMES.has(key) && SENSITIVE_ENV_PATTERNS.some((pattern) => pattern.test(key)))
       continue;
     env[key] = value;

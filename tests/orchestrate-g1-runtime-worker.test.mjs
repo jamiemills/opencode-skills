@@ -160,3 +160,104 @@ test("X-Ba-2: an SK name segment is scrubbed", () => {
   const env = Object.fromEntries([...dropped, ...kept].map((name) => [name, "x"]));
   assert.deepEqual(Object.keys(scrubChildEnv(env)), kept);
 });
+
+test("FU-010: a name segment ending in PASS is scrubbed unless it is a benign word", () => {
+  const dropped = ["REPLPASS", "SVCPASS", "APPPASS", "svcpass_file", "app.replpass"];
+  const kept = [
+    "BYPASS",
+    "BYPASS_CACHE",
+    "COMPASS",
+    "NO_BYPASS",
+    "ENCOMPASS",
+    "SURPASS",
+    "TRESPASS",
+    "UNDERPASS",
+    "OVERPASS",
+    "LOWPASS",
+    "HIGHPASS",
+    "MULTIPASS",
+    "PASSED",
+    "CSM_AGENT_SESSION_EXEC",
+  ];
+  const env = Object.fromEntries([...dropped, ...kept].map((name) => [name, "x"]));
+  assert.deepEqual(Object.keys(scrubChildEnv(env)), kept);
+});
+
+const login = (user, word) => `${user}:${word}@`;
+
+test("FU-010: URL userinfo is scrubbed anywhere in a value", () => {
+  const sep = "://";
+  const env = {
+    JDBC: `jdbc:postgresql${sep}${login("u", "pw")}h/db`,
+    TOKEN_AFTER_TEXT: `--registry=https${sep}opaque-value@h.example/`,
+    PASSWORD_AFTER_TEXT: `see postgres${sep}${login("u", "pw")}h/db`,
+    SLASH_AFTER_TEXT: `jdbc:postgresql${sep}${login("u", "p/q")}h/db`,
+    REGISTRY: "https://registry.example:4873/@scope/name",
+    REGISTRY_AFTER_TEXT: "--registry=https://registry.example:4873/@scope/name",
+    PLAIN_AFTER_TEXT: "see https://h.example/a:b@c and mail a@b.example",
+  };
+  assert.deepEqual(Object.keys(scrubChildEnv(env)), [
+    "REGISTRY",
+    "REGISTRY_AFTER_TEXT",
+    "PLAIN_AFTER_TEXT",
+  ]);
+});
+
+test("FU-011: a completed worker's group is ended, so a helper it left behind dies", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "g1-worker-"));
+  const pidFile = join(dir, "pid");
+  const handler = join(dir, "handler.mjs");
+  await writeFile(
+    handler,
+    `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+export const execute = async () => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  child.unref();
+  writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+  return { status: "completed" };
+};`,
+  );
+  let pid = null;
+  t.after(async () => {
+    if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+    await rm(dir, { recursive: true, force: true });
+  });
+  const result = await createThinWorkerAdapter({ workerScript, handlerPath: handler }).invoke({});
+  assert.equal(result.status, "completed");
+  pid = Number(readFileSync(pidFile, "utf8"));
+  await gone([pid]);
+});
+
+const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length));
+
+const best = (value) => {
+  let least = Infinity;
+  for (let sample = 0; sample < 5; sample += 1) {
+    const start = process.hrtime.bigint();
+    for (let i = 0; i < 8; i += 1) scrubChildEnv({ A: value });
+    least = Math.min(least, Number(process.hrtime.bigint() - start));
+  }
+  return least;
+};
+
+// Growth between two sizes, not a time limit: four times the length may cost at
+// most eight times as long (linear is about 4, quadratic about 16). The best of
+// several samples keeps a loaded machine from deciding the result.
+test("FU-010: scrubbing a value takes time linear in its length", () => {
+  const sep = "://";
+  const shapes = {
+    "passwords, no @": (length) => fill(`x${sep}u:pw`, length),
+    "ports, no @": (length) => fill(`x${sep}h:80/`, length),
+    "userinfo, no @": (length) => fill(`x${sep}user`, length),
+    "scheme characters": (length) => fill("a+.-9", length),
+    "one @ at the end": (length) => `${fill(`x${sep}u:pw`, length)}@`,
+    "one @ after a space": (length) => `${fill(`x${sep}u:pw`, length)} @`,
+    "ports, one @ at the end": (length) => `${fill(`x${sep}h:80/`, length)}@`,
+    "short words": (length) => fill(`x${sep}u:pw `, length),
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    const ratio = best(shape(64_000)) / best(shape(16_000));
+    assert.ok(ratio < 8, `${name}: 4 times the length took ${ratio.toFixed(1)} times as long`);
+  }
+});

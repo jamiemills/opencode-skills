@@ -37,6 +37,8 @@ function newRow(key) {
 }
 
 function advance(row, event, newAttempt) {
+  // Before any early return: whichever event first carries the attempt does this.
+  if (newAttempt && TERMINAL_STATES.has(row.state)) row.state = "queued";
   const type = event.eventType;
   if (type === "worker.heartbeat" || type === "worker.progress") {
     row.heartbeatAt = event.timestamp ?? row.heartbeatAt;
@@ -46,8 +48,7 @@ function advance(row, event, newAttempt) {
   }
   const restarts = type === "worker.retrying" || type === "worker.replayed";
   // A late tool.* or invocation.* event changes nothing on a finished worker.
-  if (TERMINAL_STATES.has(row.state) && !restarts && !newAttempt) return;
-  if (newAttempt && TERMINAL_STATES.has(row.state)) row.state = "queued";
+  if (TERMINAL_STATES.has(row.state) && !restarts) return;
   // tool.* and invocation.* describe steps inside a worker, not the worker.
   switch (type) {
     case "worker.retrying":
