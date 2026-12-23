@@ -1004,8 +1004,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/egress-network.mjs",
-        "sha256": "503faeaea8105c5dbb7e088700f5553505f6e232165a2f2eefeceffdd0b10a69",
-        "bytes": 27465,
+        "sha256": "8a4a040a1a51feeb05d8426a2c2fc078f4d48eebe18efe6b883ee1841d8d3809",
+        "bytes": 28259,
         "mode": "0644"
       },
       {

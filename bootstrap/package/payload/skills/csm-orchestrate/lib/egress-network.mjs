@@ -496,13 +496,17 @@ export function createEgressNetworkEnforcer({ docker = "docker", run: runFn = ru
   // Network-layer drop sourcing. A baked helper joins the worker's netns and
   // installs a blackhole route plus OUTPUT-only rules scoped to `-o csm0`, so
   // broker/DNS traffic on `eth0` is never seen by this rule. The NFLOG rule
-  // (group 7) runs BEFORE the DROP rule, so every dropped packet is observed.
+  // (group 7) runs BEFORE the DROP rule. The function returns once `ulogd` runs
+  // in the reader, which is after the route and both rules are set up. `ulogd`
+  // binds the NFLOG group while it starts, so a drop in the first moments after
+  // that can still be missed.
   // Requires NET_ADMIN on the helper only (never --privileged).
   async function provisionDropLogging({
     workerId,
     imageTag = DROP_PROBE_IMAGE_TAG,
     baseImage = DROP_PROBE_BASE_IMAGE,
     timeoutMs = 60_000,
+    readyTimeoutMs = 15_000,
   } = {}) {
     if (typeof workerId !== "string" || workerId.length < 1)
       throw new TypeError("drop logging requires a workerId");
@@ -545,13 +549,25 @@ export function createEgressNetworkEnforcer({ docker = "docker", run: runFn = ru
       offset: 0,
       recent: new Map(),
     });
-    if (!(await readerRunning(readerName))) {
+    const discardReader = async (failure) => {
       const logs = await runFn(docker, ["logs", readerName], { timeoutMs: 15_000 });
       dropReaders.delete(workerId);
       await runFn(docker, ["rm", "-f", readerName], { timeoutMs: 15_000 });
       throw new Error(
-        `drop-probe reader exited: ${(logs.stderr || logs.stdout).trim() || "unknown error"}`,
+        `drop-probe reader ${failure}: ${(logs.stderr || logs.stdout).trim() || "unknown error"}`,
       );
+    };
+    // A running container may still be in its setup shell. `ulogd` is exec'ed
+    // only after each setup command succeeded under `set -e`.
+    const readyBy = Date.now() + readyTimeoutMs;
+    for (;;) {
+      if (!(await readerRunning(readerName))) await discardReader("exited");
+      const ulogd = await runFn(docker, ["exec", readerName, "pidof", "ulogd"], {
+        timeoutMs: Math.max(1_000, readyBy - Date.now()),
+      });
+      if (ulogd.code === 0) break;
+      if (Date.now() >= readyBy) await discardReader("not ready");
+      await delay(200);
     }
     return { workerId, readerName, capture: { degraded: false } };
   }
