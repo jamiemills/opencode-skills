@@ -1,6 +1,6 @@
 ---
 name: csm-scan
-description: Analyze repos for patterns, conventions, and norms. Never plans or implements; the only programs it starts are `git` and `rg`, looked up in the absolute entries of PATH. Writes its NORMS.json (or --out) artifact, plus a debug trace with --verbose.
+description: Analyze repos for patterns, conventions, and norms. Never plans or implements; its scanner starts no program other than `git` and `rg`. Writes its NORMS.json (or --out) artifact, plus a debug trace with --verbose.
 ---
 
 # CSM Scan
@@ -44,7 +44,7 @@ Run first — before any scan, test, or analysis command or other sections. Not 
 
 ## Interface
 
-- Consumes: repository path(s), strictly read-only
+- Consumes: repository path(s). The scanner writes its output file and, with `--verbose`, a debug trace; with the zero-argument default the output file is written into the scanned directory
 - Produces: one authoritative JSON norms artifact at `NORMS.json` (or the `--out` path), validated by `csm-scan/schemas/csm-norms.schema.json`; `NORMS.md` is a disposable projection or legacy history
 - Hands off: the registered JSON norms artifact is consumed by csm-plan, csm-bdd-tdd, csm-build, and csm-review; Markdown projections and legacy history are never machine inputs
 - Never invokes: csm-bdd-tdd, csm-browse, csm-build, csm-grill, csm-plan, csm-review, csm-upload, csm-make-tests, csm-review-python, csm-ddd, csm-autoresearch
@@ -404,7 +404,7 @@ Identical immutable inputs, a fixed clock, the same plugin set, and the same rep
 
 ## Constraints (non-negotiable)
 
-- **Read-only**: the only programs the scanner starts are the broker's registered `rg`/Git read-only argv forms, without a shell. `git` and `rg` are looked up in the absolute entries of PATH (`lib/scan/shared/command.mjs`); an absolute entry inside a scanned repository can supply either one from that repository, and the scanner does not limit what such a program does. With the zero-argument default, the output file `NORMS.json` is written into the scanned directory
+- **Read-only tooling**: the only programs the scanner starts are the broker's registered `rg`/Git read-only argv forms, without a shell. `git` and `rg` are looked up in the absolute entries of PATH, or in `/usr/bin:/bin` when PATH is not set (`lib/scan/shared/command.mjs`); an absolute entry that leads into a scanned repository, directly, through `..` segments or through a symbolic link, can supply either one from that repository, and the scanner does not limit what such a program does. With the zero-argument default, the output file `NORMS.json` is written into the scanned directory
 - **Single authoritative output**: Publish exactly one final `NORMS.json` (or the `--out` path), validated by `csm-scan/schemas/csm-norms.schema.json`; use a same-directory temporary file plus rename for atomic publication and remove it on failure.
 - **Zero npm dependencies**: Node.js built-ins only (`node:fs`, `node:path`, `node:child_process`)
 - **No installs, no builds**: Never installs dependencies or runs build commands in scanned repos

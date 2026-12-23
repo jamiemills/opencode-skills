@@ -15,7 +15,11 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import test from "node:test";
 
-import { buildCommandEnv, commandBroker } from "../lib/scan/shared/command.mjs";
+import {
+  buildCommandEnv,
+  commandBroker,
+  createCommandBroker,
+} from "../lib/scan/shared/command.mjs";
 
 const skip =
   process.platform === "win32" && "the stand-in programs are POSIX shell scripts; not run here";
@@ -75,10 +79,30 @@ function withPath(t, path) {
 
 const execute = (id, cwd) => commandBroker.execute(id, { cwd, pattern: "needle" });
 
-test("the forms run here are the registered ones", () => {
+// Every key of the COMMANDS table in the source, whatever program it names.
+function registeredIds() {
   const source = readFileSync(new URL("../lib/scan/shared/command.mjs", import.meta.url), "utf8");
-  const registered = [...source.matchAll(/^ {2}"((?:git|rg):[\w-]+)":/gm)].map((m) => m[1]);
-  assert.deepEqual(registered.toSorted(), IDS.toSorted());
+  const table = source.match(/^const COMMANDS = Object\.freeze\(\{\n([^]*?)^\}\);/m);
+  assert.ok(table, "the COMMANDS table was not found");
+  return [...table[1].matchAll(/^ {2}(?:"([^"]+)"|([\w$]+)):/gm)].map((m) => m[1] ?? m[2]);
+}
+
+test("the forms run here are the registered ones", () => {
+  assert.deepEqual(registeredIds().toSorted(), IDS.toSorted());
+});
+
+test("every registered form starts git or rg", async () => {
+  const started = [];
+  const broker = createCommandBroker({
+    runner: async (executable) => {
+      started.push(executable);
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  });
+  const ids = registeredIds();
+  for (const id of ids) await broker.execute(id, { cwd: process.cwd(), pattern: "needle" });
+  assert.equal(started.length, ids.length);
+  assert.deepEqual([...new Set(started)].toSorted(), ["git", "rg"]);
 });
 
 test(
@@ -96,6 +120,9 @@ test(
       "empty in the middle": [real, "", nothing],
       "empty last": [real, ""],
       "dot-dot first": ["..", real],
+      "trailing separator first": ["node_modules/.bin/", real],
+      "dot and a separator first": ["./", real],
+      "dot-dot and the repository's name first": ["../repo", real],
       // The same entries reached before any entry that holds the tools.
       "empty in the middle, ahead of the tools": [nothing, "", real],
       "empty last, ahead of the tools": [nothing, ""],
@@ -151,6 +178,7 @@ test(
 );
 
 test("the PATH built for the child holds absolute entries alone", () => {
-  const path = ["", ".", "./x", "/one", "", "x/y", "..", "/two", ""].join(delimiter);
+  const relative = ["x/", "./", "../x", " ", "\t", "~", "~/bin", ".x"];
+  const path = ["", ".", "./x", "/one", "", "x/y", "..", "/two", "", ...relative].join(delimiter);
   assert.equal(buildCommandEnv({ PATH: path }).PATH, ["/one", "/two"].join(delimiter));
 });
