@@ -153,15 +153,20 @@ must be the descriptor's runId.
 
 ## What the redactors replace
 
-`consoleLine` (`scripts/run-orchestrator.mjs`) turns control characters into
-spaces, applies `redactTraceValue` and then `redactSecretValues`, and cuts the
-result at 500 characters. Text that the rules of `redactTraceValue`
-(`csm-orchestrate/lib/recovery.mjs`: `SECRET_SHAPES`, `PREFIXED_SHAPES`,
-`ASSIGNED_VALUES` and the other patterns it applies) or of `redactSecretValues`
-(`csm-orchestrate/lib/telemetry.mjs`: `SECRET_VALUE_PATTERNS`) match is
-replaced; other text is left as it is.
+`consoleLine` (`scripts/run-orchestrator.mjs`) applies `redactTraceValue` and
+then `redactSecretValues`, turning control characters into spaces between the
+two, and cuts the result at 500 characters. Text that the rules of
+`redactTraceValue` (`csm-orchestrate/lib/recovery.mjs`: `SECRET_SHAPES`,
+`PREFIXED_SHAPES`, `ASSIGNED_VALUES` and the other patterns it applies, among
+them those of the console and the `STRING_RULES` of the decision redactor in
+`csm-orchestrate/lib/decision-adapter/artifact.mjs`) or of
+`redactSecretValues` (`csm-orchestrate/lib/telemetry.mjs`:
+`SECRET_VALUE_PATTERNS`) match is replaced, as is, here, in the run loop and in
+trace records, the value of a credential-named environment variable of four
+characters or more, with any piece of it of that length that an earlier
+redaction left beside its marker.
 
-In the examples, `<value>` stands for a run of letters and digits, and
+In the examples, `<value>` stands for 8 to 40 ASCII letters and digits, and
 `<36 letters and digits>` and the like give the length of one. In a hidden
 example no placeholder is left; in a clear one, the last placeholder is.
 `tests/docs-consistency.test.mjs` runs each list.
@@ -195,6 +200,7 @@ Hidden on such a line:
 - `--token=-<value>`
 - `Authorization: Basic <value>`
 - `https://user:<value>@host`
+- `ASIA<16 capital letters and digits>`
 
 <!-- /redaction-examples -->
 
@@ -219,7 +225,6 @@ Left in clear on such a line:
 - `{"token":"<value>"}`
 - `secret: ab <value>`
 - `--token -<value>`
-- `ASIA<16 capital letters and digits>`
 - `-----BEGIN PGP PRIVATE KEY BLOCK----- <40 letters and digits>`
 - `xapp-<30 letters and digits>`
 - `xoxe-<30 letters and digits>`
@@ -268,6 +273,13 @@ Hidden in a string:
 - `--password=<value>`
 - `Authorization: Basic <value>`
 - `https://user:<value>@host`
+- `token=<value>`
+- `token: <value>`
+- `secret=<value>`
+- `password=ab&<value>`
+- `password=ab\<value>`
+- `password=         <value>`
+- `password=<4096 letters and digits><value>`
 
 <!-- /redaction-examples -->
 
@@ -275,9 +287,6 @@ Left in clear in a string:
 
 <!-- redaction-examples: redactTraceValue clear -->
 
-- `token=<value>`
-- `token: <value>`
-- `secret=<value>`
 - `{"token":"<value>"}`
 - `pass: <value>`
 - `pwd=<value>`
@@ -287,11 +296,7 @@ Left in clear in a string:
 - `passwords=<value>`
 - `password=ab <value>`
 - `password=ab;<value>`
-- `password=ab&<value>`
 - `password=ab"<value>`
-- `password=ab\<value>`
-- `password=         <value>`
-- `password=<4096 letters and digits><value>`
 - `https://:<value>@host`
 - `https://user:ab/<value>@host`
 - `https://user:ab@<value>@host`

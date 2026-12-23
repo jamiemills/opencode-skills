@@ -118,8 +118,9 @@ const BEARER_RE = /\bBearer\s+\S+/gi;
 // access keys, Slack/Stripe/GitLab/Docker/PyPI/npm/HF tokens, JWT/opaque
 // base64url triples, and PEM private-key headers. Kept as one source so the
 // redactor and the fail-closed survivor net cannot silently diverge.
+// As in recovery.mjs, only the first `eyJ` at a word start in a run is tried.
 const KEY_SHAPED_SOURCE =
-  "(?:\\b(?:sk|rk|pk|gw|gsk|xai|ghp|gho|ghs|ghr|github_pat|xox[baprs]|AKIA|glpat|dckr_pat|pypi|npm|hf)[_-][A-Za-z0-9_-]{8,}\\b|\\bAIza[A-Za-z0-9_-]{20,}\\b|\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b|\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)";
+  "(?:\\b(?:sk|rk|pk|gw|gsk|xai|ghp|gho|ghs|ghr|github_pat|xox[baprs]|AKIA|glpat|dckr_pat|pypi|npm|hf)[_-][A-Za-z0-9_-]{8,}\\b|\\bAIza[A-Za-z0-9_-]{20,}\\b|\\beyJ(?<!\\beyJ[A-Za-z0-9_-]*?eyJ)[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b|\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)";
 // Basic credentials are only recognised after an authorization name, so that
 // prose containing the word "Basic" is left alone.
 // The quotes may be escaped (JSON inside a string), and a serialised header pair
@@ -127,7 +128,7 @@ const KEY_SHAPED_SOURCE =
 const BASIC_AUTH_RE =
   /(authorization(?:\\{0,16}["'])?\s{0,8}[:=,]\s{0,8}(?:\\{0,16}["'])?Basic\s{1,8})[A-Za-z0-9+/=_-]{8,}/gi;
 // A header name given as its own array item, followed by its value.
-const HEADER_NAME_RE = /^(?:proxy-)?authorization$/i;
+export const HEADER_NAME_RE = /^(?:proxy-)?authorization$/i;
 const KEY_SHAPED_RE = new RegExp(KEY_SHAPED_SOURCE, "g");
 const KEY_SHAPED_TEST_RE = new RegExp(KEY_SHAPED_SOURCE);
 const BEARER_LONG_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i;
@@ -138,7 +139,7 @@ export function isCredentialKey(key) {
 
 // Credential literals taken from the environment: a value whose env var name is
 // credential-shaped is a secret regardless of where it is echoed.
-function secretLiterals(env) {
+export function secretLiterals(env) {
   const secrets = [];
   for (const [name, raw] of Object.entries(env ?? {})) {
     if (!isCredentialKey(name)) continue;
@@ -149,13 +150,18 @@ function secretLiterals(env) {
   return secrets.toSorted((a, b) => b.text.length - a.text.length || a.name.localeCompare(b.name));
 }
 
+// Applied to every string, after the environment's secrets.
+export const STRING_RULES = Object.freeze([
+  [BEARER_RE, "[REDACTED:bearer]"],
+  [BASIC_AUTH_RE, "$1[REDACTED:basic]"],
+  [KEY_SHAPED_RE, "[REDACTED:key]"],
+]);
+
 function redactString(text, secrets) {
   let out = text;
   for (const { name, text: secret } of secrets)
     if (out.includes(secret)) out = out.split(secret).join(`[REDACTED:${name}]`);
-  out = out.replace(BEARER_RE, "[REDACTED:bearer]");
-  out = out.replace(BASIC_AUTH_RE, "$1[REDACTED:basic]");
-  out = out.replace(KEY_SHAPED_RE, "[REDACTED:key]");
+  for (const [pattern, marker] of STRING_RULES) out = out.replace(pattern, marker);
   return out;
 }
 

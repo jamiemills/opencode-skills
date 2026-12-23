@@ -152,7 +152,7 @@ export function redactPayload(payload, redactKeys = DEFAULT_REDACT_KEYS) {
 // innocuous key (e.g. a command string). Worker events pass through this
 // value-level scrub as well, which masks secret-shaped substrings while
 // leaving egress target identity (targetHost/targetOrigin) intact.
-const SECRET_VALUE_PATTERNS = Object.freeze([
+export const SECRET_VALUE_PATTERNS = Object.freeze([
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,

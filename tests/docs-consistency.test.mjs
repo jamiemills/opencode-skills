@@ -717,7 +717,7 @@ test("FU-109: the documented trace redaction matches redactTraceValue", () => {
     has(rel, /dynamic-worker-runtime\.md#what-the-redactors-replace/);
     for (const [kind, example] of [
       ["hidden", "password: <value>"],
-      ["clear", "token: <value>"],
+      ["clear", "pwd=<value>"],
     ]) {
       has(rel, new RegExp(`\`${example}\``));
       assert.ok(listed(kind, example), `${example} is not a checked ${kind} example`);
@@ -726,7 +726,8 @@ test("FU-109: the documented trace redaction matches redactTraceValue", () => {
   // Built at run time, so that no secret-shaped literal is committed.
   const value = "v".repeat(12);
   const hidden = (text) => assert.ok(!redactTraceValue(text).includes(value), text);
-  for (const name of ["password", "api_key"]) hidden(`${name}: ${value}`);
+  for (const name of ["password", "api_key", "token"]) hidden(`${name}: ${value}`);
+  hidden(`secret=${value}`);
   hidden(`tool --token ${value}`);
   // "ordinary words after such a name are redacted too"
   assert.equal(redactTraceValue(["password", "required"].join(": ")), "password: [REDACTED]");
@@ -748,8 +749,7 @@ test("FU-109: the documented trace redaction matches redactTraceValue", () => {
   assert.ok(bothRedactors(`secret: ab ${value}`).endsWith(` ${value}`));
   // Forms that redactTraceValue leaves inside a string.
   for (const [name, separator] of [
-    ["token", ": "],
-    ["secret", "="],
+    ["pwd", "="],
     ["pass", ": "],
   ]) {
     const text = `${name}${separator}${value}`;
@@ -898,6 +898,8 @@ const REDACTION_SYMBOLS = {
       "SECRET_KEY",
     ],
     "csm-orchestrate/lib/telemetry.mjs": ["redactSecretValues", "SECRET_VALUE_PATTERNS"],
+    "csm-orchestrate/lib/decision-adapter/artifact.mjs": ["STRING_RULES"],
+    "csm-orchestrate/lib/index.mjs": ["redact"],
     "csm-orchestrate/lib/env-scrub.mjs": [
       "scrubChildEnv",
       "SENSITIVE_ENV_PATTERNS",

@@ -79,8 +79,11 @@ import { intakeArtifact } from "../csm-orchestrate/lib/intake.mjs";
 import { persistAdapterDecisions } from "../csm-orchestrate/lib/decision-adapter/artifact.mjs";
 import { createTraceLifecycleHooks } from "../csm-orchestrate/lib/trace-hooks.mjs";
 import { appendTrace, recordDecision } from "./lib/trace-log.mjs";
-import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
-import { redactSecretValues } from "../csm-orchestrate/lib/telemetry.mjs";
+import {
+  environmentSecrets,
+  redactLine,
+  redactTraceValue,
+} from "../csm-orchestrate/lib/recovery.mjs";
 import { acquireRunLease } from "./lib/run-lease.mjs";
 import { resolveTracePolicy, evaluateTraceGate } from "./lib/trace-enforcement.mjs";
 import { resolveVerificationPath, verifyTraces } from "./verify-traces.mjs";
@@ -892,15 +895,17 @@ const SUCCESSFUL_OUTCOMES = new Set(["VERIFIED", "REQUIRES_REVIEW"]);
 const MAX_CONSOLE_MESSAGE = 500;
 
 // For text the run did not write itself (a child's failure, a crash, an error
-// message): control characters become spaces, redactTraceValue (recovery.mjs)
-// and then redactSecretValues (telemetry.mjs) replace what their rules match,
-// and the line is cut at MAX_CONSOLE_MESSAGE. Redacting comes before the cut, so
-// that a cut cannot hide a secret's shape. A plan run's failure comes straight
-// from the agent session, so this can be the only layer. Exported for the tests.
+// message): redactTraceValue (recovery.mjs) replaces what its rules match,
+// control characters become spaces, redactSecretValues (telemetry.mjs, through
+// redactLine) replaces what its rules match, and the line is cut at MAX_CONSOLE_MESSAGE. The first
+// redaction reads the text as it came, so that a secret holding a line break is
+// found whole. Redacting comes before the cut, so that a cut cannot hide a
+// secret's shape. A plan run's failure comes straight from the agent session, so
+// this can be the only layer. Exported for the tests.
 // Examples: docs/dynamic-worker-runtime.md.
 export function consoleLine(text) {
-  const flat = text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
-  const line = redactSecretValues(redactTraceValue(flat));
+  const redacted = redactTraceValue(text, "", environmentSecrets());
+  const line = redactLine(redacted.replace(/[\p{Cc}\u2028\u2029]+/gu, " "));
   return line.length > MAX_CONSOLE_MESSAGE ? `${line.slice(0, MAX_CONSOLE_MESSAGE)}...` : line;
 }
 

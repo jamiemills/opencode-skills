@@ -121,7 +121,7 @@ values too, but it does not redact password assignments inside strings.
 The existing `redactTraceValue` helper (`csm-orchestrate/lib/recovery.mjs`)
 replaces the values of object keys that its `SECRET_KEY` matches and, inside
 strings, what its patterns match. Inside a string it hides
-`password: <value>`, for example, and leaves `token: <value>`; more examples are
+`password: <value>`, for example, and leaves `pwd=<value>`; more examples are
 in [What the redactors replace](dynamic-worker-runtime.md#what-the-redactors-replace).
 
 State sent to the provider (`decide`, shadow, `decideBatch`, consult and the

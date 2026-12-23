@@ -174,7 +174,7 @@ before they reach the file. The telemetry redactor does not cover
 excepted, for `password=` and `passwd=`) or `Authorization: Basic` values, so
 keep them out of payloads. The orchestrator's trace redactor
 (`redactTraceValue`) has its own key and string rules. Inside a string it hides
-`password: <value>`, for example, and leaves `token: <value>`; more examples are
+`password: <value>`, for example, and leaves `pwd=<value>`; more examples are
 in [What the redactors replace](dynamic-worker-runtime.md#what-the-redactors-replace).
 The decision artifact writer redacts the keys and the Basic values. Telemetry failures never break a run. Rotate or prune
 old `*.jsonl` files on a schedule — the transport appends durably but does not rotate.
