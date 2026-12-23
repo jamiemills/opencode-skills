@@ -1022,8 +1022,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/index.mjs",
-        "sha256": "4f82799b53c4c2d7ce7581a41f82024cffb4d30590730742ea1576c79d622744",
-        "bytes": 96614,
+        "sha256": "1ce6a220d29d32f4a02d304d43e0948d7096361cff572e089bc6d843d646be74",
+        "bytes": 99202,
         "mode": "0644"
       },
       {

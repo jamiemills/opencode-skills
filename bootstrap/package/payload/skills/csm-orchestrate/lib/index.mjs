@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import { digest } from "../../../lib/schema-runtime/index.mjs";
+import { createSchemaValidator, digest } from "../../../lib/schema-runtime/index.mjs";
 import { compileApproach } from "./phase-compiler.mjs";
 import {
   createHostInvocationAdapter,
@@ -28,9 +28,11 @@ import {
   loadCursor,
   persistCursor,
   persistTerminalReceipt,
+  redactTraceValue,
   retryDecision,
 } from "./recovery.mjs";
 import { assertSchema } from "./contracts.mjs";
+import { redactSecretValues } from "./telemetry.mjs";
 import { createLifecycleHookRunner } from "./lifecycle-hooks.mjs";
 import { createProgressTracker } from "./progress.mjs";
 import {
@@ -76,6 +78,31 @@ import { saveCursor } from "./run-cursor.mjs";
 
 const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 
+// Text from errors and workers may quote a credential. It is redacted before it
+// is cut, since a cut value no longer matches the shape the redactors go by, and
+// the cut drops the start of a redaction marker rather than leave part of one.
+const redact = (value) => redactSecretValues(redactTraceValue(String(value)));
+
+function redactThenCut(value, limit) {
+  const text = redact(value);
+  return text.length > limit ? text.slice(0, limit).replace(/\[[REDACT]{0,8}$/i, "") : text;
+}
+
+// Every node failure reaches the gate, the supersession record and the result
+// through this, whichever step wrote its message.
+const redactFailure = (failed) =>
+  failed?.failure?.message == null
+    ? failed
+    : { ...failed, failure: { ...failed.failure, message: redact(failed.failure.message) } };
+
+// The receipt schema's own date-time check, so that the receipt records every
+// approval time it can hold.
+const DATE_TIME_SCHEMA = "urn:csm:orchestrate:date-time";
+const dateTimeFormat = createSchemaValidator({
+  schemas: [{ $id: DATE_TIME_SCHEMA, type: "string", format: "date-time" }],
+});
+const isDateTime = (value) => dateTimeFormat.validate(DATE_TIME_SCHEMA, value).valid;
+
 // The run receipt records an approval in a closed shape. A refused approval may
 // not fit it: it is then recorded as invalid, or (when a field cannot be written
 // at all) as not supplied, so that the refusal still ends in a receipt.
@@ -89,7 +116,9 @@ function receiptableApproval(approval) {
     new Set(scope).size === scope.length &&
     scope.every((item) => typeof item === "string" && item) &&
     /^sha256:[a-f0-9]{64}$/.test(approvedDigest) &&
-    !Number.isNaN(Date.parse(approvedAt)) &&
+    isDateTime(approvedAt) &&
+    isDateTime(expiresAt) &&
+    // The dispatch check also has to read the expiry.
     !Number.isNaN(Date.parse(expiresAt));
   if (!writable) return null;
   return ["pending", "approved", "expired", "consumed", "invalid"].includes(status)
@@ -326,7 +355,9 @@ async function runOrchestrationInternal({
       childRunId: receipt.childRunId ?? null,
       status: receipt.outcome.status,
     });
-    const losses = [...telemetryLosses, ...(telemetryEmitter?.getLossRecords?.() ?? [])];
+    const losses = [...telemetryLosses, ...(telemetryEmitter?.getLossRecords?.() ?? [])].map(
+      (loss) => ({ ...loss, message: redact(loss.message) }),
+    );
     if (!losses.length) return receipt;
     const surfaced = Object.freeze({ ...receipt, telemetryLosses: losses });
     if (progressTracker) progressByReceipt.set(surfaced, progressTracker);
@@ -445,7 +476,7 @@ async function runOrchestrationInternal({
         failure: {
           class: "policy",
           code: error?.code ?? "dynamic-proposal-rejected",
-          message: String(error?.message ?? error),
+          message: redact(error?.message ?? error),
         },
       });
     }
@@ -490,7 +521,9 @@ async function runOrchestrationInternal({
     /* peek is advisory */
   }
   try {
-    await progressTracker.reload();
+    // Persisted progress also marks an earlier run: it is written before any
+    // node is dispatched, so it survives a run killed before its receipt.
+    if ((await progressTracker.reload()).revision > 0) earlierRun = true;
   } catch (error) {
     emitTelemetry({
       phaseId: "phase-intake",
@@ -498,7 +531,7 @@ async function runOrchestrationInternal({
       eventType: "reconciliation",
       payload: {
         status: "progress-reload-skipped",
-        reason: String(error?.message ?? error).slice(0, 200),
+        reason: redactThenCut(error?.message ?? error, 200),
       },
     });
   }
@@ -1303,7 +1336,17 @@ async function runOrchestrationInternal({
           });
           if (decision.action !== "retry") break;
           const retryBlocked = dispatchBlocked();
-          if (retryBlocked) return { node, approval, failure: retryBlocked };
+          if (retryBlocked) {
+            // Without this cursor the resume would find only the failed attempt
+            // and stay blocked on it.
+            const next = decision.nextAttempt;
+            await markNotDispatched({
+              childRunId: retryChildRunIdForNode(runId, phase.phaseId, node.nodeId, index, next),
+              attempt: next,
+              idempotencyKey: `${phase.idempotency.key}:${node.nodeId}:${next}`,
+            });
+            return { node, approval, failure: retryBlocked };
+          }
           attempt = decision.nextAttempt;
           identity.attempt = attempt;
           const retryChild = retryChildRunIdForNode(
@@ -1470,13 +1513,15 @@ async function runOrchestrationInternal({
                   ? "failed"
                   : "incomplete",
             blocker: {
-              code: String(failure.failure?.code ?? "CHILD_FAILURE")
+              code: redactThenCut(failure.failure?.code ?? "CHILD_FAILURE", 64)
                 .toUpperCase()
                 .replace(/[^A-Z0-9_]/g, "_")
-                .slice(0, 64),
-              message: String(
+                // A code starts with a letter; a redaction marker does not.
+                .replace(/^[^A-Z]+/, ""),
+              message: redactThenCut(
                 failure.failure?.message ?? failure.failure?.code ?? "child failed",
-              ).slice(0, 500),
+                500,
+              ),
             },
           });
         const technical = [
@@ -1681,7 +1726,7 @@ async function runOrchestrationInternal({
             completedNodeIds.add(item.node.nodeId);
             validatedOutputs.set(item.node.nodeId, item.outputRefs);
           } else if (!phaseFailure) {
-            phaseFailure = item.failure ?? item.result;
+            phaseFailure = redactFailure(item.failure ?? item.result);
             phaseFailureNode = item.node;
           }
         }
@@ -1873,7 +1918,7 @@ async function runOrchestrationInternal({
             eventType: "telemetry_loss",
             payload: {
               code: "supersession-persist-failed",
-              message: String(error?.message ?? error).slice(0, 200),
+              message: redactThenCut(error?.message ?? error, 200),
             },
           });
         }
@@ -2106,7 +2151,9 @@ async function runOrchestrationInternal({
         allEvidence.map((item) => item.evidenceId),
         {
           reason:
-            hostReview?.failure?.message ?? hostReview?.failure?.code ?? "ambiguous-final-review",
+            hostReview?.failure?.message == null
+              ? (hostReview?.failure?.code ?? "ambiguous-final-review")
+              : redact(hostReview.failure.message),
           reviewState: "UNKNOWN",
           extensions: receiptExtensions(),
         },
@@ -2145,7 +2192,11 @@ async function runOrchestrationInternal({
           allEvidence.map((item) => item.evidenceId),
           {
             reason: "invalid-review-artifact",
-            failure: { class: "policy", code: "invalid-review-artifact", message: error.message },
+            failure: {
+              class: "policy",
+              code: "invalid-review-artifact",
+              message: redact(error?.message ?? error),
+            },
           },
         );
       }
@@ -2279,7 +2330,11 @@ async function runOrchestrationInternal({
           allEvidence.map((item) => item.evidenceId),
           {
             reason: "invalid-review-artifact",
-            failure: { class: "policy", code: "invalid-review-artifact", message: error.message },
+            failure: {
+              class: "policy",
+              code: "invalid-review-artifact",
+              message: redact(error?.message ?? error),
+            },
           },
         );
       }
@@ -2394,7 +2449,7 @@ export async function orchestrate(options) {
         : options,
     );
   } catch (error) {
-    if (process.env.CSM_DEBUG2) console.error("CSM_DEBUG2 crash:", error.stack);
+    if (process.env.CSM_DEBUG2) console.error("CSM_DEBUG2 crash:", redact(error?.stack));
     // F-002: a crash must still persist an authoritative terminal record
     const runId = typeof options?.runId === "string" ? options.runId : "run-crashed";
     const receipt = Object.freeze({
@@ -2448,7 +2503,7 @@ export async function orchestrate(options) {
           payload: {
             receiptId: receipt.receiptId,
             status: "BLOCKED",
-            crash: String(error?.message ?? error).slice(0, 200),
+            crash: redactThenCut(error?.message ?? error, 200),
           },
         });
     } catch {}
@@ -2463,7 +2518,10 @@ export async function orchestrate(options) {
       ...receipt,
       progress: null,
       receipt,
-      reason: "unhandled-exception",
+      // A lost compare-and-swap or fence means another writer owns this run.
+      reason: ["CasMismatchError", "StaleFenceError"].includes(error?.name)
+        ? "stale-writer"
+        : "unhandled-exception",
     };
   }
   const progressTracker = progressByReceipt.get(result);
