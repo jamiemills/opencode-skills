@@ -49,6 +49,7 @@ function fixture(t) {
   const repo = join(base, "repo");
   const nothing = join(base, "nothing");
   mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+  mkdirSync(join(repo, "bin"));
   mkdirSync(nothing);
   execFileSync("git", ["init", "--quiet"], { cwd: repo });
   writeFileSync(join(repo, "a.txt"), "needle\n");
@@ -58,6 +59,7 @@ function fixture(t) {
     ["parent", base],
     ["root", repo],
     ["bin", join(repo, "node_modules", ".bin")],
+    ["bare", join(repo, "bin")],
   ]) {
     for (const name of ["git", "rg"]) {
       const marker = join(base, `ran-${where}-${name}`);
@@ -116,6 +118,7 @@ test(
       "./node_modules/.bin first": ["./node_modules/.bin", real],
       "node_modules/.bin first": ["node_modules/.bin", real],
       "dot first": [".", real],
+      "bare name first": ["bin", real],
       "empty first": ["", real],
       "empty in the middle": [real, "", nothing],
       "empty last": [real, ""],
@@ -178,7 +181,28 @@ test(
 );
 
 test("the PATH built for the child holds absolute entries alone", () => {
-  const relative = ["x/", "./", "../x", " ", "\t", "~", "~/bin", ".x"];
+  const relative = [
+    "x/",
+    "./",
+    "../x",
+    " ",
+    "\t",
+    "~",
+    "~/bin",
+    ".x",
+    "bin",
+    "x/..",
+    "a//b",
+    "a/b/c/d",
+    "$HOME",
+    "@x",
+    "-x",
+  ];
   const path = ["", ".", "./x", "/one", "", "x/y", "..", "/two", "", ...relative].join(delimiter);
   assert.equal(buildCommandEnv({ PATH: path }).PATH, ["/one", "/two"].join(delimiter));
+});
+
+test("without PATH the child looks in /usr/bin and /bin, and an empty PATH stays empty", () => {
+  assert.equal(buildCommandEnv({}).PATH, "/usr/bin:/bin");
+  assert.equal(buildCommandEnv({ PATH: "" }).PATH, "");
 });

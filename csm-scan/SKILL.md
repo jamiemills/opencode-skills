@@ -1,6 +1,6 @@
 ---
 name: csm-scan
-description: Analyze repos for patterns, conventions, and norms. Never plans or implements; its scanner starts no program other than `git` and `rg`. Writes its NORMS.json (or --out) artifact, plus a debug trace with --verbose.
+description: Analyze repos for patterns, conventions, and norms. Never plans or implements; its scanner starts no program other than `git` and `rg`. Its scanner writes its NORMS.json (or --out) artifact, plus a debug trace with --verbose.
 ---
 
 # CSM Scan
@@ -23,7 +23,7 @@ Milestones
 
 The milestone row has no per-milestone progress bars. Use `✓` complete, `▶` active, and `○` pending. Calculate `completed_weight + active_weight × verified_fraction` using named checkpoints actually completed by this skill. Retries retain one logical item and weight and never add credit. If scope cannot be estimated honestly, emit `TASK PROGRESS  not estimated` and keep it indeterminate. Unknown, skipped, cancelled, blocked, failed, and incomplete work is never silently complete. For a scope change, record old/new scope, reason, and revised weights before recalculating; discarded work gets no retroactive credit. `--quiet-progress` suppresses tracker bars and milestone text only; it never disables tracking, changes JSON state, hides blockers, or suppresses required lifecycle, safety, receipt, or evidence output. `--progress` is never required to activate tracking. At every state transition and at SAVED/COMPLETE/BLOCKED/PAUSED, render the bar and persist the record via `node lib/progress-tracker.mjs update ...` to `.agents/progress/<date>-<goal-slug>-<run-id>-progress.json`, indexed in `.agents/README.md`.
 
-Read-only multi-ecosystem, multi-repo analysis tool. Scans one or more repositories to extract evidence across all 17 dimensions — Repository Structure, Technology Stack, Configuration, Testing, Code Conventions, Git Practices, Architecture, Documentation, Security, Operations, API Surface, Data Architecture, Deployment Topology, Maintainability, Governance & Ownership, Assurance & Supply Chain, and Development Practices — producing an authoritative JSON norms artifact. When more than one repository is scanned, the output also includes a global **Cross-repository Architecture** section. All runtime, build, test, and deployment findings come from committed static declarations; the scanner runs none of the target's build, test, runtime or deployment commands. `NORMS.md` is generated only as a human projection or retained legacy history.
+Multi-ecosystem, multi-repo analysis tool. Scans one or more repositories to extract evidence across all 17 dimensions — Repository Structure, Technology Stack, Configuration, Testing, Code Conventions, Git Practices, Architecture, Documentation, Security, Operations, API Surface, Data Architecture, Deployment Topology, Maintainability, Governance & Ownership, Assurance & Supply Chain, and Development Practices — producing an authoritative JSON norms artifact. When more than one repository is scanned, the output also includes a global **Cross-repository Architecture** section. All runtime, build, test, and deployment findings come from committed static declarations; the scanner runs none of the target's build, test, runtime or deployment commands. `NORMS.md` is generated only as a human projection or retained legacy history.
 
 ## Tmux Session Bootstrap
 
@@ -388,7 +388,7 @@ An argument array passed as data, not as text:
 
 ## Plugins
 
-Plugins are **strict declarative JSON data** loaded only from a trusted skill-local root: `<skill root>/plugins/<plugin-id>/plugin.json`. The pipeline and CLI load them on every run; an invalid plugin aborts the run before any write. The loader enforces lexical/realpath containment, direct-child layout, symlink rejection, API-version and strict-schema validation, deterministic ordering, duplicate detection, and atomic publication. Plugin JSON may contain bounded declarative artifact rules and renderer-safe labels for the **15 provider dimensions** (all dimensions except Structure and Git). It cannot contain executable hooks, imports, commands, Markdown templates, or arbitrary paths; no plugin code is evaluated. Plugin and generic observations are merged into provider-dimension findings after the deep scans, appended after (never replacing) built-in findings, and rendered with provider provenance. Removing a plugin routes the same unknown-language repository through the **generic artifact-only fallback**, which never claims source syntax, import edges, effective runtime behavior, or first-class depth.
+Plugins are **strict declarative JSON data** loaded only from a trusted skill-local root: `<skill root>/plugins/<plugin-id>/plugin.json`. The pipeline and CLI load them on every run; an invalid plugin aborts the run before the output file is written; with `--verbose` the debug trace is opened first and stays. The loader enforces lexical/realpath containment, direct-child layout, symlink rejection, API-version and strict-schema validation, deterministic ordering, duplicate detection, and atomic publication. Plugin JSON may contain bounded declarative artifact rules and renderer-safe labels for the **15 provider dimensions** (all dimensions except Structure and Git). It cannot contain executable hooks, imports, commands, Markdown templates, or arbitrary paths; no plugin code is evaluated. Plugin and generic observations are merged into provider-dimension findings after the deep scans, appended after (never replacing) built-in findings, and rendered with provider provenance. Removing a plugin routes the same unknown-language repository through the **generic artifact-only fallback**, which never claims source syntax, import edges, effective runtime behavior, or first-class depth.
 
 ## Standards
 
@@ -400,13 +400,13 @@ Every detector applies file, byte, record, and depth caps with deterministic tru
 
 ## Determinism
 
-Identical immutable inputs, a fixed clock, the same plugin set, and the same repository order produce **byte-identical Markdown** with deterministic dimension, claim, provider, evidence, and edge ordering, LF line endings, and exactly one terminal newline. Unknown renderer IDs, schema violations, a rejection by `assertFindingsPrivacy` or `assertArtifactRedacted`, and an invalid plugin abort before the sole write.
+Identical immutable inputs, a fixed clock, the same plugin set, and the same repository order produce **byte-identical Markdown** with deterministic dimension, claim, provider, evidence, and edge ordering, LF line endings, and exactly one terminal newline. Unknown renderer IDs, schema violations, a rejection by `assertFindingsPrivacy` or `assertArtifactRedacted`, and an invalid plugin abort before the output file is written.
 
 ## Constraints (non-negotiable)
 
 - **Read-only tooling**: the only programs the scanner starts are the broker's registered `rg`/Git read-only argv forms, without a shell. `git` and `rg` are looked up in the absolute entries of PATH, or in `/usr/bin:/bin` when PATH is not set (`lib/scan/shared/command.mjs`); an absolute entry that leads into a scanned repository, directly, through `..` segments or through a symbolic link, can supply either one from that repository, and the scanner does not limit what such a program does. With the zero-argument default, the output file `NORMS.json` is written into the scanned directory
 - **Single authoritative output**: Publish exactly one final `NORMS.json` (or the `--out` path), validated by `csm-scan/schemas/csm-norms.schema.json`; use a same-directory temporary file plus rename for atomic publication and remove it on failure.
-- **Zero npm dependencies**: Node.js built-ins only (`node:fs`, `node:path`, `node:child_process`)
+- **No npm imports of its own**: the modules under `csm-scan/lib` and `csm-scan/scripts` import Node.js built-ins and relative paths only. Through those paths the scanner loads the repository's shared `lib/config`, `lib/durable-json` and `lib/schema-runtime`; `lib/schema-runtime` imports `ajv` and `ajv-formats` from npm
 - **No installs, no builds**: Never installs dependencies or runs build commands in scanned repos
 - **Deterministic**: Fixed inputs produce byte-identical output
 
@@ -424,7 +424,7 @@ Enrichment metadata records factual detection coverage and the observed, inferre
 
 ## CLI
 
-`scripts/scan.mjs` is a zero-dependency Node CLI wrapping the same canonical pipeline the test suite exercises:
+`scripts/scan.mjs` is a Node CLI wrapping the same canonical pipeline the test suite exercises:
 
 ```bash
 node scripts/scan.mjs [--repos <path>...] [--out <path>] [--verbose]

@@ -588,7 +588,7 @@ Tracing:
 
 ### Side effects
 
-- Strictly read-only scan of target repos (never runs install/build commands — skill description); executes `git log` read-only for version fallback — `gitCommitHash` in `csm-scan/scripts/scan.mjs`; exactly one write to `--out`; `--verbose` additionally writes an unredacted local trace. `assertFindingsPrivacy` runs before the write and aborts the run on what it rejects; what it reads, and what redaction can miss, is in `csm-scan/SKILL.md`, "Privacy". No network/browser/publication.
+- Starts no install or build command in a target repo (`csm-scan/SKILL.md`, "Constraints", which also says where `git` and `rg` are looked up); executes `git log` read-only for version fallback — `gitCommitHash` in `csm-scan/scripts/scan.mjs`; one write of the output file, which is `--out` or `NORMS.json`, and the zero-argument default puts `NORMS.json` into the scanned directory; `--verbose` additionally writes an unredacted local trace. `assertFindingsPrivacy` runs before the write and aborts the run on what it rejects; what it reads, and what redaction can miss, is in `csm-scan/SKILL.md`, "Privacy". No network/browser/publication.
 
 ### Classification
 
