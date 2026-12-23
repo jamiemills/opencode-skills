@@ -602,3 +602,182 @@ test("W18 helm: a manifest reference reaches the template declaration of its nam
   assert.deepEqual(edges(topology), ["deployment@api->configmap@prod/cfg"]);
   assert.deepEqual(topology.stubs, []);
 });
+
+// --- FU-054: heredoc terminators -------------------------------------------
+
+const filled = (size, line) => {
+  const lines = [];
+  for (let i = 0, length = 0; length < size; i++) {
+    lines.push(line(i));
+    length += lines.at(-1).length + 1;
+  }
+  return lines.join("\n");
+};
+
+const fastestOfThree = (kind, path, text) => {
+  let fastest = Infinity;
+  for (let sample = 0; sample < 3; sample++) {
+    const started = performance.now();
+    extractArtifact(kind, text, path);
+    const elapsed = performance.now() - started;
+    // Hang guard only.
+    assert.ok(elapsed < 60_000, `${kind} took ${Math.round(elapsed)}ms`);
+    fastest = Math.min(fastest, elapsed);
+  }
+  return fastest;
+};
+
+// Growth is judged, not speed: four times the input must cost well under the
+// sixteen times that a quadratic scan costs.
+test("FU-054 unterminated heredocs are linear", () => {
+  const shapes = [
+    ["terraform", "main.tf", "", () => "x = <<EOF"],
+    ["terraform", "main.tf", "", (i) => `x = <<E${i}`],
+    ["dockerfile", "Dockerfile", "FROM a\n", () => "RUN <<EOF"],
+    ["dockerfile", "Dockerfile", "FROM a\n", (i) => `RUN <<E${i}`],
+  ];
+  for (const [kind, path, head, line] of shapes) {
+    const small = fastestOfThree(kind, path, head + filled(256 * 1024, line));
+    const large = fastestOfThree(kind, path, head + filled(1024 * 1024, line));
+    // The floor keeps timer noise on a very fast small run out of the ratio.
+    const ratio = large / Math.max(small, 10);
+    assert.ok(
+      ratio < 8,
+      `${kind}: ${Math.round(small)}ms to ${Math.round(large)}ms for four times the input`,
+    );
+  }
+});
+
+test("FU-054 each heredoc ends at the next matching terminator", () => {
+  const docker = extract("Dockerfile", [
+    "FROM alpine",
+    "RUN <<EOF",
+    "FROM inside:1",
+    "EOF",
+    "RUN <<-EOF <<TWO",
+    "FROM inside:2",
+    "\tEOF",
+    "FROM inside:3",
+    "TWO  ",
+    "RUN <<EOF",
+    "FROM inside:4",
+    "EOF",
+    "RUN <<EOF",
+    "FROM after:1",
+  ]);
+  assert.deepEqual(images(docker), ["alpine", "after:1"]);
+
+  const terraform = extract("main.tf", [
+    "a = <<EOF",
+    'resource "aws_sqs_queue" "inside" {}',
+    "  EOF",
+    "b = <<EOF",
+    'resource "aws_sqs_queue" "inside2" {}',
+    "EOF",
+    "c = <<EOF",
+    'resource "aws_sqs_queue" "after" {}',
+  ]);
+  assert.deepEqual(ids(terraform), ["queue@after"]);
+  assert.equal(terraform.resources[0].line, 8);
+});
+
+test("CO-12 dockerfile: an indented continuation keeps the instruction and argument apart", () => {
+  const result = extract("Dockerfile", [
+    "FROM\\",
+    "    alpine:3 AS base",
+    "FROM busybox:1 AS final",
+    "ENV\\",
+    "    A=${B}",
+    "COPY\\",
+    "\t--from=base /x /y",
+    "RUN\\",
+    "    <<EOF",
+    "FROM inside:1",
+    "EOF",
+  ]);
+  assert.deepEqual(images(result), ["alpine:3", "busybox:1"]);
+  assert.deepEqual(edges(result), ["stage@final->stage@base"]);
+  assert.deepEqual(
+    result.indicators.map(({ kind, line }) => [kind, line]),
+    [["interpolation", 4]],
+  );
+});
+
+test("CO-12 dockerfile: an unindented continuation still joins one word", () => {
+  const result = extract("Dockerfile", ["FROM registry.example/app:1.\\", "2"]);
+  assert.deepEqual(images(result), ["registry.example/app:1.2"]);
+});
+
+// --- FU-055: namespaces ----------------------------------------------------
+
+const workloadIn = (ns) => {
+  const lines = namespacedWorkload("prod").slice(0, 14);
+  lines[4] = ns === null ? "  labels: {}" : `  namespace: ${ns}`;
+  return `${lines.join("\n")}\n`;
+};
+const configMapIn = (ns) =>
+  `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n${ns === null ? "" : `  namespace: ${ns}\n`}`;
+const helmConfigMapIn = (ns) => `${configMapIn(ns)}---\nx: {{ .a }}\n`;
+
+test("FU-055 a reference never binds across stated namespaces", async (t) => {
+  const stubbed = (result) => {
+    assert.deepEqual(edges(result), []);
+    assert.deepEqual(
+      result.stubs.map(({ from, kind, label }) => [from, kind, label]),
+      [["deployment@api", "configmap", "cfg"]],
+    );
+  };
+  stubbed(extract("k8s/a.yaml", `${workloadIn("prod")}---\n${configMapIn("staging")}`.split("\n")));
+  // Declared before the referrer, so the reference resolves during extraction.
+  stubbed(extract("k8s/a.yaml", `${configMapIn("staging")}---\n${workloadIn("prod")}`.split("\n")));
+  stubbed(
+    await scanFiles(t, {
+      "k8s/a.yaml": workloadIn("prod"),
+      "k8s/b.yaml": configMapIn("staging"),
+    }),
+  );
+  stubbed(
+    await scanFiles(t, {
+      "k8s/a.yaml": workloadIn("prod"),
+      "charts/x/templates/s.yaml": helmConfigMapIn("staging"),
+    }),
+  );
+});
+
+test("FU-055 same or unstated namespaces still bind", async (t) => {
+  const bound = (result) => {
+    assert.deepEqual(edges(result), ["deployment@api->configmap@cfg"]);
+    assert.deepEqual(result.stubs, []);
+  };
+  for (const [from, to] of [
+    ["prod", "prod"],
+    ["prod", null],
+    [null, "staging"],
+    [null, null],
+  ]) {
+    bound(extract("k8s/a.yaml", `${workloadIn(from)}---\n${configMapIn(to)}`.split("\n")));
+    bound(await scanFiles(t, { "k8s/a.yaml": workloadIn(from), "k8s/b.yaml": configMapIn(to) }));
+  }
+  // A quoted template namespace states the same namespace as a parsed one.
+  for (const quoted of ['"prod"', "'prod'"]) {
+    bound(
+      await scanFiles(t, {
+        "k8s/a.yaml": workloadIn("prod"),
+        "charts/x/templates/s.yaml": helmConfigMapIn(quoted),
+      }),
+    );
+  }
+});
+
+test("CO-10 a quoted helm template name matches references by name", async (t) => {
+  for (const quoted of ['"cfg"', "'cfg'"]) {
+    const template = helmConfigMapIn("prod").replace("name: cfg", `name: ${quoted}`);
+    const topology = await scanFiles(t, {
+      "k8s/a.yaml": workloadIn("prod"),
+      "charts/x/templates/s.yaml": template,
+    });
+    assert.deepEqual(ids(topology), ["configmap@cfg", "deployment@api"]);
+    assert.deepEqual(edges(topology), ["deployment@api->configmap@cfg"]);
+    assert.deepEqual(topology.stubs, []);
+  }
+});

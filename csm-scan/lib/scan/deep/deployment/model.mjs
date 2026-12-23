@@ -403,8 +403,17 @@ function stubRecord(value) {
 }
 
 // Whether a declaration can be what a reference names. A reference that names a
-// Terraform type never binds to a declaration of another type.
+// Terraform type never binds to a declaration of another type, and a reference
+// never binds across two stated Kubernetes namespaces.
 export function declaresTarget(record, stub) {
+  const namespace = record.attributes?.namespace;
+  if (
+    stub.targetNamespace !== undefined &&
+    namespace !== undefined &&
+    namespace !== stub.targetNamespace
+  ) {
+    return false;
+  }
   return stub.targetType === undefined || record.attributes?.type === stub.targetType;
 }
 
@@ -438,7 +447,9 @@ function stubTarget(stub, declared, declaredCount) {
       return id;
     }
   }
-  return only(resourceId(stub.kind, stub.label));
+  const id = resourceId(stub.kind, stub.label);
+  const record = declared.get(id);
+  return record !== undefined && declaresTarget(record, stub) ? only(id) : null;
 }
 
 function indicatorRecord(value) {
