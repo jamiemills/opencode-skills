@@ -10,6 +10,7 @@ import test from "node:test";
 import {
   canSaveVerified,
   createEvaluatorReceipt,
+  findingIsClosed,
   loopGuardDecision,
 } from "../csm-review/lib/loop-closure.mjs";
 
@@ -138,4 +139,23 @@ test("E-10: the frozen /1 revision keeps its meaning", () => {
   );
   assert.equal(loopGuardDecision(v1).code, 0);
   assert.equal(canSaveVerified(v1), true);
+});
+
+test("FU-094: a finding that is not a plain object is unresolved, without a throw", () => {
+  for (const revision of [1, 2]) {
+    for (const findings of [[null], [1], ["F-001"], [[]]]) {
+      const value = {
+        schema: `csm-review-findings/${revision}`,
+        findings,
+        verificationStatus: VERIFIED,
+      };
+      const label = `/${revision} ${JSON.stringify(findings)}`;
+      refused(value, label);
+      assert.match(loopGuardDecision(value).message, /findings=malformed/, label);
+      assert.equal(findingIsClosed(findings[0], false), false, label);
+      // An honest INCOMPLETE save cannot reconcile an unreadable finding either.
+      const incomplete = { ...value, verificationStatus: { ...VERIFIED, status: "INCOMPLETE" } };
+      assert.equal(loopGuardDecision(incomplete).code, 2, label);
+    }
+  }
 });

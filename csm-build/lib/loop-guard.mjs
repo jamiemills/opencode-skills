@@ -432,7 +432,7 @@ export async function runLoopGuardCli(argv = process.argv.slice(2)) {
     const bound = isBuildState || hasRecognizableWorkShape(record);
     if (bound && !planPath)
       throw new TypeError(
-        "--plan is required for a csm-build-state record (source-plan tasks must be checked)",
+        `--plan is required for ${isBuildState ? "a build-state record" : "a record with work to check"} (source-plan tasks must be checked)`,
       );
     if (planPath) {
       const plan = await readRecord(planPath, "plan");

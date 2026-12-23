@@ -372,10 +372,51 @@ test("X-XREQ1-2: a task list that is not an array refuses completion", () => {
           `/${revision} ${JSON.stringify(extra)}`,
         );
     }
-    for (const extra of [{}, { plan: null }, { plan: {} }, { plan: { tasks: [] } }])
+    for (const extra of [{}, { plan: null }, { plan: { tasks: [] } }])
       assert.equal(
         completeBuild(checkpoint(revision), { ...options, ...extra }).status,
         "complete",
       );
+  }
+});
+
+// ── FU-093 ───────────────────────────────────────────────────────────────────
+
+test("FU-093: a plan that is not an object with a tasks array refuses completion", () => {
+  for (const revision of [1, 2]) {
+    const options = revision === 2 ? { evaluatorReceipt: receipt() } : {};
+    const tasksOnArray = Object.assign([...PENDING], { tasks: [] });
+    for (const plan of [PENDING, [], tasksOnArray, "plan.json", "", 0, false, {}])
+      assert.throws(
+        () => completeBuild(checkpoint(revision), { ...options, plan }),
+        { code: "loop-guard" },
+        `/${revision} ${JSON.stringify(plan)}`,
+      );
+  }
+});
+
+// ── FU-096 ───────────────────────────────────────────────────────────────────
+
+test("FU-096: the missing --plan message names a build-state record only for one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "csm-rr-build-message-"));
+  try {
+    const run = (record) => {
+      const path = join(dir, "record.json");
+      writeFileSync(path, JSON.stringify(record));
+      return spawnSync(
+        process.execPath,
+        [join(ROOT, "csm-build/lib/loop-guard.mjs"), "--record", path],
+        { encoding: "utf8", env: { ...process.env, CSM_TRACE_LOG: join(dir, "trace.jsonl") } },
+      );
+    };
+    const plan = run({ schema: "csm-plan/2", status: "ready", tasks: PENDING });
+    assert.equal(plan.status, 2, plan.stderr);
+    assert.match(plan.stderr, /--plan is required for a record with work to check/);
+    assert.doesNotMatch(plan.stderr, /csm-build-state|build-state record/);
+    const build = run(checkpoint());
+    assert.equal(build.status, 2, build.stderr);
+    assert.match(build.stderr, /--plan is required for a build-state record/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
