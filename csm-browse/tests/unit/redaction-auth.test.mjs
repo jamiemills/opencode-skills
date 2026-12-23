@@ -864,6 +864,8 @@ test("CO-26 a JSON text nested past what calls can follow is still written", asy
     const expected = depth === 2500 ? "[".repeat(depth) + inner + "]".repeat(depth) : M;
     const events = await written([consoleText(text), logged(text)]);
     assert.equal(events.length, 2, `${depth}: an event was dropped`);
+    for (const line of events)
+      assert.ok(!line.includes(quoted) && !line.includes(queried), `${depth}: shown`);
     const [shown, entry] = events.map((line) => JSON.parse(line).payload);
     for (const out of [shown.args[0].value, entry.text, redactTelemetry(text)])
       assert.ok(out === expected, `${depth}: ${String(out).slice(0, 60)}`);
