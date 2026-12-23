@@ -392,8 +392,8 @@
       },
       {
         "path": "payload/skills/csm-browse/lib/security.mjs",
-        "sha256": "44c97d7e1f2cc4701ad653a2b395346669eb5fedf24c1c5584226b6cb1a76eef",
-        "bytes": 43599,
+        "sha256": "cc3067a839830b9cc99ee6ba43003a83590f23d16caabc8d10aa9d1155866640",
+        "bytes": 46008,
         "mode": "0644"
       },
       {

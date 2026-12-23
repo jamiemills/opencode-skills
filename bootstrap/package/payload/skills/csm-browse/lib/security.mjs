@@ -723,7 +723,9 @@ export function redactChain(value) {
 // Do not change anything from here to the end of the frozen copy, and add no
 // rule to it: new rules go into redactChain. It is a floor only:
 // redactTelemetry joins what it and redactChain leave.
-// It shares no pattern or function with the rules above.
+// It shares one helper with the rules above, markCredentialParams, which
+// redactUrlBefore calls, and no pattern: a change to that helper changes this
+// floor too.
 
 const SENSITIVE_KEY_BEFORE =
   /(pass(word)?|token|secret|api[-_]?key|auth|cookie|credential|session)/i;
@@ -917,16 +919,59 @@ export function shownByBoth(first, second) {
 
 const MARKER = "[REDACTED]";
 
-// Whether two results of redactValue are equal, part by part.
-function sameValue(a, b) {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
+// Makes one result from two values, from their parts up. `answer` answers for a
+// pair at once ({ out }) or names its pairs of parts and how to build from their
+// results ({ pairs, build }). The stack is a list, not the call stack: a logged
+// value can be nested more deeply than calls can go.
+function descend(a, b, answer) {
+  const first = answer(a, b);
+  if (!first.pairs) return first.out;
+  const stack = [{ ...first, done: [] }];
+  for (;;) {
+    const top = stack.at(-1);
+    if (top.done.length < top.pairs.length) {
+      const next = answer(...top.pairs[top.done.length]);
+      if (next.pairs) stack.push({ ...next, done: [] });
+      else top.done.push(next.out);
+    } else {
+      const out = top.build(top.done);
+      stack.pop();
+      if (stack.length === 0) return out;
+      stack.at(-1).done.push(out);
+    }
+  }
+}
+
+const isObject = (value) => Boolean(value) && typeof value === "object";
+
+// Two objects, or two arrays, with the same keys.
+function sameShape(a, b) {
   const keys = Object.keys(a);
   return (
+    Array.isArray(a) === Array.isArray(b) &&
     keys.length === Object.keys(b).length &&
-    keys.every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]))
+    keys.every((k) => Object.hasOwn(b, k))
   );
+}
+
+// An array or an object, as `like` is, with `values` under `keys`.
+function rebuilt(like, keys, values) {
+  if (!Array.isArray(like)) return Object.fromEntries(keys.map((k, at) => [k, values[at]]));
+  const out = Array.from({ length: like.length });
+  for (const [at, k] of keys.entries()) out[k] = values[at];
+  return out;
+}
+
+// Whether two results of redactValue are equal, part by part.
+function sameValue(a, b) {
+  return descend(a, b, (x, y) => {
+    if (Object.is(x, y)) return { out: true };
+    if (!isObject(x) || !isObject(y) || !sameShape(x, y)) return { out: false };
+    return {
+      pairs: Object.keys(x).map((k) => [x[k], y[k]]),
+      build: (done) => done.every(Boolean),
+    };
+  });
 }
 
 function parsedJson(text) {
@@ -940,46 +985,62 @@ function parsedJson(text) {
 
 // Equal parts stay. Two texts that are both JSON are joined as values, two
 // other texts by `strings`. Parts of different kinds or keys are the marker.
+// One descent: no call here compares a whole subtree first.
 function joinValues(a, b, strings) {
-  if (sameValue(a, b)) return a;
-  if (typeof a === "string" && typeof b === "string") {
-    const [x, y] = [parsedJson(a), parsedJson(b)];
-    return x === undefined || y === undefined
-      ? strings(a, b)
-      : JSON.stringify(joinValues(x, y, strings));
-  }
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return MARKER;
-  const keys = Object.keys(a);
-  if (
-    Array.isArray(a) !== Array.isArray(b) ||
-    keys.length !== Object.keys(b).length ||
-    !keys.every((k) => Object.hasOwn(b, k))
-  )
+  return descend(a, b, (x, y) => {
+    if (Object.is(x, y)) return { out: x };
+    if (typeof x === "string" && typeof y === "string") {
+      const [p, q] = [parsedJson(x), parsedJson(y)];
+      const joined = p === undefined || q === undefined ? strings(x, y) : joinParsed(p, q, strings);
+      return { out: joined };
+    }
+    if (!isObject(x) || !isObject(y) || !sameShape(x, y)) return { out: MARKER };
+    const keys = Object.keys(x);
+    return { pairs: keys.map((k) => [x[k], y[k]]), build: (done) => rebuilt(x, keys, done) };
+  });
+}
+
+// Two parsed texts, joined and written again. JSON.parse reads a text nested
+// more deeply than JSON.stringify can write; the fallback for such a text is the
+// marker alone, which shows nothing of it.
+function joinParsed(x, y, strings) {
+  try {
+    return JSON.stringify(joinValues(x, y, strings));
+  } catch {
     return MARKER;
-  if (Array.isArray(a)) return a.map((item, at) => joinValues(item, b[at], strings));
-  return Object.fromEntries(keys.map((k) => [k, joinValues(a[k], b[k], strings)]));
+  }
 }
 
 // `next` with every part that differs from `last` replaced by the marker, and
 // with it the `value` beside a `name` that differs, and the second item of a
-// two-item list whose first is a text that differs: a further application could still hide those.
+// two-item list whose first is a text that differs: a further application could
+// still hide those. One descent: each part answers whether it is the same, so
+// whether a `name` differs comes from its own visit.
 export function withoutUnsettled(last, next) {
-  if (sameValue(last, next)) return next;
-  if (!last || !next || typeof last !== "object" || typeof next !== "object") return MARKER;
-  if (Array.isArray(next)) {
-    const pairMoved =
-      next.length === 2 && typeof next[0] === "string" && !sameValue(last[0], next[0]);
-    return next.map((item, at) =>
-      pairMoved && at === 1 ? MARKER : withoutUnsettled(last[at], item),
-    );
-  }
-  const nameMoved = !sameValue(last.name, next.name);
-  return Object.fromEntries(
-    Object.entries(next).map(([k, v]) => [
-      k,
-      nameMoved && k === "value" ? MARKER : withoutUnsettled(last[k], v),
-    ]),
-  );
+  return descend(last, next, (was, is) => {
+    if (Object.is(was, is)) return { out: { out: is, same: true } };
+    if (!isObject(was) || !isObject(is)) return { out: { out: MARKER, same: false } };
+    const keys = Object.keys(is);
+    return {
+      pairs: keys.map((k) => [was[k], is[k]]),
+      build: (done) => {
+        const values = done.map((part) => part.out);
+        if (Array.isArray(is)) {
+          const pairMoved =
+            is.length === 2 && typeof is[0] === "string" && !Object.is(was[0], is[0]);
+          if (pairMoved) values[1] = MARKER;
+        } else {
+          const name = keys.indexOf("name");
+          const nameMoved = name === -1 ? was.name !== is.name : !done[name].same;
+          if (nameMoved && keys.includes("value")) values[keys.indexOf("value")] = MARKER;
+        }
+        return {
+          out: rebuilt(is, keys, values),
+          same: sameShape(was, is) && done.every((part) => part.same),
+        };
+      },
+    };
+  }).out;
 }
 
 // The walk with one rule set is applied to the whole value until the whole value
@@ -1011,7 +1072,9 @@ const HEADER_NAME_RE = /^(?:(?:proxy-)?authorization|(?:set-)?cookie)$/i;
 // What this hides and what it leaves is shown by example in one place:
 // csm-browse/SKILL.md, "What redaction hides, and what it does not".
 // Each rule set walks the value as it arrived, again and again (settle), and the
-// two results are joined. The collectors call this twice on what they write.
+// two results are joined. The collectors redact a payload with this and then
+// the whole entry again; fields they put in the entry itself, such as the
+// errorText of a failed request, are redacted once.
 // One call here shows nothing that two calls with either rule set alone hid:
 //   - two applications of a rule set are among those settle makes, whole value
 //     by whole value, so a `name` that starts to mark its `value`, or stops,
