@@ -137,8 +137,11 @@ function outsideMutationBoundary(candidate, mutation) {
       !path || !allowed.some((base) => base === "." || path === base || path.startsWith(`${base}/`))
     );
   });
+  const declared = candidate.changedBytes;
+  // A size that cannot be compared with the limit cannot be shown to be within it.
+  if (declared !== undefined && !(Number.isInteger(declared) && declared >= 0)) return true;
   const bytes = Math.max(
-    candidate.changedBytes ?? 0,
+    declared ?? 0,
     typeof candidate.diff === "string" ? Buffer.byteLength(candidate.diff) : 0,
   );
   return escapes || (mutation.maxChangedBytes !== undefined && bytes > mutation.maxChangedBytes);
@@ -418,7 +421,8 @@ async function optimize(options) {
       priorStop?.payload?.status === "completed" || (policy.mode === "target" && Boolean(lastKeep));
     let status = reached ? "completed" : "stopped";
     let limit;
-    let spent = 0;
+    // Cumulative across resumes. Records written before spentMs count as 0.
+    let spent = previous.reduce((most, record) => Math.max(most, record.payload?.spentMs ?? 0), 0);
     let proposals = proposed.size;
     for (const candidate of reached ? [] : candidates) {
       const exclude = (excluded, extra = {}) =>
@@ -459,7 +463,12 @@ async function optimize(options) {
         });
       }
       const decide = async (event, decision, payload, failed, extra = {}) => {
-        await ledger.append(event, { candidateId: candidate.id, parentId, decision, payload });
+        await ledger.append(event, {
+          candidateId: candidate.id,
+          parentId,
+          decision,
+          payload: { ...payload, spentMs: spent },
+        });
         decided.add(candidate.id);
         addTrial(
           { candidateId: candidate.id, status: payload.status, decision, ...extra },
@@ -529,9 +538,22 @@ async function optimize(options) {
       if (gates.passed && (needsHeldOut || options.validate)) {
         if (typeof options.validate !== "function")
           throw new Error("hidden validation is required");
-        heldOut = await timed(() =>
-          options.validate(candidate, { partition: "held-out", parentId }),
-        );
+        try {
+          heldOut = await timed(() =>
+            options.validate(candidate, { partition: "held-out", parentId }),
+          );
+        } catch (error) {
+          // No decision follows, so record the time here or a resume would not count it.
+          // A failed write must not replace the validator's error.
+          await ledger
+            .append("validation", {
+              candidateId: candidate.id,
+              parentId,
+              payload: { partition: "held-out", status: "threw", spentMs: spent },
+            })
+            .catch(() => {});
+          throw error;
+        }
         if (TERMINAL_BLOCKED.has(heldOut?.status))
           return await blockedReport(heldOut, candidate.id);
         await ledger.append("validation", {
@@ -605,7 +627,7 @@ async function optimize(options) {
       await ledger.append("quarantine", {
         candidateId,
         decision: "quarantine",
-        payload: { status: "interrupted", gates: { passed: false, failed } },
+        payload: { status: "interrupted", gates: { passed: false, failed }, spentMs: spent },
       });
       addTrial({ candidateId, status: "interrupted", decision: "quarantine" }, failed);
     }
