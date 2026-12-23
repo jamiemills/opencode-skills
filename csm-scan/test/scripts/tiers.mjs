@@ -88,6 +88,7 @@ export const M = [
   "test/rr-g1-pipeline-output.test.mjs",
   "test/rr-g1-pipeline-paths.test.mjs",
   "test/rr-g1-pipeline-runtime.test.mjs",
+  "test/command-path.test.mjs",
 ];
 export const L = [
   "test/architecture-repair.test.mjs",

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve as resolvePath, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve as resolvePath, sep } from "node:path";
 import { IGNORE_DIRS, rgIgnoreArgs } from "./ignore.mjs";
 
 export const COMMAND_LIMITS = Object.freeze({
@@ -68,13 +68,20 @@ const ENV_OVERRIDES = Object.freeze({
   NO_COLOR: "1",
 });
 
+// `git` and `rg` are started by bare name with the scanned repository as working
+// directory, where an empty or relative PATH entry points. `absolutePathEntries`
+// drops those entries, so the lookup reads the absolute ones alone.
+function absolutePathEntries(path) {
+  return path.split(delimiter).filter(isAbsolute).join(delimiter);
+}
+
 export function buildCommandEnv(hostEnv = process.env) {
   const env = {};
   for (const key of ENV_KEYS) {
     if (key in ENV_OVERRIDES) env[key] = ENV_OVERRIDES[key];
     else if (typeof hostEnv[key] === "string") env[key] = hostEnv[key];
   }
-  if (env.PATH === undefined) env.PATH = "/usr/bin:/bin";
+  env.PATH = absolutePathEntries(env.PATH ?? "/usr/bin:/bin");
   return Object.freeze(env);
 }
 
@@ -359,6 +366,13 @@ function defaultRun(executable, argv, options) {
   const encoding = outputPolicy?.encoding ?? "utf8";
   const isGit = executable === "git";
   const hardening = isGit ? GIT_HARDENING_ARGS : executable === "rg" ? RG_HARDENING_ARGS : [];
+  // An empty PATH makes the lookup read the working directory, so a PATH left
+  // with no absolute entry is reported as a missing tool without a spawn.
+  if (env?.PATH === "") {
+    return Promise.reject(
+      Object.assign(new Error(`spawn ${executable} ENOENT`), { code: "ENOENT" }),
+    );
+  }
   return new Promise((resolve, reject) => {
     const timers = [];
     let abandoned = false;

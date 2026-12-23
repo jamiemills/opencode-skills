@@ -1239,7 +1239,9 @@ test("R6-S3 the legacy check rejects and passes the inputs SKILL.md names", () =
 test("R6-S3 what assertFindingsPrivacy reads is what SKILL.md says", () => {
   stated("not `overview` or `crossObservations`");
   stated("It also reads `findings.global`");
-  stated("(their `providerObservations` in a second call)");
+  stated(
+    "(their `providerObservations` in a second call, which is made when it is an array; a value of another kind is not read by either call)",
+  );
   const unread = /it reads `dimension` and `findings`, so `([^`]+)` passes it/.exec(skill());
   assert.ok(unread, "SKILL.md no longer gives the unread input");
   assert.doesNotThrow(() => oneRepo(JSON.parse(filled(unread[1]))));
@@ -1259,6 +1261,14 @@ test("R6-S3 what assertFindingsPrivacy reads is what SKILL.md says", () => {
     }),
   );
   assert.throws(() => assertFindingsPrivacy({ repos: [], global: { note: secret } }), /global/);
+});
+
+test("R8-S1 providerObservations that is not an array is read by neither call", () => {
+  const note = filled("/home/<word>");
+  const api = (providerObservations) => () =>
+    oneRepo({ dimension: "api", findings: { providerObservations } });
+  assert.doesNotThrow(api({ note }));
+  assert.throws(api([{ note }]), { code: "PRIVACY_LEAK" });
 });
 
 // What the paragraph says of two functions it only names.
