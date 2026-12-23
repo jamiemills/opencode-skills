@@ -480,11 +480,16 @@ test("redaction time grows linearly on long hostile strings", async () => {
       "token",
       "tokenizer ",
       "secret.a.",
+      // Many names in one unbroken run: the bounds on the rest of a name.
+      "token-",
+      "password_",
+      "token.",
+      // Many exempt key names: each is read back over a bounded length.
+      "primary_key=",
       "bearerx",
       "Basic ",
       "BASIC\t",
       "credentials",
-      "curl ",
       '"value":',
       '"name":"a',
       " ",
@@ -498,8 +503,15 @@ test("redaction time grows linearly on long hostile strings", async () => {
     // Long runs behind a trigger, where the tail itself is examined.
     units.push(["password=", " "], ["password=", "\\n"], ["password=", '"'], ["token=", "://"]);
     units.push(['{"value":1,', '"name":'], ["Cookie:", "\\"], ["token", "\\"]);
-    const took = async (prefix, unit, size) => {
-      const justification = `${prefix}${unit.repeat(Math.ceil(size / unit.length))}@ x`;
+    // Cheap per step, so it needs longer strings for quadratic growth to show.
+    units.push(["", "curl ", 40_000]);
+    // A long URL-like run ahead of the first trigger, where the cut is moved.
+    units.push(
+      ["", "://", 20_000, ["to", "ken=x@h"].join("")],
+      ["", "a://u:/,", 20_000, ["to", "ken=x y@h"].join("")],
+    );
+    const took = async (prefix, unit, size, tail) => {
+      const justification = `${prefix}${unit.repeat(Math.ceil(size / unit.length))}${tail}`;
       let best = Infinity;
       for (let run = 0; run < 3; run += 1) {
         const started = performance.now();
@@ -508,9 +520,9 @@ test("redaction time grows linearly on long hostile strings", async () => {
       }
       return best;
     };
-    for (const [prefix, unit] of units) {
-      const small = await took(prefix, unit, 20_000);
-      const large = await took(prefix, unit, 80_000);
+    for (const [prefix, unit, size = 20_000, tail = "@ x"] of units) {
+      const small = await took(prefix, unit, size, tail);
+      const large = await took(prefix, unit, 4 * size, tail);
       assert.ok(
         large < 10 * Math.max(small, 10),
         `${JSON.stringify(prefix + unit)}: ${small.toFixed(1)} ms -> ${large.toFixed(1)} ms`,
@@ -1309,4 +1321,26 @@ test("CO-20: a header-shaped object keeps the slot that holds its name", async (
     d: { name: "primaryKey", value: "id" },
     e: [pwd, "[REDACTED]"],
   });
+});
+
+// R2-T1: what follows a trigger is replaced, so a quote or a space there must not
+// be taken to end a URL's password and leave its start in clear.
+test("R2-T1: a trigger inside a URL password leaves none of it, whatever follows", async () => {
+  const head = [b("https://u:§to~ken="), b("https://§to~ken="), b("x://h/,y://u:§to~ken=")];
+  const rest = [
+    '"ab,cd@h',
+    "'ab;cd@h/x",
+    '"a}b@h',
+    "x y@h",
+    '"a b"c@h',
+    b(" Co~okie: a b@h"),
+    '{"a b@h',
+  ];
+  await assertAbsent(head.flatMap((start) => rest.map((end) => start + end)));
+  // A path or query before the trigger is no password: the host stays readable.
+  const url = b("GET https://h.invalid/a?to~ken=§ then mail ops@h.invalid");
+  assert.equal(
+    (await traced({ justification: url })).justification,
+    b("GET https://h.invalid/a?to~ken=[REDACTED]"),
+  );
 });

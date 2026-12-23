@@ -4,8 +4,7 @@
 // ts/runId/actor/action/target/justification/outcome, plus a `kind` marker
 // ("action" for traces, "decision" for decisions). Timestamps are always UTC
 // (ISO-8601 ending in Z); a non-UTC caller-supplied ts is refused. Every record
-// is redacted before it is written: in each field, everything after the first
-// credential trigger is replaced. Redaction is trigger-based, so it is a safety
+// is redacted before it is written (the rules are below). Redaction is a safety
 // net and not a licence to trace secrets.
 // Records are durable evidence, not telemetry.
 //
@@ -54,13 +53,11 @@ export const DEFAULT_ROTATION_GENERATIONS = 5;
 const MAX_LINE_BYTES = 512 * 1024;
 const TRUNCATION_MARKER = (removed) => `\u2026[truncated:${removed}]`;
 
-// Redaction is tail redaction: a string is kept up to the end of its first
-// credential trigger (a credential name and its separator, a secret flag,
-// Bearer or Basic, a credential word in prose, a curl credential flag) and
-// everything after it is replaced, whatever its shape or line. URL userinfo and
-// values held under a secret-named field are replaced too. No pattern parses the
-// value, so no value shape can slip past one. Every repetition that a failed
-// match could rescan is bounded, which keeps matching linear on long inputs.
+// The redaction rules are `redactString` and `redact` with the patterns and
+// helpers below. docs/action-traces-and-cleanup.md holds checked examples of what
+// is replaced and what is left; this file repeats no list of them. A string is
+// cut once and no pattern parses the value. Every repetition that a failed match
+// could rescan is bounded, which keeps matching linear on long inputs.
 const REDACTED = "[REDACTED]";
 // The patterns are case-sensitive wherever the name boundary needs it.
 const anyCase = (words) => words.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
@@ -184,16 +181,23 @@ function userinfoSpans(text) {
 }
 
 // A cut inside the userinfo of a URL would keep the start of a password, so it
-// moves back to where the userinfo starts. This reads only the unbroken run of
-// text around the cut, once, and allows a password the patterns above do not,
-// such as one holding `/`.
+// moves back to where the userinfo starts. It moves when an `@` follows in the
+// same unbroken run of text. It also moves when an `@` follows anywhere and no
+// `/`, `?` or `#` lies between the userinfo start and the cut: what comes after a
+// trigger is replaced, so a space or quote there cannot be relied on to end the
+// password. Each part of the text is read once.
 function beforeUserinfo(text, cut) {
   let start = cut;
   while (start > 0 && !/[\s"']/.test(text[start - 1])) start -= 1;
+  const run = text.slice(start, cut);
+  const urls = [...run.matchAll(/:\/\/(?:[^/?#@:]*:)?/g)];
+  if (urls.length === 0 || text.indexOf("@", cut) < 0) return cut;
   let end = cut;
   while (end < text.length && !/[\s"']/.test(text[end])) end += 1;
-  if (!text.slice(cut, end).includes("@")) return cut;
-  const url = /:\/\/(?:[^/?#@:]*:)?/.exec(text.slice(start, cut));
+  const stop = text.slice(cut, end).includes("@")
+    ? 0
+    : Math.max(run.lastIndexOf("/"), run.lastIndexOf("?"), run.lastIndexOf("#")) + 1;
+  const url = urls.find((match) => match.index + match[0].length >= stop);
   return url ? start + url.index + url[0].length : cut;
 }
 
