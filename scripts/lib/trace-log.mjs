@@ -4,8 +4,9 @@
 // ts/runId/actor/action/target/justification/outcome, plus a `kind` marker
 // ("action" for traces, "decision" for decisions). Timestamps are always UTC
 // (ISO-8601 ending in Z); a non-UTC caller-supplied ts is refused. Every record
-// is redacted for credential-shaped values before it is written. Redaction is
-// pattern-based, so it is a safety net and not a licence to trace secrets.
+// is redacted before it is written: in each field, everything after the first
+// credential trigger is replaced. Redaction is trigger-based, so it is a safety
+// net and not a licence to trace secrets.
 // Records are durable evidence, not telemetry.
 //
 // The default target is the ONE shared per-repo log resolved from the MAIN
@@ -53,232 +54,69 @@ export const DEFAULT_ROTATION_GENERATIONS = 5;
 const MAX_LINE_BYTES = 512 * 1024;
 const TRUNCATION_MARKER = (removed) => `\u2026[truncated:${removed}]`;
 
-// Credential-shaped values: authorization headers, `Bearer <token>`, secret
-// `name=value` / `"name": "value"` pairs, secret CLI flags, URL userinfo, and
-// values held under a secret-named field. The value is always replaced, never
-// persisted. Each pattern may only start at a token boundary, which keeps
-// matching linear on long inputs.
+// Redaction is tail redaction: a string is kept up to the end of its first
+// credential trigger (a credential name and its separator, a secret flag,
+// Bearer or Basic, a credential word in prose, a curl credential flag) and
+// everything after it is replaced, whatever its shape or line. URL userinfo and
+// values held under a secret-named field are replaced too. No pattern parses the
+// value, so no value shape can slip past one. Every repetition that a failed
+// match could rescan is bounded, which keeps matching linear on long inputs.
 const REDACTED = "[REDACTED]";
-// A boundary also follows the two characters of an escaped newline, return or
-// tab (JSON or printf text), whose letter would otherwise hide it.
-const ESCAPE = String.raw`(?<=\\[nrtfv])`;
-// Whitespace as it appears in logged text: real, or escaped at any depth of
-// encoding. GAP is the form for places that stay on one real line. A repetition
-// of either must not touch another one that can eat a backslash.
-const ESCAPED_SPACE = String.raw`\\+[nrtfv]`;
-const SPACE = String.raw`(?:\s|${ESCAPED_SPACE})`;
-const GAP = String.raw`(?:[ \t]|${ESCAPED_SPACE})`;
-// The guards are used in case-sensitive patterns too.
+// The patterns are case-sensitive wherever the name boundary needs it.
 const anyCase = (words) => words.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
-const SECRET_FLAG = `--[A-Za-z0-9-]*(?:${anyCase("token|secret|password|passwd|passphrase|pwd|cookie|api-?key|access-key|private-key|client-key|secret-key")})`;
-// A name with no value on its own line must not take the next line's secret
-// name (or flag) as that value: the name's own pattern would then never run and
-// its secret would stay. Placed where a value may follow whitespace, this
-// refuses to cross a line break, real or escaped, onto such a name. The break
-// prefix cannot eat a break, which keeps matching linear. A trailing `=` is not
-// a separator here, as it pads base64 values.
-const LINE_BREAK = String.raw`(?:[ \t\f\v]|\\+[tfv])*(?:[\r\n]|\\+[nr])`;
-const NAME_END = String.raw`(?:\\?["'])?[ \t]*(?::|=(?!=|(?:\\?["'])?(?:[,;&}\]]|[ \t]*(?:$|[\r\n]|\\+[nr]))))`;
-const notNextName = (names) =>
-  String.raw`(?!${LINE_BREAK}${SPACE}*(?:\\?["'])?(?:${SECRET_FLAG}(?![A-Za-z0-9-])|(?:${names})${NAME_END}))`;
-// The names the assignment patterns redact, exactly. "key" counts only as a
-// whole word, after a separator or a known qualifier, or as a camel-case `Key`,
-// so "monkey: banana" is left alone.
-const QUALIFIED_KEY = `(?:[_.-]|${anyCase("api|access|private|secret|auth|client|ssh|signing|encryption|account|master")})${anyCase("key")}`;
-const LONG_NAMES = `${anyCase("token|secret|password|passwd|passphrase|[_-]pwd")}|${QUALIFIED_KEY}`;
-const SHORT_NAMES = anyCase("key|pwd");
-const CAMEL_NAME = "[A-Za-z0-9_.-]*[a-z0-9]Key";
-const ASSIGNMENT_NAME = `[A-Za-z0-9_.-]*(?:${LONG_NAMES})|${SHORT_NAMES}`;
-const SECRET_NAMES = `${ASSIGNMENT_NAME}|${CAMEL_NAME}`;
-const NOT_NEXT_NAME = notNextName(SECRET_NAMES);
-// Bearer and Authorization run before the cookie pass, so they must leave a
-// header's name too. The other patterns must not: `COOKIE=x` is only theirs.
-const HEADER_NAMES = anyCase("(?:set-)?cookies?|(?:proxy-)?authorization");
-const NOT_NEXT_HEADER = notNextName(`${SECRET_NAMES}|${HEADER_NAMES}`);
-// Nor is a next line a credential when it opens with another scheme, a URL, a
-// `Header-Name: ` or a `name=value`: taking that word would hide the secret
-// after it. No token has those shapes: its `=` is padding at the end.
-const NEXT_LINE_SHAPES = [
-  `${anyCase("bearer")}(?![A-Za-z0-9._~+/-])`,
-  "[A-Za-z][A-Za-z0-9+.-]*://",
-  String.raw`[A-Z][a-z]*(?:-[A-Za-z][a-z0-9]*)*:(?=[ \t])`,
-  String.raw`[A-Za-z_][A-Za-z0-9_.-]*=+(?:\\*["'])?(?![=\s,;}\]"'\\]|$)`,
-].join("|");
-const NOT_NEXT_OTHER = String.raw`(?!${LINE_BREAK}${SPACE}*(?:${NEXT_LINE_SHAPES}))`;
-// Nor may a quoted value be the next secret key: `"--password",\n"pwd": "x"`.
-const NOT_A_KEY = String.raw`(?!\\?["'](?:${SECRET_NAMES}|${HEADER_NAMES})\\?["']${SPACE}*:)`;
-const BEARER_RE = new RegExp(
-  String.raw`(?:\b|${ESCAPE})Bearer${NOT_NEXT_HEADER}${NOT_NEXT_OTHER}${SPACE}+[A-Za-z0-9._~+/-]+=*`,
-  "gi",
-);
-const AUTH_HEADER_RE = new RegExp(
-  String.raw`(?:(?<![A-Za-z0-9])|${ESCAPE})((?:Proxy-)?Authorization(?:\\?["'])?${SPACE}*[:=]${SPACE}*(?:\\?["'])?(?:Basic|Bearer|Token|ApiKey)${NOT_NEXT_HEADER}${NOT_NEXT_OTHER}${SPACE}+)([^\s,;"'\\]+)`,
-  "gi",
-);
-// A bare value ends where the next escaped line opens with a secret name or
-// flag, perhaps after some punctuation: running on would consume that name, its
-// own pattern would never run and its secret would stay. The gap before the name
-// is narrow and cannot eat a line break, which keeps matching linear.
-const NEXT_SECRET = String.raw`(?<!\\)\\+(?:[nr](?:\\+t)*|t)(?:\$[A-Za-z]{1,16}:|[^A-Za-z0-9_.\s,;&}"'\\-]{0,8})(?:\\?["'])?(?:${SECRET_FLAG}(?![A-Za-z0-9-])|(?:${SECRET_NAMES})${NAME_END})`;
-// A quoted (possibly JSON-escaped) value, else a bare run.
-const VALUE = String.raw`(\\"[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?:\\?["'])?(?:[^\s,;&}"'\\]+|(?!${NEXT_SECRET})\\)+)`;
-const SEPARATOR = String.raw`((?:\\?["'])?${SPACE}*[:=]${NOT_NEXT_NAME}${SPACE}*)`;
-const START = String.raw`(?:(?<![A-Za-z0-9_.-])|${ESCAPE})`;
-const ASSIGNMENT_RE = new RegExp(`${START}(${ASSIGNMENT_NAME})${SEPARATOR}${VALUE}`, "g");
-const CAMEL_KEY_RE = new RegExp(`${START}(${CAMEL_NAME})${SEPARATOR}${VALUE}`, "g");
-const FLAG_RE = new RegExp(
-  String.raw`(?:(?<![A-Za-z0-9-])|${ESCAPE})(${SECRET_FLAG})${NOT_NEXT_NAME}(${GAP}+)(?!-|${ESCAPED_SPACE})${VALUE}`,
+// A credential word followed by a lower-case letter is part of another word
+// (tokenizer, secretary) and is no trigger; the listed plurals are. `tokens`
+// counts no words of its own, in any case.
+const WORD = `(?:(?:${anyCase("api|access|private|secret|auth|client|ssh|signing|encryption|account|master")})[_.-]?${anyCase("key")}|${anyCase("token")}(?![sS](?![a-z]))|(?:${anyCase("secret|password|cookie|credential")})[sS]?|${anyCase("api")}[_.-]?${anyCase("key")}[sS]|${anyCase("passwd|passphrase|pwd|authorization")})(?![a-z])`;
+// A quote, perhaps escaped at some depth of JSON encoding.
+const QUOTE = String.raw`(?:\\{0,16}["'])`;
+// Whitespace as it appears in logged text: real, or escaped at any depth. A very
+// long backslash run is taken in bounded pieces.
+const SPACE = String.raw`(?:\s|\\{256}|\\{1,256}[nrtfv])*`;
+// `=>` needs no form of its own: the cut after its `=` takes the `>` too.
+const SEPARATOR = String.raw`(?:${QUOTE}${SPACE},|${QUOTE}?${SPACE}[:=])`;
+const TRIGGERS = [
+  // A name (any prefix, so no left boundary), the rest of it and a separator.
+  String.raw`${WORD}[A-Za-z0-9_-]{0,64}(?:\.[A-Za-z0-9_-]{1,64}){0,4}${SEPARATOR}`,
+  anyCase("bearer") + "(?![a-z])",
+  // Basic before a separator or at the end of a line.
+  String.raw`B(?:asic|ASIC)(?=${QUOTE}?${SPACE}[:=]|(?:[ \t]|\\{1,256}[tfv])*(?:[\r\n]|\\{1,256}[nr]))`,
+  // A credential word followed by more words.
+  String.raw`(?:${anyCase("credentials")}|${anyCase("api")}[ _-]?${anyCase("key")}[sS]?)(?![a-z])(?=[ \t]+\S)`,
+  // curl's short cookie and credential flags.
+  String.raw`curl\b[^\n]{0,512}?\s-[bpuU](?![A-Za-z-])`,
+].map((source) => new RegExp(source));
+// A secret flag is a trigger by itself. A flag starts where its dashes do, so
+// one pass over them is linear.
+const FLAG_TOKEN = String.raw`(?<!-)--[A-Za-z0-9_-]*`;
+const FLAG_RE = new RegExp(FLAG_TOKEN, "g");
+const FLAG_ONLY_RE = new RegExp(`^${FLAG_TOKEN}=?$`);
+const WORD_RE = new RegExp(WORD);
+// The bare word "key" is a name only as a whole word (an escape letter may
+// precede it) or as a camel-case `Key`, so "monkey: banana" is left alone.
+const KEY_RE = new RegExp(
+  String.raw`(?:(?:(?<![A-Za-z])|(?<=\\[nrtfv]))[Kk][Ee][Yy]|(?<=[a-z0-9])Key)(${SEPARATOR})`,
   "g",
 );
-// A secret flag and its value as neighbouring array elements in JSON text.
-const QUOTED = String.raw`(\\"(?!--)[^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*\\"|"(?!--)[^"\\]*(?:\\.[^"\\]*)*"|'(?!--)[^'\\]*(?:\\.[^'\\]*)*')`;
-const FLAG_ELEMENT_RE = new RegExp(
-  String.raw`(?:(?<![A-Za-z0-9-])|${ESCAPE})(${SECRET_FLAG})((?:\\?["'])${SPACE}*,${SPACE}*)${NOT_A_KEY}${QUOTED}`,
-  "gi",
+const MAX_KEY_NAME = 128;
+// A header written value first: the name that makes it secret comes too late to
+// cut at, so the whole string goes.
+const VALUE_KEY_RE = new RegExp(`${QUOTE}${anyCase("value")}${QUOTE}${SPACE}:`);
+const CREDENTIAL_NAME_KEY_RE = new RegExp(
+  `${QUOTE}(?:${anyCase("name|key")})${QUOTE}${SPACE}:${SPACE}${QUOTE}[A-Za-z0-9_.-]{0,64}?${WORD}`,
+  "g",
 );
-// A header's name and value as two quoted neighbours: `["Cookie", "a=1"]`, or
-// `{"name": "Cookie", "value": "a=1"}`. See isHeaderValue for the unlabelled form.
-const HEADER_NAME = "(?:(?:Set-)?Cookie|(?:Proxy-)?Authorization)";
-const HEADER_PAIR_RE = new RegExp(
-  String.raw`((\\?["'])${HEADER_NAME}\2${SPACE}*,${SPACE}*(\2value\2${SPACE}*:${SPACE}*)?(?:b(?=["']))?)${NOT_A_KEY}${QUOTED}(?=((?:${SPACE}*,)?${SPACE}*[\])}])?)`,
-  "gi",
+// What may follow a trigger with nothing to redact: whitespace around at most an
+// empty quoted or bracketed value, or one closing quote or bracket.
+const NO_VALUE_RE = new RegExp(
+  String.raw`^${SPACE}(?:(?:(?:\\{0,16}"){1,2}|(?:\\{0,16}'){1,2}|\[\]|\{\}|\(\)|[\]})])${SPACE})?$`,
 );
-const HEADER_ONLY_RE = new RegExp(`^${HEADER_NAME}$`, "i");
-const FLAG_ONLY_RE = new RegExp(`^${SECRET_FLAG}$`, "i");
-// A Cookie header or field: a quoted value, else (first pair `name=` or
-// `name;`) the whole header, whatever quotes or backslashes it holds.
-const COOKIE_PREFIX = String.raw`(?:(?<![A-Za-z0-9])|${ESCAPE})((?:Set-)?Cookies?(?:\\?["'])?${SPACE}*[:=]${SPACE}*)`;
-// What starts a header rather than a lone value. A name holding unusual
-// characters is bounded, since `:` lets the next `cookie:` sit inside it.
-const HEADER_START = [
-  String.raw`[^\s;=,:"'\\{\[]+[ \t]*[=;]`,
-  String.raw`[^\s;="'\\{\[][^\s;=]{0,256}[ \t]*[=;]`,
-  String.raw`;|=[^=\s]`,
-  String.raw`(?:"[^"\\\r\n]*"|'[^'\\\r\n]*')${GAP}*[;=]`,
-  // A first pair holding spaces or colons, told apart by a `; name=` after it.
-  String.raw`[^\s;="'\\{\[][^;\r\n"'\\]{0,256};${GAP}*[^\s;=,"'\\]{1,64}${GAP}*=`,
-  // A first name the block pass below has already replaced.
-  String.raw`\[REDACTED\][^\s;="'\\]{0,256}${GAP}*[=;]`,
-].join("|");
-const COOKIE_RE = new RegExp(
-  String.raw`${COOKIE_PREFIX}(?:(?=${HEADER_START})|${NOT_A_KEY}(\\"[^"\\\r\n]*\\"|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'))`,
-  "gi",
-);
-// What may follow the quote that closes a string holding a header. A `;` may
-// not: it follows a quoted cookie value.
-const AFTER_STRING_RE = /(?=[\s,]|$)|[)\]}]+(?=[\s,"'\\]|$)/y;
-// A cookies field holding an object or array, written as JSON text.
-const COOKIE_BLOCK_RE = new RegExp(String.raw`${COOKIE_PREFIX}(?=[\[{])`, "gi");
 const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*:)[^\s/?#"']+@/gi;
 const URL_TOKEN_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"']{16,}@/gi;
-const SECRET_FIELD_RE =
-  /(?:token|secret|password|passwd|passphrase|authorization|cookies?|(?:api|access|private|secret|auth|client|ssh|signing|encryption|account|master)[_.-]?key)$|(?:^|[_.-])pwd$/i;
-
-function redactValue(value) {
-  for (const quote of ['\\"', '"', "'"]) {
-    if (value.length >= quote.length * 2 && value.startsWith(quote) && value.endsWith(quote))
-      return `${quote}${REDACTED}${quote}`;
-  }
-  return REDACTED;
-}
-
-// Index just past the bracket closing the block that opens at `start`, or the
-// end of the text when it never closes (the rest is then redacted). `escaped`
-// marks JSON that is itself inside a JSON string, so its quotes read `\"`.
-function blockEnd(text, start, escaped) {
-  let depth = 0;
-  let quote = "";
-  let slashes = 0;
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "\\") {
-      slashes += 1;
-      continue;
-    }
-    const delimits = escaped ? slashes % 4 === 1 : slashes % 2 === 0;
-    slashes = 0;
-    if (char === '"' || char === "'") {
-      if (delimits && (quote === "" || quote === char)) quote = quote === "" ? char : "";
-    } else if (quote === "") {
-      if (char === "[" || char === "{") depth += 1;
-      else if ((char === "]" || char === "}") && (depth -= 1) === 0) return index + 1;
-    }
-  }
-  return text.length;
-}
-
-function redactCookieBlocks(text) {
-  let out = "";
-  let done = 0;
-  for (const match of text.matchAll(COOKIE_BLOCK_RE)) {
-    const start = match.index + match[0].length;
-    if (start < done) continue;
-    const escaped = match[1].includes('\\"');
-    out += text.slice(done, start) + REDACTED;
-    done = blockEnd(text, start, escaped);
-  }
-  return out + text.slice(done);
-}
-
-// Where a header starting at `start` ends: at the quote closing the string it
-// sits in (`quote`, after `level` backslashes), else at the end of the line.
-function headerEnd(text, start, quote, level) {
-  let slashes = 0;
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "\r" || char === "\n") return index;
-    if (char === "\\") {
-      slashes += 1;
-      continue;
-    }
-    if (char === quote && (level === 0 ? slashes % 2 === 0 : slashes % 4 === level)) {
-      AFTER_STRING_RE.lastIndex = index + 1;
-      if (AFTER_STRING_RE.test(text)) return index - level;
-    }
-    slashes = 0;
-  }
-  return text.length;
-}
-
-function redactCookieHeaders(text) {
-  let out = "";
-  let done = 0;
-  for (const match of text.matchAll(COOKIE_RE)) {
-    const [whole, prefix, quoted] = match;
-    if (match.index < done) continue;
-    const start = match.index + prefix.length;
-    out += text.slice(done, start);
-    if (quoted !== undefined) {
-      out += redactValue(quoted);
-      done = match.index + whole.length;
-      continue;
-    }
-    // A quote before the name opens a string, unless the name is a quoted key.
-    const before = text[match.index - 1];
-    const inString = (before === '"' || before === "'") && !/["']/.test(prefix);
-    const level = inString && text[match.index - 2] === "\\" ? 1 : 0;
-    out += REDACTED;
-    done = headerEnd(text, start, inString ? before : "", level);
-  }
-  return out + text.slice(done);
-}
-
-const replacePair = (_match, name, separator, value) => `${name}${separator}${redactValue(value)}`;
-
-// Whether the unlabelled neighbour of a header name is its value rather than
-// another entry of a list of names. A cookie holds `=`; an Authorization value
-// names a scheme or `closes` the pair.
-function isHeaderValue(name, value, closes) {
-  if (/cookie/i.test(name)) return value.includes("=");
-  if (HEADER_ONLY_RE.test(value)) return false;
-  return closes || /^(?:Basic|Bearer|Token|ApiKey)\s/i.test(value);
-}
-
-function replaceHeaderPair(match, prefix, quote, valueKey, value, closing) {
-  const inner = value.slice(quote.length, -quote.length);
-  const secret = valueKey !== undefined || isHeaderValue(prefix, inner, closing !== undefined);
-  return secret ? `${prefix}${redactValue(value)}` : match;
-}
+// An array element or a header's name that is nothing but a credential's name.
+const BARE_NAME_RE = /^[A-Za-z0-9_.-]+[:=]?$/;
+// The record's own fields, which a header-shaped entry must not blank out.
+const RECORD_FIELDS = new Set([...REQUIRED_FIELDS, "ts", "kind", "label"]);
 
 // Key names that identify data rather than unlock it.
 const PLAIN_KEY_WORDS = new Set(
@@ -293,64 +131,142 @@ function isPlainKeyName(name) {
   return words.at(-1)?.toLowerCase() === "key" && PLAIN_KEY_WORDS.has(words.at(-2)?.toLowerCase());
 }
 
-// The name may begin with the letter of an escape, as in `\nprimaryKey`.
-function replaceKeyPair(match, name, separator, value, offset, text) {
-  const escaped = text[offset - 1] === "\\" && /^[nrtfv]/.test(name);
-  const plain =
-    isPlainKeyName(name) ||
-    (escaped &&
-      !/secret|token|passw|auth|private|api/i.test(name) &&
-      isPlainKeyName(name.slice(1)));
-  return plain ? match : replacePair(match, name, separator, value);
+// Where the first "key" name that is not a plain one has its separator. A name
+// too long to read in full is not treated as plain.
+function keyTriggerEnd(text) {
+  for (const match of text.matchAll(KEY_RE)) {
+    const end = match.index + match[0].length - match[1].length; // of the name
+    const before = text.slice(Math.max(0, end - MAX_KEY_NAME - 1), end);
+    const name = before.match(/[A-Za-z0-9_.-]*$/)[0];
+    // The name may begin with the letter of an escape, as in `\nprimaryKey`.
+    const escaped = text[end - name.length - 1] === "\\" && /^[nrtfv]/.test(name);
+    const plain =
+      name.length <= MAX_KEY_NAME &&
+      (isPlainKeyName(name) || (escaped && isPlainKeyName(name.slice(1))));
+    if (!plain) return match.index + match[0].length;
+  }
+  return Infinity;
 }
 
+function flagTriggerEnd(text) {
+  for (const match of text.matchAll(FLAG_RE))
+    if (WORD_RE.test(match[0])) return match.index + match[0].length;
+  return Infinity;
+}
+
+// The end of the earliest trigger in `text`, or Infinity.
+function triggerEnd(text) {
+  let end = Math.min(keyTriggerEnd(text), flagTriggerEnd(text));
+  for (const trigger of TRIGGERS) {
+    const match = trigger.exec(text);
+    if (match) end = Math.min(end, match.index + match[0].length);
+  }
+  return end;
+}
+
+function isValueBeforeName(text) {
+  const value = VALUE_KEY_RE.exec(text);
+  if (!value) return false;
+  CREDENTIAL_NAME_KEY_RE.lastIndex = value.index;
+  return CREDENTIAL_NAME_KEY_RE.test(text);
+}
+
+// The [start, end) of every URL password or token, in order.
+function userinfoSpans(text) {
+  return [URL_PASSWORD_RE, URL_TOKEN_RE]
+    .flatMap((pattern) =>
+      [...text.matchAll(pattern)].map((match) => [
+        match.index + match[1].length,
+        match.index + match[0].length - 1,
+      ]),
+    )
+    .toSorted(([a], [b]) => a - b);
+}
+
+// A cut inside the userinfo of a URL would keep the start of a password, so it
+// moves back to where the userinfo starts. This reads only the unbroken run of
+// text around the cut, once, and allows a password the patterns above do not,
+// such as one holding `/`.
+function beforeUserinfo(text, cut) {
+  let start = cut;
+  while (start > 0 && !/[\s"']/.test(text[start - 1])) start -= 1;
+  let end = cut;
+  while (end < text.length && !/[\s"']/.test(text[end])) end += 1;
+  if (!text.slice(cut, end).includes("@")) return cut;
+  const url = /:\/\/(?:[^/?#@:]*:)?/.exec(text.slice(start, cut));
+  return url ? start + url.index + url[0].length : cut;
+}
+
+// Both kinds of redaction are found on the original text, so neither can hide
+// the other: a trigger inside a URL password must not leave its start behind.
 function redactString(value) {
-  const text = redactCookieBlocks(value.replace(HEADER_PAIR_RE, replaceHeaderPair))
-    .replace(AUTH_HEADER_RE, (_match, prefix) => `${prefix}${REDACTED}`)
-    .replace(BEARER_RE, `Bearer ${REDACTED}`);
-  return redactCookieHeaders(text)
-    .replace(FLAG_ELEMENT_RE, replacePair)
-    .replace(FLAG_RE, replacePair)
-    .replace(ASSIGNMENT_RE, replaceKeyPair)
-    .replace(CAMEL_KEY_RE, replaceKeyPair)
-    .replace(URL_PASSWORD_RE, `$1${REDACTED}@`)
-    .replace(URL_TOKEN_RE, `$1${REDACTED}@`);
+  if (isValueBeforeName(value)) return REDACTED;
+  let cut = triggerEnd(value);
+  if (cut > value.length || NO_VALUE_RE.test(value.slice(cut))) cut = value.length;
+  else cut = beforeUserinfo(value, cut);
+  let out = "";
+  let done = 0;
+  for (const [start, end] of userinfoSpans(value)) {
+    if (start >= cut) break;
+    if (start < done) continue;
+    // A cut inside this span moves back to its start.
+    if (end > cut) {
+      cut = start;
+      break;
+    }
+    out += value.slice(done, start) + REDACTED;
+    done = end;
+  }
+  if (cut === value.length) return out + value.slice(done);
+  const space = /\s/.test(value[cut] ?? "") ? " " : "";
+  return out + value.slice(done, cut) + space + REDACTED;
+}
+
+function isSecretFlag(item) {
+  return typeof item === "string" && FLAG_ONLY_RE.test(item) && WORD_RE.test(item);
+}
+
+// A name marks its value exactly when the text rule would cut after `name:`, so
+// a field and the same words in a string cannot be judged differently.
+function isSecretName(name) {
+  return triggerEnd(`${name}:`) !== Infinity;
+}
+
+function isCredentialName(name) {
+  return (
+    typeof name === "string" && BARE_NAME_RE.test(name) && isSecretName(name.replace(/[:=]$/, ""))
+  );
 }
 
 // `secret` is set once a field name marks its whole value as a credential.
 // Booleans and null stay: they carry no secret.
-function redact(value, secret = false) {
+function redact(value, secret = false, root = false) {
   if (typeof value === "string") {
     if (!secret) return redactString(value);
     return value.length > 0 ? REDACTED : value;
   }
   if (secret && typeof value === "number") return REDACTED;
-  if (Array.isArray(value))
-    return value.map((item, index) => {
-      // `["--token", value]`: the flag marks the element after it.
-      const flag = value[index - 1];
-      const marked =
-        typeof flag === "string" &&
-        FLAG_ONLY_RE.test(flag) &&
-        !(typeof item === "string" && item.startsWith("--"));
-      // `["Cookie", value]`, or raw headers: names at even indexes.
-      const paired =
-        index % 2 === 1 &&
-        typeof flag === "string" &&
-        HEADER_ONLY_RE.test(flag) &&
-        (typeof item !== "string" || isHeaderValue(flag, item, value.length === 2));
-      return redact(item, secret || marked || paired);
+  if (Array.isArray(value)) {
+    // `["--token", value]` or `["X-API-Key", value]`: a flag or header name
+    // marks every element after it.
+    let marked = secret;
+    return value.map((item) => {
+      const out = redact(item, marked);
+      marked ||= isSecretFlag(item) || isCredentialName(item);
+      return out;
     });
+  }
   if (value && typeof value === "object") {
     const out = {};
-    const isHeader = [value.name, value.key].some(
-      (name) => typeof name === "string" && HEADER_ONLY_RE.test(name),
-    );
-    for (const [key, inner] of Object.entries(value))
-      out[key] = redact(
-        inner,
-        secret || SECRET_FIELD_RE.test(key) || (isHeader && key === "value"),
-      );
+    // A `{name, value}` header object: every field but its name is its value.
+    const isHeader = [value.name, value.key].some(isCredentialName);
+    for (const [key, inner] of Object.entries(value)) {
+      const slot = key === "name" || key === "key";
+      const held = isHeader && !slot && !(root && RECORD_FIELDS.has(key));
+      // The slot that holds the header's name stays readable.
+      const named = !(slot && isCredentialName(inner)) && isSecretName(key);
+      out[key] = redact(inner, secret || held || named);
+    }
     return out;
   }
   return value;
@@ -466,7 +382,7 @@ async function writeTrace(entry, { file, now, kind, fixture } = {}) {
   const label = entry.label ?? (isFixture ? "fixture" : "production");
   if (!TRACE_LABELS.includes(label))
     throw new TypeError(`trace entry label must be one of: ${TRACE_LABELS.join(", ")}`);
-  const record = redact({ ...entry, ts, kind, label });
+  const record = redact({ ...entry, ts, kind, label }, false, true);
   delete record.tornTailBefore; // set only by writeLine
   const target = resolve(
     file ??

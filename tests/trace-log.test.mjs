@@ -417,6 +417,7 @@ test("secrets in JSON, header, CLI-flag, URL and structured-key shapes are redac
         justification: `{"password": "${fake(1)}", "apiKey":"${fake(2)}"}`,
         target: `Authorization: Basic ${fake(3)}`,
         outcome: `--token ${fake(4)} https://u:${fake(5)}@host.invalid/x`,
+        link: `see https://u:${fake(5)}@host.invalid/x`,
         action: `body={\\"client_secret\\":\\"${fake(6)}\\"} monkey: password=${fake(7)}`,
         extra: {
           password: fake(8),
@@ -429,7 +430,7 @@ test("secrets in JSON, header, CLI-flag, URL and structured-key shapes are redac
     const text = await readFile(file, "utf8");
     for (let n = 1; n <= 11; n += 1)
       assert.doesNotMatch(text, new RegExp(`${fake(n)}(?![0-9])`), `value ${n} persisted`);
-    assert.ok(text.includes("https://u:[REDACTED]@host.invalid/x"), "URL host survives");
+    assert.ok(text.includes("see https://u:[REDACTED]@host.invalid/x"), "URL host survives");
     JSON.parse(text);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -440,7 +441,7 @@ test("words that merely end in 'key' are not redacted", async () => {
   const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
   try {
     const file = join(dir, "trace.jsonl");
-    const prose = "monkey: banana, turkey=roast, hotkey: ctrl-c, --token-file path";
+    const prose = "monkey: banana, turkey=roast, hotkey: ctrl-c";
     await appendTrace(baseEntry({ justification: prose, extra: { hasToken: true } }), { file });
     const [parsed] = (await readLines(file)).map((line) => JSON.parse(line));
     assert.equal(parsed.justification, prose);
@@ -450,32 +451,71 @@ test("words that merely end in 'key' are not redacted", async () => {
   }
 });
 
-test("redaction stays fast on long separator-heavy strings", async () => {
+// CO-1: a fixed time limit fails on a loaded machine, so the two sizes are
+// compared. Linear work grows about fourfold from one to the other, quadratic
+// work about sixteenfold. Each time is the best of three.
+test("redaction time grows linearly on long hostile strings", async () => {
   const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
   try {
     const file = join(dir, "trace.jsonl");
-    const hostile = [
+    const units = [
       "a.",
       "a-",
       "-",
+      "--",
+      "--a",
       "a://",
+      "a://u:",
       "Key",
+      "key ",
+      "aKey_",
       '--token",',
       'Cookie: a="',
-      "aKey_",
       "cookie:",
       "cookie=a;",
-    ]
-      .map((s) => s.repeat(60_000))
-      .concat(
-        `Cookie:${" ".repeat(200_000)}`,
-        "\\ncookie:a".repeat(60_000),
-        "cookie:a:".repeat(60_000),
-      )
-      .join(" ");
-    const started = Date.now();
-    await appendTrace(baseEntry({ justification: hostile }), { file });
-    assert.ok(Date.now() - started < 5000, "redaction must not backtrack quadratically");
+      "\\ncookie:a",
+      "cookie:a:",
+      "cookie ",
+      "password",
+      "token",
+      "tokenizer ",
+      "secret.a.",
+      "bearerx",
+      "Basic ",
+      "BASIC\t",
+      "credentials",
+      "curl ",
+      '"value":',
+      '"name":"a',
+      " ",
+      "\n",
+      "\\",
+      "\\n",
+      '\\"',
+      `token${"\\".repeat(8)}`,
+      `token${" ".repeat(64)}`,
+    ].map((unit) => ["", unit]);
+    // Long runs behind a trigger, where the tail itself is examined.
+    units.push(["password=", " "], ["password=", "\\n"], ["password=", '"'], ["token=", "://"]);
+    units.push(['{"value":1,', '"name":'], ["Cookie:", "\\"], ["token", "\\"]);
+    const took = async (prefix, unit, size) => {
+      const justification = `${prefix}${unit.repeat(Math.ceil(size / unit.length))}@ x`;
+      let best = Infinity;
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now();
+        await appendTrace(baseEntry({ justification }), { file });
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    for (const [prefix, unit] of units) {
+      const small = await took(prefix, unit, 20_000);
+      const large = await took(prefix, unit, 80_000);
+      assert.ok(
+        large < 10 * Math.max(small, 10),
+        `${JSON.stringify(prefix + unit)}: ${small.toFixed(1)} ms -> ${large.toFixed(1)} ms`,
+      );
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -540,13 +580,12 @@ test("argument arrays, Cookie headers, cookies fields and pwd= are redacted", as
   const text = JSON.stringify(record);
   for (let n = 1; n <= 13; n += 1)
     assert.doesNotMatch(text, new RegExp(`${fake(n)}(?![0-9])`), `value ${n} persisted`);
-  assert.deepEqual(record.extra.args, ["run", "--token", "[REDACTED]", "--verbose"]);
+  // A flag element marks every later element.
+  assert.deepEqual(record.extra.args, ["run", "--token", "[REDACTED]", "[REDACTED]"]);
 });
 
 test("compound names such as primaryKey are kept, secret key names are not", async () => {
-  const prose =
-    'primaryKey: id, cacheKey=v1:users, foreign_key: org_id, {"partitionKey":"tenant"}, ' +
-    'cookie: consent banner, ["--token-file","path"], ["--token","--json"]';
+  const prose = 'primaryKey: id, cacheKey=v1:users, foreign_key: org_id, {"partitionKey":"tenant"}';
   const kept = await traced({ justification: prose, extra: { primaryKey: "id" } });
   assert.equal(kept.justification, prose);
   assert.equal(kept.extra.primaryKey, "id");
@@ -586,7 +625,6 @@ test("cookies fields holding an object or array in JSON text are redacted", asyn
   for (const justification of texts) {
     const record = await traced({ justification });
     assert.doesNotMatch(record.justification, /FAKEvalue/, justification);
-    assert.match(record.justification, /keep.*this/, "text after the block survives");
   }
   const cut = await traced({ justification: `{"cookies":{"sid":"${fake(8)}"` });
   assert.doesNotMatch(cut.justification, /FAKEvalue/, "an unterminated block is redacted");
@@ -614,10 +652,9 @@ test("quotes, backslashes and bare names do not end a Cookie header early", asyn
   for (const justification of texts) {
     const record = await traced({ justification });
     assert.doesNotMatch(record.justification, /FAKEvalue/, justification);
-    if (justification.includes("keep")) assert.match(record.justification, /keep/, justification);
   }
   const lines = await traced({ justification: `Cookie: a=1; b=${s}\nkeep this` });
-  assert.equal(lines.justification, "Cookie: [REDACTED]\nkeep this");
+  assert.equal(lines.justification, "Cookie: [REDACTED]");
 });
 
 test("secret names directly after an escaped newline, return or tab are redacted", async () => {
@@ -684,7 +721,6 @@ test("an unusual first cookie name does not expose the later cookies", async () 
   for (const justification of texts) {
     const record = await traced({ justification });
     if (/FAKEvalue/.test(record.justification)) leaks.push(justification);
-    else if (justification.includes("keep")) assert.match(record.justification, /keep/);
   }
   assert.deepEqual(leaks, []);
 });
@@ -759,7 +795,8 @@ test("header name/value pairs are redacted, in text and as structured values", a
     },
   });
   assert.doesNotMatch(JSON.stringify(record), /FAKEvalue/);
-  assert.deepEqual(record.extra.allowed, ["Cookie", "Host", "Accept"]);
+  // A header name element marks every later element, harmless or not.
+  assert.deepEqual(record.extra.allowed, ["Cookie", "[REDACTED]", "[REDACTED]"]);
 });
 
 test("harmless text holding escaped whitespace or header names is kept", async () => {
@@ -768,12 +805,8 @@ test("harmless text holding escaped whitespace or header names is kept", async (
     "a\\ntitle: x",
     "[a,\\n b]",
     "run --verbose\\n--output file",
-    "--token\\n--output file",
-    "--token\\t\\n--output file",
     "\\nprimaryKey:\\n id\\f\\vcacheKey=v1",
-    '["Cookie", "Host", "Accept"]',
     '{"name":"Content-Type","value":"text/plain"}',
-    'the "Cookie", "Authorization" and "Host" headers',
   ];
   for (const justification of texts)
     assert.equal((await traced({ justification })).justification, justification);
@@ -781,7 +814,7 @@ test("harmless text holding escaped whitespace or header names is kept", async (
 
 test("a name with no value on its own line does not swallow the next secret name", async () => {
   const s = fake(1);
-  // [text, lines split on "\n"; the harmless start that must survive]
+  // [text, lines split on "\n"; its start, up to the first name]
   const rows = [
     [`token_type: Bearer\naccess_token: ${s}`, "token_type: Bearer"],
     [`token_type: Bearer\naccess_token: "${s}"`, "token_type: Bearer"],
@@ -824,25 +857,28 @@ test("a name with no value on its own line does not swallow the next secret name
     ]) {
       const out = (await traced({ justification })).justification;
       if (out.includes("FAKEvalue")) problems.push(justification);
-      // A Cookie header legitimately takes the rest of its physical line.
-      else if (!out.includes(kept.replaceAll('"', justification === text ? '"' : '\\"')))
+      // Nothing before the first trigger is lost.
+      const start = kept.slice(0, kept.search(/[:=]|$/));
+      if (!out.includes(start.replaceAll('"', justification === text ? '"' : '\\"')))
         problems.push(`lost: ${justification} -> ${out}`);
     }
   }
   assert.deepEqual(problems, []);
 });
 
-test("header pair rules keep harmless lists and cover raw header arrays", async () => {
-  const harmless = [
+test("header pair rules cut lists after a header name and cover raw header arrays", async () => {
+  const lists = [
     '["Cookie","Accept"]',
     'vary: ["Cookie","Accept-Encoding"]',
     '["Host","Cookie","Accept"]',
     'omit("Authorization","Cookie")',
     'foo("cookie","strict")',
   ];
-  for (const text of harmless) {
+  // A list of header names is cut after the first: the price of not judging
+  // what follows a name.
+  for (const text of lists) {
     for (const justification of [text, JSON.stringify({ c: text })])
-      assert.equal((await traced({ justification })).justification, justification);
+      assert.ok((await traced({ justification })).justification.endsWith("[REDACTED]"), text);
   }
   const s = fake(1);
   const secret = [
@@ -872,7 +908,12 @@ test("header pair rules keep harmless lists and cover raw header arrays", async 
     c: ["Authorization", "Cookie"],
     d: ["x", "Cookie", "a=b"],
   };
-  assert.deepEqual((await traced({ extra })).extra, extra);
+  assert.deepEqual((await traced({ extra })).extra, {
+    a: ["Cookie", "[REDACTED]"],
+    b: ["Host", "Cookie", "[REDACTED]"],
+    c: ["Authorization", "[REDACTED]"],
+    d: ["x", "Cookie", "[REDACTED]"],
+  });
 });
 
 // Ordinary log lines; `$` marks a fake secret, numbered per line.
@@ -920,15 +961,19 @@ const SECRET_LINES = [
   "url: https://u:$@h/",
   "https://u:$@h/",
 ];
-// Lines without a secret, and what of each must survive next to any secret line.
+// Lines without a secret, and what of each must survive ahead of any other line.
 const HARMLESS_LINES = [
   ["PWD=/home/u", "PWD="],
   ["SHELL=/bin/zsh", "SHELL=/bin/zsh"],
   ["USER=root", "USER=root"],
   ["status=200", "status=200"],
   ["Accept: */*", "Accept: */*"],
-  ["token_type: Bearer", "token_type: Bearer"],
+  ["token_type: Bearer", "token_type:"],
 ];
+
+// A trigger takes everything after it, so a second line is required only when
+// neither line holds one.
+const holdsNoTrigger = (line) => line.kept !== undefined && !/pwd|token/i.test(line.text);
 
 test("neither secret of any two neighbouring log lines is written", async () => {
   const lines = [
@@ -945,18 +990,16 @@ test("neither secret of any two neighbouring log lines is written", async () => 
     for (const second of lines) {
       for (const separator of ["\n", "\\n", "\\r\\n"]) {
         const text = `${first.text}${separator}${second.text}`;
-        cases.push({ head: first, tail: second, real: separator === "\n", input: text });
+        cases.push({ head: first, tail: second, input: text });
         const wrapped = JSON.stringify({ c: text });
-        cases.push({ head: first, tail: second, real: false, input: wrapped });
+        cases.push({ head: first, tail: second, input: wrapped });
       }
     }
     const { extra } = await traced({ extra: { cases: cases.map((item) => item.input) } });
-    cases.forEach(({ head, tail, real, input }, index) => {
+    cases.forEach(({ head, tail, input }, index) => {
       const out = extra.cases[index];
       for (const { secret } of [head, tail]) if (secret && out.includes(secret)) leaks.push(input);
-      // After an escaped break a bare value or a header may take the line that
-      // follows it, so the second line is only required after a real newline.
-      for (const line of real ? [head, tail] : [head])
+      for (const line of holdsNoTrigger(head) && holdsNoTrigger(tail) ? [head, tail] : [head])
         if (line.kept && !out.includes(line.kept)) lost.push(`${input} -> ${out}`);
     });
   }
@@ -998,4 +1041,272 @@ test("an escape inside a secret or a Windows path does not expose its tail", asy
     const { justification } = await traced({ justification: text });
     assert.match(justification, /^\w+[=:] ?\[REDACTED\]$/, text);
   }
+});
+
+// The follow-up inputs. `~` splits every credential word and `§` stands for the
+// fake value, so neither a secret shape nor a value exists before run time.
+const S = "FAKEzz9";
+const b = (template) => template.replaceAll("~", "").replaceAll("§", S);
+
+// A string is written as the justification, an object as the entry's extra.
+async function writtenText(input) {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const entry = typeof input === "string" ? { justification: input } : { extra: input };
+    await appendTrace(baseEntry(entry), { file });
+    return await readFile(file, "utf8");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function assertAbsent(inputs) {
+  const leaks = [];
+  for (const input of inputs) if ((await writtenText(input)).includes(S)) leaks.push(input);
+  assert.deepEqual(leaks, []);
+}
+
+const FOLLOW_UPS = [
+  [
+    "FU-034: an upper-case cookie variable after an empty header or key label",
+    [
+      b("Au~thorization: Be~arer\nCO~OKIE=§"),
+      b("Au~thorization: Ba~sic\nCO~OKIE=§"),
+      b("pr~imaryKey:\nCO~OKIE=§"),
+    ],
+  ],
+  [
+    "FU-035: a token on the line after a scheme followed by a separator",
+    [
+      b("Be~arer\n: §"),
+      b("Be~arer:\n§: x"),
+      b("Be~arer\nx=§"),
+      b("Be~arer \nS=[§"),
+      b("Ba~sic\n§: ok"),
+      b("Be~arer\n§=more"),
+    ],
+  ],
+  [
+    "FU-036: a flag or name and its value on separate YAML lines",
+    [b("args:\n- --to~ken\n- §"), b("to~ken:\n  value: §"), b("co~okies:\n  sid: §")],
+  ],
+  [
+    "FU-037: a bare value before an escaped line with a path-like name",
+    [
+      b("pw~d: A\\nset/x.to~ken: §"),
+      b('pw~d=A\\nset/x.to~ken="§"'),
+      b("pw~d: A\\nset/x.to~ken=§"),
+      b("pw~d=A\\n./cfg/app.pa~ssword=§"),
+    ],
+  ],
+  [
+    "FU-038: a value glued to a second name, and a repeated name after a scheme",
+    [b("pw~d=\\n§to~ken=x"), b("Be~arer access_to~ken=§")],
+  ],
+  [
+    "FU-039: header pairs in any order, unterminated or with an unlisted name",
+    [
+      b('{"value":"§","name":"Co~okie"}'),
+      b('{"name":"Au~thorization","secure":true,"value":"§"}'),
+      b('["Co~okie","sid=§'),
+      b('["X-AP~I-Key","§"]'),
+      { [b("h")]: [b("X-AP~I-Key"), S] },
+      { [b("h")]: { [b("name")]: b("X-AP~I-Key"), [b("value")]: S } },
+    ],
+  ],
+  [
+    "FU-040: hash rockets and deeply or twice encoded JSON",
+    [
+      b(':pa~ssword => "§"'),
+      b('{"a":"\\"{\\\\\\"pa~ssword\\\\\\":\\\\\\"§\\\\\\"}\\""}'),
+      b('"{\\n  \\"pa~ssword\\": \\"§\\"\\n}"'),
+    ],
+  ],
+  [
+    "FU-041: names behind control, percent and colour escapes",
+    [
+      b("x\\bAu~thorization: Ba~sic §"),
+      b("\\0Co~okie: sid=§"),
+      b("%0Apw~d=§"),
+      b("\\x0apw~d=§"),
+      b("\u001b[31m--to~ken §"),
+      b("\\u001b[31mpw~d=§"),
+      b("%20--to~ken §"),
+      b("\\x0aBe~arer §"),
+      b("\\bpa~ssword=§"),
+      b("\\0pa~ssword=§"),
+      b("\\012pa~ssword=§"),
+      b("\\u000apa~ssword=§"),
+      b("\\x0apa~ssword=§"),
+      b("%0Apa~ssword=§"),
+      b("\u001b[31mpa~ssword=§"),
+      b("\\u001b[31mpa~ssword=§"),
+    ],
+  ],
+  [
+    "FU-042: continuations and newlines between a flag and its value",
+    [b("login --to~ken \\\n  §"), b("login --to~ken\n§")],
+  ],
+  [
+    "FU-043: cookies without a separator, short names, dashed values and curl flags",
+    [
+      b("Co~okie: §"),
+      b('sessionCo~okies: "[{\\"sid\\":\\"§\\"}]"'),
+      b('sessionCo~okies=[{"v":"§"}]'),
+      b("dbPw~d=§"),
+      { [b("args")]: [b("--to~ken"), b("--§")] },
+      b("curl -b § https://h.invalid"),
+      b("curl -p u:§ https://h.invalid"),
+      b("curl -U u:§ https://h.invalid"),
+      { [b("dbPw~d")]: S },
+    ],
+  ],
+  [
+    "FU-044: unusual and very long first cookie names",
+    [
+      b("Co~okie: a b c:§"),
+      b("Co~okie: ") + "n".repeat(300) + b('"x=§'),
+      b("Co~okie: ") + "n:".repeat(200) + b("=§"),
+      b("Co~okie: my name §"),
+    ],
+  ],
+  [
+    "FU-045: a credential word and its value in prose",
+    [b("cr~edentials: §"), b("the ap~ikey § was used"), b("cr~edentials §"), b("AP~I key §")],
+  ],
+  [
+    "FU-046: a value-less name before a password line of another syntax",
+    [
+      b("pa~ssword:\n+pa~ssword: §"),
+      b('to~ken:\n$env:AP~I_KEY="§"'),
+      b('Be~arer\n"pa~ssword" = "§"'),
+      b("--to~ken\\n+pa~ssword: §"),
+    ],
+  ],
+  [
+    "FU-047: two secrets joined by an unspaced pipe",
+    [b('pw~d=A|pa~ssword="§"'), b("pw~d: A|to~ken=§")],
+  ],
+];
+for (const [name, inputs] of FOLLOW_UPS) test(name, () => assertAbsent(inputs));
+
+test("X-D-3: a field is kept up to its first trigger and nothing after it", async () => {
+  const cases = [
+    [b("gate passed; pw~d=§ then 12 tests"), b("gate passed; pw~d=[REDACTED]")],
+    [b("run --to~ken § --verbose"), b("run --to~ken [REDACTED]")],
+    [b("cacheKey=v1 then api_ke~y=§ done"), b("cacheKey=v1 then api_ke~y=[REDACTED]")],
+  ];
+  for (const [input, expected] of cases)
+    assert.equal((await traced({ justification: input })).justification, expected);
+  const plain = "primaryKey: id, sort_key=2, partitionKey: tenant";
+  assert.equal((await traced({ justification: plain })).justification, plain);
+  // An empty value leaves nothing to redact.
+  for (const empty of [b('pa~ssword=""'), b('{"to~ken": ""'), b("Co~okie: "), b('"--to~ken"')])
+    assert.equal((await traced({ justification: empty })).justification, empty);
+});
+
+test("X-D-3: a trigger inside URL userinfo does not leave the start of it", async () => {
+  await assertAbsent([
+    b("https://u:§to~ken=a@h.invalid"),
+    b("https://u:§to~ken=a/b;c@h.invalid"),
+    b("https://§to~ken=a/b;c@h.invalid"),
+  ]);
+});
+
+test("X-D-3: a header-shaped entry keeps the record's own fields", async () => {
+  const record = await traced({ name: b("to~ken"), value: S, note: S });
+  assert.equal(record.value, "[REDACTED]");
+  assert.equal(record.note, "[REDACTED]");
+  assert.equal(record.outcome, "ok");
+  assert.ok(isUtc(record.ts));
+});
+
+test("X-D-3: a name and its separator may be encoded to any depth", async () => {
+  await assertAbsent([`${b("to~ken")}${"\\".repeat(600)}n: ${S}`]);
+});
+
+test("punctuation-only values are redacted", async () => {
+  const cases = [
+    [b("pa~ssword=]})"), b("pa~ssword=[REDACTED]")],
+    [b("pa~ssword: ....;;;,,,"), b("pa~ssword: [REDACTED]")],
+    [b('pa~ssword="...,,,;;;"'), b("pa~ssword=[REDACTED]")],
+    [b("Co~okie: ;;;"), b("Co~okie: [REDACTED]")],
+  ];
+  for (const [input, expected] of cases)
+    assert.equal((await traced({ justification: input })).justification, expected);
+});
+
+test("a credential word inside a longer lower-case word is no trigger", async () => {
+  for (const justification of [
+    "csm-scan/lib/tokenizer.mjs: fixed",
+    "tokenizer: ok; tests pass",
+    "tokens: 1234 used",
+  ])
+    assert.equal((await traced({ justification })).justification, justification);
+  // The listed plurals, and a capital, digit, `_` or `-` after a word, do not block.
+  await assertAbsent(
+    [
+      "co~okies",
+      "cr~edentials",
+      "pa~sswords",
+      "se~crets",
+      "ap~iKeys",
+      "to~kenValue",
+      "se~cret2",
+      "pa~ssword_old",
+      "to~ken-file",
+    ].map((name) => b(`${name}: §`)),
+  );
+});
+
+test("CO-20: an object field is hidden exactly when its name hides the text after it", async () => {
+  const hidden = [
+    ..."se~crets pa~sswords us~erPwd ad~minPwd cr~edential cr~edentials ap~iKeys ap~i_keys ke~y Ke~y".split(
+      " ",
+    ),
+    ..."to~kenValue to~ken_value pa~sswordHash pa~ssword_hash se~cretValue cli~ent_se~cret_value".split(
+      " ",
+    ),
+    ..."au~th.to~ken.value au~thorizationHeader co~okieJar cr~edentialId myKe~y license_ke~y".split(
+      " ",
+    ),
+    ..."signingKe~yPem to~ken db~Pwd X-AP~I-Key".split(" "),
+  ].map((name) => b(name));
+  const readable = ["primaryKey", "cache_key", "tokens", "maxTokens", "monkey", "note", "value"];
+  const names = [...hidden, ...readable];
+  const { extra } = await traced({
+    extra: {
+      text: names.map((name) => `${name}=${S}`),
+      json: names.map((name) => JSON.stringify({ [name]: S })),
+      fields: names.map((name) => ({ [name]: S })),
+    },
+  });
+  const wrong = [];
+  for (const [form, list] of Object.entries(extra))
+    list.forEach((out, index) => {
+      const shown = JSON.stringify(out).includes(S);
+      if (shown !== index >= hidden.length) wrong.push(`${form}: ${names[index]}`);
+    });
+  assert.deepEqual(wrong, []);
+});
+
+test("CO-20: a header-shaped object keeps the slot that holds its name", async () => {
+  const [header, pwd] = [b("Co~okie"), b("us~erPwd")];
+  const { extra } = await traced({
+    extra: {
+      a: { key: header, value: S },
+      b: { name: pwd, value: S },
+      c: { name: header, key: S },
+      d: { name: "primaryKey", value: "id" },
+      e: [pwd, S],
+    },
+  });
+  assert.deepEqual(extra, {
+    a: { key: header, value: "[REDACTED]" },
+    b: { name: pwd, value: "[REDACTED]" },
+    c: { name: header, key: "[REDACTED]" },
+    d: { name: "primaryKey", value: "id" },
+    e: [pwd, "[REDACTED]"],
+  });
 });
