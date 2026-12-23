@@ -614,13 +614,35 @@ test("CO-9: the driver's own console line is on one line, redacted, then cut", (
   const word = ["pass", "word"].join("");
   const line = driver.consoleLine(`first part\n${word}: ${value}\u2028${"x".repeat(2000)}`);
   assert.ok(!/[\n\r\u2028\u2029]/.test(line), "one line");
-  assert.ok(line.startsWith(`first part ${word}: [REDACTED] x`), line.slice(0, 80));
+  assert.match(line, /^first part \[REDACTED\] x/i, line.slice(0, 80));
   assert.ok(!line.includes(value), "the fake value is not printed");
   assert.equal(line.length, 503, "500 characters and the cut marker");
   assert.ok(line.endsWith("x..."));
   // A value that the cut would split is redacted first, so no part of it is left.
   const late = driver.consoleLine(`${"y".repeat(490)} ${word}: ${value}`);
   assert.ok(!late.includes(value.slice(0, 6)), late.slice(480));
+});
+
+test("CO-25: the driver's console line also hides plain name-and-value pairs", () => {
+  // A plan run's failure reaches the driver without passing the run loop, so the
+  // driver's own layer must hide these. Built at run time: no secret-shaped literal.
+  const value = ["fake", "value", "k25"].join("-");
+  for (const name of ["token", "secret", "credential", "authorization", "api_key", "passwd"]) {
+    for (const separator of ["=", ": ", " = "]) {
+      const line = driver.consoleLine(`child failed: ${name}${separator}${value} then stopped`);
+      assert.ok(!line.includes(value), `${name}${separator} leaves the value: ${line}`);
+      assert.ok(line.startsWith("child failed: "), line);
+      assert.ok(line.endsWith(" then stopped"), line);
+    }
+  }
+  // The first redactor is still needed: only it hides a password inside a URL.
+  const url = driver.consoleLine(`fetch https://user:${value}@example.test/x failed`);
+  assert.ok(!url.includes(value), url);
+  assert.ok(url.endsWith("@example.test/x failed"), url);
+  // Ordinary text that only looks similar is left alone.
+  for (const text of ["tokens=12 used", "3 tests pass: ok", "secretary: Alex"]) {
+    assert.equal(driver.consoleLine(text), text);
+  }
 });
 
 test("CO-9: the crash line is printed on one line, redacted and truncated", async () => {

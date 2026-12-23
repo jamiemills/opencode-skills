@@ -76,6 +76,7 @@ import { persistAdapterDecisions } from "../csm-orchestrate/lib/decision-adapter
 import { createTraceLifecycleHooks } from "../csm-orchestrate/lib/trace-hooks.mjs";
 import { appendTrace, recordDecision } from "./lib/trace-log.mjs";
 import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
+import { redactSecretValues } from "../csm-orchestrate/lib/telemetry.mjs";
 import { acquireRunLease } from "./lib/run-lease.mjs";
 import { resolveTracePolicy, evaluateTraceGate } from "./lib/trace-enforcement.mjs";
 import { resolveVerificationPath, verifyTraces } from "./verify-traces.mjs";
@@ -888,12 +889,15 @@ const SUCCESSFUL_OUTCOMES = new Set(["VERIFIED", "REQUIRES_REVIEW"]);
 const MAX_CONSOLE_MESSAGE = 500;
 
 // For text the run did not write itself (a child's failure, a crash): put on
-// one line, redacted as a trace value is, and only then truncated, so that a cut
-// cannot hide a secret's shape from the redactor. The run loop redacts most of
-// this text before it gets here; this is the driver's own layer, exported so that
-// a test can prove it without the run loop.
+// one line, redacted, and only then truncated, so that a cut cannot hide a
+// secret's shape from the redactors. Both redactors run, in the run loop's
+// order: the second one hides plain `token=` and `secret=` pairs, which the
+// first leaves alone. The run loop redacts an approach run's text before it gets
+// here, but a plan run's failure comes straight from the agent session, so this
+// is then the only layer. Exported so that a test can prove it on its own.
 export function consoleLine(text) {
-  const line = redactTraceValue(text.replace(/[\p{Cc}\u2028\u2029]+/gu, " "));
+  const flat = text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+  const line = redactSecretValues(redactTraceValue(flat));
   return line.length > MAX_CONSOLE_MESSAGE ? `${line.slice(0, MAX_CONSOLE_MESSAGE)}...` : line;
 }
 
