@@ -889,8 +889,10 @@ const MAX_CONSOLE_MESSAGE = 500;
 
 // For text the run did not write itself (a child's failure, a crash): put on
 // one line, redacted as a trace value is, and only then truncated, so that a cut
-// cannot hide a secret's shape from the redactor.
-function consoleLine(text) {
+// cannot hide a secret's shape from the redactor. The run loop redacts most of
+// this text before it gets here; this is the driver's own layer, exported so that
+// a test can prove it without the run loop.
+export function consoleLine(text) {
   const line = redactTraceValue(text.replace(/[\p{Cc}\u2028\u2029]+/gu, " "));
   return line.length > MAX_CONSOLE_MESSAGE ? `${line.slice(0, MAX_CONSOLE_MESSAGE)}...` : line;
 }

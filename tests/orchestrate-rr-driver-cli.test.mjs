@@ -525,7 +525,9 @@ test("FU-009: a failed run prints the failure message, redacted and truncated", 
       .split("\n")
       .filter((line) => line.includes("tests failed in the widget suite"));
     assert.equal(lines.length, 1, result.stderr);
-    assert.match(lines[0], /^failure: .*password: \[REDACTED\] x+/);
+    // The run loop redacts the message before the driver does, and its marker
+    // replaces the whole pair, so the marker's case and the key are not fixed.
+    assert.match(lines[0], /^failure: tests failed in the widget suite, .*\[REDACTED\] x+/i);
     assert.ok(lines[0].length < 600, `${lines[0].length} characters`);
     assert.ok(!(result.stdout + result.stderr).includes(value), "the fake value is not printed");
   });
@@ -606,6 +608,21 @@ test("CO-4: the forced final render starts after a live render in flight", async
   assert.match(printed.at(-1), /WORKERS\s+total=5\b/, printed.join("\n---\n"));
 });
 
+test("CO-9: the driver's own console line is on one line, redacted, then cut", () => {
+  // Built at run time so that no secret-shaped literal is committed.
+  const value = ["fake", "value", "d17"].join("-");
+  const word = ["pass", "word"].join("");
+  const line = driver.consoleLine(`first part\n${word}: ${value}\u2028${"x".repeat(2000)}`);
+  assert.ok(!/[\n\r\u2028\u2029]/.test(line), "one line");
+  assert.ok(line.startsWith(`first part ${word}: [REDACTED] x`), line.slice(0, 80));
+  assert.ok(!line.includes(value), "the fake value is not printed");
+  assert.equal(line.length, 503, "500 characters and the cut marker");
+  assert.ok(line.endsWith("x..."));
+  // A value that the cut would split is redacted first, so no part of it is left.
+  const late = driver.consoleLine(`${"y".repeat(490)} ${word}: ${value}`);
+  assert.ok(!late.includes(value.slice(0, 6)), late.slice(480));
+});
+
 test("CO-9: the crash line is printed on one line, redacted and truncated", async () => {
   // Built at run time so that no secret-shaped literal is committed.
   const value = ["fake", "value", "c09"].join("-");
@@ -632,7 +649,8 @@ test("CO-9: the crash line is printed on one line, redacted and truncated", asyn
     const result = await runDriver(dir, [...args, "--allow-host-dispatch", "--quiet-progress"]);
     assert.equal(result.code, 1, result.stdout + result.stderr);
     const line = result.stderr.split("\n").find((entry) => entry.startsWith("crash: "));
-    assert.match(line ?? "", /approvals broke, .*\[REDACTED\] x+/, result.stdout + result.stderr);
+    // As above: the run loop's marker may stand in for the driver's.
+    assert.match(line ?? "", /approvals broke, .*\[REDACTED\] x+/i, result.stdout + result.stderr);
     assert.ok(!(result.stdout + result.stderr).includes(value), "the fake value is not printed");
   });
 });
