@@ -7,7 +7,12 @@
 
 ## Method
 
-Every claim below was read out of the current working tree with `file:line` references.
+Code is cited by repository-relative file path plus the symbol or heading that holds the
+claim, never by line number, so a citation survives edits to the file.
+`tests/config-baseline/inventory.test.mjs` fails on a line-number citation and on a cited
+repository path that does not exist; it does not check symbol names or claimed values.
+The cited claims were re-checked against the code when the line numbers were removed; test
+counts and results recorded "at implementation time" are historical.
 Values are classified per the plan's taxonomy:
 
 | Classification             | Meaning                                                                                                                                           |
@@ -26,16 +31,17 @@ config files present, every skill must behave exactly as documented below. Refus
 
 These are cross-cutting surfaces every adapter migration must preserve.
 
-- **Consumer edge registry** — `lib/consumer-adapters/index.mjs:9-23` defines the five typed
-  producer->consumer edges (`scan->review`, `ddd->plan`, `research->grill`,
+- **Consumer edge registry** — `EDGES` in `lib/consumer-adapters/index.mjs` defines the six typed
+  producer->consumer edges (`scan->review`, `scan->plan`, `ddd->plan`, `research->grill`,
   `research->make-tests`, `review->grill`) with schema/owner/consumer triples. Envelope,
-  lifecycle (`completed`), and verification (`verified`) gates at `lib/consumer-adapters/index.mjs:46-54`
+  lifecycle (`completed`), and verification (`verified`) gates (`validateEnvelope` and `lifecycle`
+  in the same file)
   are **immutable invariants**; Markdown inputs are rejected with `migration-required`
-  (`lib/consumer-adapters/index.mjs:38-39`).
+  (`loadInput`).
 - **Artifact resolver bounds** — `DEFAULT_ARTIFACT_RESOLVER_LIMITS` at
-  `lib/artifact-resolver/index.mjs:17-24` (maxDepth 8, maxFiles 256, maxTotalBytes 64 MiB,
+  `lib/artifact-resolver/index.mjs` (maxDepth 8, maxFiles 256, maxTotalBytes 64 MiB,
   maxPerFileBytes 8 MiB, maxJsonlRecords 1024, maxInFlightResolutions 8). Overrides can only
-  narrow: `lib/artifact-resolver/index.mjs:32-36` rejects any value above the bounded default.
+  narrow: `resolverLimits` in the same file rejects any value above the bounded default.
   Classification: **host ceiling**.
 - **Durable JSON I/O** — symlink-free path assertions, `O_NOFOLLOW`, stable reads, and
   recovery codes (`DURABLE_RECOVERY_CODES` in `lib/durable-json/index.mjs`); writes
@@ -45,9 +51,8 @@ These are cross-cutting surfaces every adapter migration must preserve.
   `unknownRevisionPolicy: reject`, per-entry `unknownFieldPolicy: reject`). This is the closest
   existing thing to a suite-wide config mechanism and is the registration point T002-T005 must
   extend. Classification: **immutable invariant**.
-- **Makefile gates** — `lint` (`Makefile:14-15`), `fmt-check` (`Makefile:20-21`), `check`
-  (`Makefile:34-35`), `test-orchestrate` (`Makefile:51-52`), `test-e2e` env-gated by
-  `CSM_BROWSE_E2E_REQUIRE=1` (`Makefile:87`). Classification: **host ceiling** (repo tooling).
+- **Makefile gates** — the `lint`, `fmt-check`, `check`, `test-orchestrate` and `test-e2e` targets of
+  `Makefile`; `test-e2e` is env-gated by `CSM_BROWSE_E2E_REQUIRE=1`. Classification: **host ceiling** (repo tooling).
 - **Root `.env`** — gitignored (`.gitignore`), holds live deployment credentials. No skill or
   library in this repository loads it (no dotenv consumer exists in `csm-*/`, `lib/`, or
   `scripts/`). Names are recorded here; values must never appear in any artifact (enforced by
@@ -63,17 +68,17 @@ file, and csm-browse env overrides.
 
 ### Defaults and magic values
 
-- Evaluator JSONL line cap `MAX_LINE_BYTES = 1024 * 1024` — `csm-autoresearch/lib/protocol/index.mjs:3` (**immutable invariant**, transport bound).
-- Default evaluator output cap `DEFAULT_OUTPUT_BYTES = 1024 * 1024` — `csm-autoresearch/lib/runtime/index.mjs:10`, applied at `csm-autoresearch/lib/runtime/index.mjs:108` (**host ceiling**).
-- Required evaluator limits `["timeoutMs", "maxOutputBytes", "maxWorkspaceBytes"]` — `csm-autoresearch/lib/providers/generated.mjs:6` (**immutable invariant**).
-- Sandbox host capability symbol `HOST_CAPABILITY` — `csm-autoresearch/lib/providers/generated.mjs:7` (**immutable invariant**: generated code cannot run without host-provided sandbox).
+- Evaluator JSONL line cap `MAX_LINE_BYTES = 1024 * 1024` — `csm-autoresearch/lib/protocol/index.mjs` (**immutable invariant**, transport bound).
+- Default evaluator output cap `DEFAULT_OUTPUT_BYTES = 1024 * 1024` — `csm-autoresearch/lib/runtime/index.mjs`, applied as the `executeCandidate` default (**host ceiling**).
+- Required evaluator limits `REQUIRED_LIMITS = ["timeoutMs", "maxOutputBytes", "maxWorkspaceBytes"]` — `csm-autoresearch/lib/providers/generated.mjs` (**immutable invariant**).
+- Sandbox host capability symbol `HOST_CAPABILITY` — `csm-autoresearch/lib/providers/generated.mjs` (**immutable invariant**: generated code cannot run without host-provided sandbox).
 - Trial/proposal budgets are mandatory contract fields, validated when `optimize` reads the contract (`csm-autoresearch/lib/optimizer/index.mjs`). The recorded stop reason is `target_reached`, the name of the budget that was hit (`proposal_budget`, `trial_budget` or `time_budget`), or `candidates_exhausted` (**skill-owned behavior** per run contract; ceiling semantics).
-- Terminal-blocked statuses `{"sandbox_unavailable", "blocked", "policy_violation"}` — `TERMINAL_BLOCKED` in `csm-autoresearch/lib/optimizer/index.mjs`; isolation modes limited to `trusted-in-process | snapshot-process | verified-sandbox` (checked by `optimize`, `csm-autoresearch/schemas/policy.schema.json:64`) (**immutable invariant**).
+- Terminal-blocked statuses `{"sandbox_unavailable", "blocked", "policy_violation"}` — `TERMINAL_BLOCKED` in `csm-autoresearch/lib/optimizer/index.mjs`; isolation modes limited to `trusted-in-process | snapshot-process | verified-sandbox` (checked by `optimize`, `execution.isolation` in `csm-autoresearch/schemas/policy.schema.json`) (**immutable invariant**).
 
 ### CLI flags and options
 
-- `scripts/evaluate.mjs` takes no flags: exactly one JSONL request on stdin, one response on stdout (`csm-autoresearch/scripts/evaluate.mjs:14-20`); without a configured executor it answers `blocked` with zero-hash provenance (`:23-37`) — the offline no-config behavior (**immutable invariant**, fail closed).
-- `scripts/probe-sandbox.mjs --required` — exits 1 when the sandbox is unavailable (`csm-autoresearch/scripts/probe-sandbox.mjs:7`).
+- `csm-autoresearch/scripts/evaluate.mjs` takes no flags: exactly one JSONL request on stdin, one response on stdout; without a configured executor it answers `blocked` with zero-hash provenance — the offline no-config behavior (**immutable invariant**, fail closed).
+- `csm-autoresearch/scripts/probe-sandbox.mjs --required` — exits 1 when the sandbox is unavailable.
 
 ### Environment variables
 
@@ -86,7 +91,7 @@ file, and csm-browse env overrides.
 ### Side effects
 
 - Reads: declared callables/evolution regions, datasets. Writes: ledger + report only.
-- Executes: candidate code, but only inside a verified sandbox; generated sources fail closed offline (`make test-autoresearch` documented at `Makefile:73-74`). No network, browser, or publication by the skill itself.
+- Executes: candidate code, but only inside a verified sandbox; generated sources fail closed offline (`make test-autoresearch`, the `test-autoresearch` target of `Makefile`). No network, browser, or publication by the skill itself.
 
 ### Classification
 
@@ -94,18 +99,18 @@ file, and csm-browse env overrides.
 
 ### Existing config mechanisms
 
-- Per-run `csm-autoresearch-contract/1` (budgets, callable/region) and `csm-autoresearch-policy/1` (`csm-autoresearch/schemas/policy.schema.json`, required keys at `:7`) — configuration is the run contract itself, not a file hierarchy.
+- Per-run `csm-autoresearch-contract/1` (budgets, callable/region) and `csm-autoresearch-policy/1` (`csm-autoresearch/schemas/policy.schema.json`, top-level `required` keys) — configuration is the run contract itself, not a file hierarchy.
 
 ### Adapter seam
 
-- Run-contract/policy JSON input plus the stdin/stdout JSONL evaluator protocol (`lib/protocol/index.mjs`). Provider tiers (`registered`, `trusted-local`, `generated`) are the trust boundary an adapter must not blur.
+- Run-contract/policy JSON input plus the stdin/stdout JSONL evaluator protocol (`csm-autoresearch/lib/protocol/index.mjs`). Provider tiers (`registered`, `trusted-local`, `generated`) are the trust boundary an adapter must not blur.
 
 ## csm-bdd-tdd
 
 ### Defaults and magic values
 
-- Synthetic package identities `artifactId: "art-bdd-package"` / `runId: "run-bdd-package"` and source-plan fixture lineage — `csm-bdd-tdd/lib/package.mjs:71-79` (**fixture**).
-- `producedAt` defaults to `new Date().toISOString()` and journal resume rows default to `"resume requested"` — `csm-bdd-tdd/lib/package.mjs:155` (**skill-owned behavior**).
+- Synthetic package identities `artifactId: "art-bdd-package"` / `runId: "run-bdd-package"` and source-plan fixture lineage — `createBddPackage` in `csm-bdd-tdd/lib/package.mjs` (**fixture**).
+- `createBddPackage` stamps the fixed fixture time `2026-08-25T00:00:00Z`; a journal resume row defaults to the current time and `"resume requested"` — `resumeBddPackage` in `csm-bdd-tdd/lib/package.mjs` (**skill-owned behavior**).
 
 ### CLI flags and options
 
@@ -133,7 +138,7 @@ file, and csm-browse env overrides.
 
 ### Adapter seam
 
-- Consumed exclusively through `csm-build/lib/bdd-input-resolver.mjs` (`resolveBddInput` validates plan + package lineage, rejects absolute/traversing paths at `csm-build/lib/bdd-input-resolver.mjs:14-21` and Markdown with `migration-required` at `:23-24`).
+- Consumed exclusively through `csm-build/lib/bdd-input-resolver.mjs` (`resolveBddInput` validates plan + package lineage, rejects absolute/traversing paths through `assertContainedPath`, and rejects Markdown and HTML with `migration-required`).
 
 ## csm-browse
 
@@ -141,33 +146,34 @@ file, and csm-browse env overrides.
 
 All in `csm-browse/lib/constants.mjs` unless noted:
 
-- `SESSIONS_ROOT = CSM_BROWSE_SESSIONS_ROOT || defaultSessionsRoot()` — `:7`; validation at import time `:8`.
-- Container: `CONTAINER_NAME = "chromium-vnc"` `:9`; digest-pinned image `jlesage/chromium@sha256:7514...210e` `:15-16`; `IMAGE_PINNED_AT = 2026-08-20` `:21`; `IMAGE_MAX_AGE_MS` = 90 days `:22` with `assertImageFresh` `:26-33`.
-- Host config paths: `VNC_PASS_PATH = ~/.config/csm-browse/vnc-pass` `:37`; `CONTAINER_CONFIG_DIR = ~/.config/csm-browse` `:40` (+ `container-config`, `container.env`, `container-token`, `shared-gate.log` `:41-44`).
-- Network hardening: `CONTAINER_NETWORK = "csm-browse-net"` `:51`; `CONTAINER_CAP_DROP` (NET_RAW, SYS_ADMIN, SYS_PTRACE, NET_ADMIN, MKNOD, SETFCAP, AUDIT_WRITE) `:52-60`; `CONTAINER_MEMORY "4g"`, `CPUS "4"`, `PIDS_LIMIT 1024`, `SHM_SIZE "1g"` `:61-64`; read-only rootfs + tmpfs + `no-new-privileges` in `DOCKER_RUN_CMD` `:79-92`.
-- Ports: `SHARED_CDP_PORT 9222` (host funnel, token-gated) `:69`; `CONTAINER_CDP_INTERNAL_PORT 9223` `:78`; per-session port pool `9224-9234` `:94-95`; VNC published on `127.0.0.1:5900` `:90`.
-- Identity/limits: `SID_REGEX "^[a-z0-9][a-z0-9_-]{0,40}$"` `:96`; screencast quality 70 / 1920x1080 / every frame `:100-103`; `MAX_STITCH_HEIGHT_PX 16384` `:104`; `RECORDER_FRAME_BUFFER_CAP 60` `:105`; VP9 video presets small/medium/full `:106-124`; speed presets slow=3/medium=7/fast=15 `:126`; `CMD_TIMEOUT_MS 30000` `:127`; `CMD_POLL_INTERVAL_MS 500` `:128`; `DAEMON_READY_TIMEOUT_MS 10000` `:129`; `CDP_RETRY_TIMEOUT_MS 30000` `:130`; `EVENTS_JSONL_ROTATION 2000` `:131`; `CHROMIUM_FLAGS` (no-sandbox, disable-gpu/webgl, ...) `:132-142`; `CHROMIUM_BIN /usr/lib/chromium/chromium` `:93`.
+- `SESSIONS_ROOT = CSM_BROWSE_SESSIONS_ROOT || defaultSessionsRoot()`; validated at import time by `validateRuntimeRootSelection` from `csm-browse/lib/security.mjs`.
+- Container: `CONTAINER_NAME = "chromium-vnc"`; digest-pinned `IMAGE` `jlesage/chromium@sha256:7514...210e`; `IMAGE_PINNED_AT = 2026-08-20`; `IMAGE_MAX_AGE_MS` = 90 days with `assertImageFresh`.
+- Host config paths: `CONFIG_ROOT = CSM_BROWSE_CONFIG_ROOT || ~/.config/csm-browse`; `VNC_PASS_PATH` is `vnc-pass` under it; `CONTAINER_CONFIG_DIR` is `CONFIG_ROOT` (+ `container-config`, `container.env`, `container-token`, `shared-gate.log`).
+- Network hardening: `CONTAINER_NETWORK = "csm-browse-net"`; `CONTAINER_CAP_DROP` (NET_RAW, SYS_ADMIN, SYS_PTRACE, NET_ADMIN, MKNOD, SETFCAP, AUDIT_WRITE); `CONTAINER_MEMORY "4g"`, `CPUS "4"`, `PIDS_LIMIT 1024`, `SHM_SIZE "1g"`; read-only rootfs + tmpfs + `no-new-privileges` in `DOCKER_RUN_CMD`.
+- Ports: `SHARED_CDP_PORT 9222` (host funnel, token-gated); `CONTAINER_CDP_INTERNAL_PORT 9223`; per-session port pool `9224-9234` (`PORT_POOL_START`/`PORT_POOL_END`); VNC published on `127.0.0.1:5900` (`DOCKER_RUN_CMD`).
+- Identity/limits: `SID_REGEX "^[a-z0-9][a-z0-9_-]{0,40}$"`; screencast quality 70 / 1920x1080 / every frame (`SCREENCAST_QUALITY`, `SCREENCAST_MAX_WIDTH`, `SCREENCAST_MAX_HEIGHT`, `SCREENCAST_EVERY_NTH`); `MAX_STITCH_HEIGHT_PX 16384`; `RECORDER_FRAME_BUFFER_CAP 60`; `VIDEO_PRESETS` (VP9 small/medium/full); `SPEED_PRESETS` slow=3/medium=7/fast=15; `CMD_TIMEOUT_MS 30000`; `CMD_POLL_INTERVAL_MS 500`; `DAEMON_READY_TIMEOUT_MS 10000`; `CDP_RETRY_TIMEOUT_MS 30000`; `EVENTS_JSONL_ROTATION 2000`; `CHROMIUM_FLAGS` (no-sandbox, disable-gpu/webgl, ...); `CHROMIUM_BIN /usr/lib/chromium/chromium`.
 
 ### CLI flags and options
 
-- `scripts/browse.mjs <verb> --session <sid> [args...]` — `csm-browse/scripts/browse.mjs:46`; verbs map to `lib/verbs/{capture,close,dom,input,log,nav,record,status}.mjs`; verb modules are existence-checked before dynamic import (`:66-72`).
-- `scripts/ensure-browser.mjs --session <sid> [--dry-run] [--cleanup-stale] [--age MINS]` — `csm-browse/scripts/ensure-browser.mjs:85`.
-- `scripts/session-daemon.mjs --session <sid>` — `csm-browse/scripts/session-daemon.mjs:28`.
-- `scripts/cdp-gate.mjs --sid --port --internal --container [--log]` (token via env, never argv) — `csm-browse/scripts/cdp-gate.mjs:403`, rationale at `:19`.
-- Verb-level options (SKILL.md verb table): `screenshot [--small|--medium|--full] [--viewport] [--quality N] [outPath]`, `screencast-start <name> [--small|--medium|--full] [--speed slow|medium|fast]`, etc. — `csm-browse/SKILL.md:73-80`.
+- `csm-browse/scripts/browse.mjs <verb> --session <sid> [args...]`; `VERB_MAP` maps verbs to `csm-browse/lib/verbs/{capture,close,dom,input,log,nav,record,status}.mjs`; verb modules are existence-checked before dynamic import.
+- `csm-browse/scripts/ensure-browser.mjs --session <sid> [--dry-run] [--cleanup-stale] [--age MINS]`.
+- `csm-browse/scripts/session-daemon.mjs --session <sid>`.
+- `csm-browse/scripts/cdp-gate.mjs --sid --port --internal --container [--log]` (token via env, never argv; rationale in the file's header comment).
+- Verb-level options (SKILL.md verb table): `screenshot [--small|--medium|--full] [--viewport] [--quality N] [outPath]`, `screencast-start <name> [--small|--medium|--full] [--speed slow|medium|fast]`, etc. — `csm-browse/SKILL.md`, "Verb reference".
 
 ### Environment variables
 
-- `CSM_BROWSE_SESSIONS_ROOT` — `csm-browse/lib/constants.mjs:7`, re-resolved in security checks at `csm-browse/lib/security.mjs:295` (**user setting candidate**).
-- `CSM_BROWSE_REVEAL_COOKIES=1` — gates cookie value reveal, `csm-browse/lib/verbs/log.mjs:226` (**host ceiling**: explicit per-run unlock only).
-- `CSM_CDP_GATE_TOKEN` — CDP funnel token, `csm-browse/scripts/cdp-gate.mjs:400`, injected into the container env at `csm-browse/lib/docker.mjs:205` (**host-owned secret, never config**).
-- `XDG_RUNTIME_DIR` — session root default, `csm-browse/lib/security.mjs:10` (**user setting candidate**, XDG standard).
-- `CSM_BROWSE_FIXTURE_BASE` — tests only (`csm-browse/lib/constants.mjs:97-99` comment) (**fixture**).
+- `CSM_BROWSE_SESSIONS_ROOT` — `SESSIONS_ROOT` in `csm-browse/lib/constants.mjs`, re-resolved by `validateState` in `csm-browse/lib/security.mjs` (**user setting candidate**).
+- `CSM_BROWSE_CONFIG_ROOT` — `CONFIG_ROOT` in `csm-browse/lib/constants.mjs`, relocates the host config directory (**user setting candidate**).
+- `CSM_BROWSE_REVEAL_COOKIES=1` — gates cookie value reveal, `subCookies` in `csm-browse/lib/verbs/log.mjs` (**host ceiling**: explicit per-run unlock only).
+- `CSM_CDP_GATE_TOKEN` — CDP funnel token, read by `csm-browse/scripts/cdp-gate.mjs` and passed to the host-side gate process by `realSpawnGate` in `csm-browse/lib/docker.mjs` (**host-owned secret, never config**).
+- `XDG_RUNTIME_DIR` — session root default, `defaultSessionsRoot` in `csm-browse/lib/security.mjs` (**user setting candidate**, XDG standard).
+- `CSM_BROWSE_FIXTURE_BASE` — tests only (noted in a comment in `csm-browse/lib/constants.mjs`) (**fixture**).
 
 ### Output paths and artifacts
 
-- Session dirs `$XDG_RUNTIME_DIR/csm-browse/<sid>/` falling back to `~/.local/state/csm-browse/<sid>/` — `csm-browse/SKILL.md:128`; screenshots/videos under `artifacts/` — `csm-browse/SKILL.md:139`.
-- Validated descriptors `.agents/browse/<session-id>/state.json` and `events.jsonl` — `csm-browse/SKILL.md:15` (**skill-owned behavior**; outside-repo writes are a documented ownership boundary).
+- Session dirs `$XDG_RUNTIME_DIR/csm-browse/<sid>/` falling back to `~/.local/state/csm-browse/<sid>/` — `csm-browse/SKILL.md`, "Troubleshooting" (session-dir layout); screenshots/videos under `artifacts/`, same table.
+- Validated descriptors `.agents/browse/<session-id>/state.json` and `events.jsonl` — `csm-browse/SKILL.md`, "Interface" (**skill-owned behavior**; outside-repo writes are a documented ownership boundary).
 
 ### Side effects
 
@@ -186,28 +192,30 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Adapter seam
 
-- CLI verb modules (`lib/verbs/*.mjs` exporting `run({args, state, verb, sid})`) and module-level constants in `lib/constants.mjs` — the natural non-authoritative adapter surface (T005) for presentation preferences only.
+- CLI verb modules (`csm-browse/lib/verbs/*.mjs` exporting `run({args, state, verb, sid})`) and module-level constants in `csm-browse/lib/constants.mjs` — the natural non-authoritative adapter surface (T005) for presentation preferences only.
 
 ## csm-build
 
 ### Defaults and magic values
 
-- State identities default `runId = "run-build"`, `artifactId = "art-build"` — `csm-build/lib/state.mjs:86-87` (**fixture**-grade defaults; real runs supply plan-derived IDs).
-- `timestamp = new Date().toISOString()` — `csm-build/lib/state.mjs:90` (**skill-owned behavior**).
-- BDD input resolution defaults `root = process.cwd()` — `csm-build/lib/bdd-input-resolver.mjs:16` (**skill-owned behavior**).
+- State identities default `runId = "run-build"`, `artifactId = "art-build"` — `createBuildState` in `csm-build/lib/state.mjs` (**fixture**-grade defaults; real runs supply plan-derived IDs).
+- `timestamp = new Date().toISOString()` — `createBuildState` in `csm-build/lib/state.mjs` (**skill-owned behavior**).
+- BDD input resolution defaults `root = process.cwd()` — `resolveBddInput` in `csm-build/lib/bdd-input-resolver.mjs` (**skill-owned behavior**).
 - Skill-doc constants: NORMS.md staleness warning threshold >30 days, tmux session naming `csm-build-<goal-slug>`, prefix-sharing dispatch rules — `csm-build/SKILL.md` (**skill-owned behavior**).
 
 ### CLI flags and options
 
-- None (agent-orchestrated skill; `--progress` is the only documented opt-in flag — `csm-build/SKILL.md` "Optional Progress Tracker").
+- No workflow CLI (agent-orchestrated skill); progress tracking is automatic, `--quiet-progress` suppresses tracker output and `--progress` is not required — `csm-build/SKILL.md`, "Progress Tracker".
 
 ### Environment variables
 
 - `TMUX` / tmux session detection — `csm-build/SKILL.md` "Tmux Session Bootstrap" (**host environment sensing**, not configuration).
+- `CSM_AGENT_SESSION_EXEC` and other `CSM_AGENT_SESSION_*` markers — same section (**host environment sensing**).
+- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-build/lib/loop-guard.mjs` (**skill-owned behavior**).
 
 ### Output paths and artifacts
 
-- Durable build state `.agents/builds/<date>-<goal-slug>-build.json` (`csm-build-state/1`, validated against `csm-build/schemas/state.schema.json` by `scripts/validate-corpus-v2.mjs` in `make check`); the plan JSON itself is updated in place at every checkpoint (**skill-owned behavior**; append-only journal semantics are **immutable invariant**).
+- Durable build state `.agents/builds/<date>-<goal-slug>-build.json` (`csm-build-state/1` in `csm-build/schemas/state.schema.json` or `csm-build-state/2` in `csm-build/schemas/state.v2.schema.json`; the corpus is checked by `scripts/validate-corpus-v2.mjs` in `make check`); the plan JSON itself is updated in place at every checkpoint (**skill-owned behavior**; append-only journal semantics are **immutable invariant**).
 
 ### Side effects
 
@@ -215,7 +223,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Classification
 
-- State-machine states and transition rules, commit/push authorization, activation boundary: **immutable invariant** (authority). Journal append-only + `COMPLETE`/`BLOCKED` immutability: **immutable invariant**. Tracker opt-in, tmux naming, NORMS staleness threshold: **skill-owned behavior** / **user setting candidates**. Default state IDs: **fixture**.
+- State-machine states and transition rules, commit/push authorization, activation boundary: **immutable invariant** (authority). Journal append-only + `COMPLETE`/`BLOCKED` (and, for `/2`, `SUPERSEDED`) immutability: **immutable invariant**. Tracker opt-in, tmux naming, NORMS staleness threshold: **skill-owned behavior** / **user setting candidates**. Default state IDs: **fixture**.
 
 ### Existing config mechanisms
 
@@ -223,20 +231,20 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Adapter seam
 
-- Plan discovery over `.agents/plans/*.json` with supersession pointers (`csm-build/SKILL.md` "Locate The Plan"), `lib/bdd-input-resolver.mjs`, and `lib/state.mjs` validation — T005's adapter must not let config touch authority fields.
+- Plan discovery over `.agents/plans/*.json` with supersession pointers (`csm-build/SKILL.md` "Locate The Plan"), `csm-build/lib/bdd-input-resolver.mjs`, and `csm-build/lib/state.mjs` validation — T005's adapter must not let config touch authority fields.
 
 ## csm-ddd
 
 ### Defaults and magic values
 
-- Scan limits `DEFAULT_LIMITS = { maxFiles: 2000, maxBytes: 2_000_000, maxFileBytes: 1_000_000 }` — `csm-ddd/lib/ddd/extract.mjs:13-16`, merged with caller overrides at `:310` (**skill default**, not a host ceiling: the CLI accepts any positive int and `csm-ddd-config/1` permits up to its schema `maximum` — 5000 files / 10000000 bytes — so a caller may widen the default within that bound).
-- Artifact path template `.agents/ddd/<date>-<slug>-<runId>-ddd-{report,graph}.json` — `csm-ddd/lib/ddd/pipeline.mjs:164-174`; runId charset guard `:167-168`.
-- Publication sidecar files `.ddd-publication.json`, `.ddd-publication.lock`, `.ddd-publication.recovery.lock`, `.ddd-generations/` — `csm-ddd/lib/ddd/pipeline.mjs:176-186` (**skill-owned behavior**; lock/pointer semantics are **immutable invariant**).
-- Output paths must be absolute and contained under the analyzed root — `csm-ddd/lib/ddd/pipeline.mjs:188-199` (**immutable invariant**).
+- Scan limits `DEFAULT_LIMITS = { maxFiles: 2000, maxBytes: 2_000_000, maxFileBytes: 1_000_000 }` — `csm-ddd/lib/ddd/extract.mjs`, merged with caller overrides in `extractRepository` (**skill default**, not a host ceiling: the CLI accepts any positive int and `csm-ddd-config/1` permits up to its schema `maximum` — 5000 files / 10000000 bytes — so a caller may widen the default within that bound).
+- Artifact path template `.agents/ddd/<date>-<slug>-<runId>-ddd-{report,graph}.json` — `defaultArtifactPaths` in `csm-ddd/lib/ddd/pipeline.mjs`, which also guards the runId charset.
+- Publication sidecar files `.ddd-publication.json`, `.ddd-publication.lock`, `.ddd-publication.recovery.lock`, `.ddd-generations/`, and a per-pair `.ddd-publication.pair-<key>.json` — `publicationPaths` in `csm-ddd/lib/ddd/pipeline.mjs` (**skill-owned behavior**; lock/pointer semantics are **immutable invariant**).
+- Output paths must be absolute and contained under the analyzed root — `assertContainedOutputPaths` in `csm-ddd/lib/ddd/pipeline.mjs` (**immutable invariant**).
 
 ### CLI flags and options
 
-- `--repo ROOT` (required), `--norms PATH`, `--out-report PATH`, `--out-graph PATH`, `--question-file PATH`, `--non-interactive`, `--fail-on-gaps` (implies non-interactive), `--max-files N`, `--max-bytes N`, `--max-file-bytes N` — `csm-ddd/scripts/ddd.mjs:21-34`; unknown option or missing `--repo` exits 2 (`:83-92`); `--fail-on-gaps` with remaining gaps exits 3 (`:128-133`).
+- `--repo ROOT` (required), `--norms PATH`, `--out-report PATH`, `--out-graph PATH`, `--question-file PATH`, `--non-interactive`, `--fail-on-gaps` (implies non-interactive), `--max-files N`, `--max-bytes N`, `--max-file-bytes N`, `--recover-abandoned-lock`, `--help` — `usage` and `main` in `csm-ddd/scripts/ddd.mjs`; unknown option or missing `--repo` exits 2; `--fail-on-gaps` with remaining gaps exits 3.
 
 ### Environment variables
 
@@ -244,7 +252,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- Report/graph JSON pair + publication pointer under `.agents/ddd/` (defaults above). Pre-write schema validation refuses to write on failure (`csm-ddd/scripts/ddd.mjs:101-107`) (**immutable invariant**).
+- Report/graph JSON pair + publication pointer under `.agents/ddd/` (defaults above). Pre-write schema validation refuses to write on failure (`publishArtifacts` in `csm-ddd/scripts/ddd.mjs`) (**immutable invariant**).
 
 ### Side effects
 
@@ -260,18 +268,18 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Adapter seam
 
-- CLI flag parser (`csm-ddd/scripts/ddd.mjs:49-88`) and the published-pair reader consumed cross-skill via `lib/consumer-adapters/index.mjs:7,93-121` (`ddd->plan` edge, `csm-ddd-pair/1` descriptor).
+- CLI flag parser (`main` in `csm-ddd/scripts/ddd.mjs`) and the published-pair reader (`readPublishedPair`) consumed cross-skill via `resolveDddPair` in `lib/consumer-adapters/index.mjs` (`ddd->plan` edge, `csm-ddd-pair/1` descriptor).
 
 ## csm-deep-research
 
 ### Defaults and magic values
 
-- Identity prefixes `run-`/`art-` and derived run/artifact IDs — `csm-deep-research/lib/research.mjs:46,180-181` (**skill-owned behavior**).
-- `producedAt` defaults to now — `csm-deep-research/lib/research.mjs:140`; title defaults to `"Research Finding"` — `:143` (**skill-owned behavior**).
+- Identity prefixes `run-`/`art-` and derived run/artifact IDs — `identity`, `createResearchArtifact` and `createResearchEnvelope` in `csm-deep-research/lib/research.mjs` (**skill-owned behavior**).
+- `producedAt` defaults to now and title to `"Research Finding"` — `createResearchArtifact` in `csm-deep-research/lib/research.mjs` (**skill-owned behavior**).
 
 ### CLI flags and options
 
-- None (agent-driven; `lib/research.mjs` is the library seam).
+- None (agent-driven; `csm-deep-research/lib/research.mjs` is the library seam).
 
 ### Environment variables
 
@@ -279,11 +287,11 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- One run-ID-suffixed finding `.agents/research/<date>-<slug>-<run-id>-research.json`; declared run artifacts under `.agents/research/artifacts/<date>-<slug>-<run-id>-<name>.<ext>` — `csm-deep-research/SKILL.md:37` (**skill-owned behavior**; single-finding write discipline is **immutable invariant**).
+- One run-ID-suffixed finding `.agents/research/<date>-<slug>-<run-id>-research.json`; declared run artifacts under `.agents/research/artifacts/<date>-<slug>-<run-id>-<name>.<ext>` — `csm-deep-research/SKILL.md`, "Interface" (**skill-owned behavior**; single-finding write discipline is **immutable invariant**).
 
 ### Side effects
 
-- Network retrieval of documentation/web sources; browser rendering only via the csm-browse fallback restricted to read-only verbs (`open/wait/wait-selector/text/html/eval/screenshot/status/close`) — `csm-deep-research/SKILL.md:440`; sessions closed before SAVED, idle sweep after 10 minutes — `:452`. Writes only the finding + declared artifacts. No publication.
+- Network retrieval of documentation/web sources; browser rendering only via the csm-browse fallback restricted to read-only verbs (`open/wait/wait-selector/text/html/eval/screenshot/status/close`) — `csm-deep-research/SKILL.md`, "Guardrails"; sessions closed before SAVED, idle sweep after 10 minutes — "Cleanup" in the same file. Writes only the finding + declared artifacts. No publication.
 
 ### Classification
 
@@ -301,8 +309,8 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Defaults and magic values
 
-- `producerVersion = "csm-grill/1"` — `csm-grill/lib/approach.mjs:40` (**skill-owned behavior**).
-- `runId`/`artifactId` derived from `{ideaSlug, producedAt}` when absent — `csm-grill/lib/approach.mjs:50-51`; `producedAt` defaults to now `:46`; default status `"agreed"` `:54`; projection `csm-grill-human/1` with `legacyMarkdownStatus: "history-only"` (**skill-owned behavior**; schema identity is **immutable invariant**).
+- `producerVersion = "csm-grill/1"` — `createApproachArtifact` in `csm-grill/lib/approach.mjs` (**skill-owned behavior**).
+- `runId`/`artifactId` derived from `{ideaSlug, producedAt}` when absent; `producedAt` defaults to now; default status `"agreed"` (all in `createApproachArtifact`); projection `csm-grill-human/1` with `legacyMarkdownStatus: "history-only"` (**skill-owned behavior**; schema identity is **immutable invariant**).
 
 ### CLI flags and options
 
@@ -314,11 +322,11 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- One authoritative approach `.agents/approaches/<date>-<idea-slug>-<run-id>-approach.json` — `csm-grill/SKILL.md:67,160`; legacy `.md` approach paths read-only history `:68` (**skill-owned behavior** + **immutable invariant** for JSON-only machine input).
+- One authoritative approach `.agents/approaches/<date>-<idea-slug>-<run-id>-approach.json` — `csm-grill/SKILL.md`, "Interface" and "7. SAVED"; legacy `.md` approach paths read-only history ("Interface") (**skill-owned behavior** + **immutable invariant** for JSON-only machine input).
 
 ### Side effects
 
-- Reads idea + research evidence; writes exactly the approach file (creating only its directory) — `csm-grill/SKILL.md:160`. No execution, network, browser, or publication.
+- Reads idea + research evidence; writes exactly the approach file (creating only its directory) — `csm-grill/SKILL.md`, "7. SAVED". No execution, network, browser, or publication.
 
 ### Classification
 
@@ -330,7 +338,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Adapter seam
 
-- `csm-grill/lib/input-resolver.mjs` delegates to shared consumer edges `research->grill` and `review->grill` (`csm-grill/lib/input-resolver.mjs:3-9`) — the canonical input-resolver pattern T003 generalizes.
+- `csm-grill/lib/input-resolver.mjs` delegates to shared consumer edges `research->grill` and `review->grill` (`resolveResearchInput`, `resolveReviewInput`) — the canonical input-resolver pattern T003 generalizes.
 
 ## csm-make-tests
 
@@ -371,16 +379,19 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Defaults and magic values
 
-- Retry budget default `maxAttempts = 2` — `csm-orchestrate/lib/recovery.mjs:208`, bounds validated `:216-217`, exhaustion stops with `retry-budget-exhausted` `:220-221` (**skill-owned behavior** bounded by policy; non-idempotent side effects refuse retry `:222-229` — **immutable invariant**).
+- Retry budget default `maxAttempts = 2` — `retryDecision` in `csm-orchestrate/lib/recovery.mjs`, which validates the bounds and stops with `retry-budget-exhausted` on exhaustion (**skill-owned behavior** bounded by policy; non-idempotent side effects refuse retry — **immutable invariant**).
 - Capability contract per sibling skill (activation predicate, permissions, effects, `approvalClass`, `retryability`, idempotency key, recovery, parallelism, reviewLevel, terminal statuses) — `csm-orchestrate/capabilities.json` (**immutable invariant** as registered; content-digest pinned).
 
 ### CLI flags and options
 
-- None — programmatic API `orchestrate()` / `createOrchestrator()` re-exported from `csm-orchestrate/index.mjs`.
+- None — programmatic API `orchestrate()` / `createOrchestrator()` re-exported from `csm-orchestrate/index.mjs`. The repository driver `scripts/run-orchestrator.mjs` has its own flags.
 
 ### Environment variables
 
-- None.
+- `CSM_DEBUG` — diagnostics, `csm-orchestrate/lib/index.mjs` and `scripts/run-orchestrator.mjs` (**user setting candidate**).
+- `CSM_DECISION_CLI`, `CSM_DECISION_STATE` — typed-decision CLI gate and state, `csm-orchestrate/lib/decision-adapter/consult.mjs` (**host ceiling**).
+- `AI_GATEWAY_API_KEY`, `OPENROUTER_ROUTER_KEY` — provider credentials, `VERCEL_API_KEY_ENV` and `OPENROUTER_API_KEY_ENV` under `csm-orchestrate/lib/decision-adapter/providers/{vercel,openrouter}.mjs` (**host-owned secrets, not config**).
+- Read by the repository scripts: `CSM_AGENT_SESSION_EXEC` and `CSM_TRACE_ENFORCE` (`scripts/run-orchestrator.mjs`), `CSM_TRACE_LOG` (`scripts/lib/trace-config.mjs`).
 
 ### Output paths and artifacts
 
@@ -406,8 +417,8 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Defaults and magic values
 
-- Canonical plan path pattern `.agents/plans/<date>-<goal-slug>-csm.json` — `csm-plan/lib/plan.mjs:9` (**skill-owned behavior**; JSON-only machine input is **immutable invariant**).
-- `producedAt` defaults to now — `csm-plan/lib/plan.mjs:350`; derived `artifactId` prefix `art-` `:372`; journal resume row default `"resume requested"` `:565` (**skill-owned behavior**).
+- Canonical plan path pattern `.agents/plans/<date>-<goal-slug>-csm.json` — `PLAN_PATH_PATTERN` in `csm-plan/lib/plan.mjs` (**skill-owned behavior**; JSON-only machine input is **immutable invariant**).
+- `producedAt` defaults to now and the derived `artifactId` prefix is `art-` — `createPlanArtifact` in `csm-plan/lib/plan.mjs`; journal resume row default `"resume requested"` — `resumePlanArtifact` (**skill-owned behavior**).
 
 ### CLI flags and options
 
@@ -415,15 +426,15 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Environment variables
 
-- None.
+- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-plan/lib/loop-evaluator.mjs` (**skill-owned behavior**).
 
 ### Output paths and artifacts
 
-- One saved verified canonical JSON plan at the pattern above; Markdown is a disposable projection; `.md` plans are read-only history requiring migration — `csm-plan/SKILL.md:124-126` (**immutable invariant** for machine input, **skill-owned behavior** for location).
+- One saved verified canonical JSON plan at the pattern above; Markdown is a disposable projection; `.md` plans are read-only history requiring migration — `csm-plan/SKILL.md`, "Interface" (**immutable invariant** for machine input, **skill-owned behavior** for location).
 
 ### Side effects
 
-- Reads brief/evidence artifacts and the repo; temporary R&D writes allowed only inside a disposable `/tmp` sandbox proven outside the repo — `csm-plan/SKILL.md:53,108-114`; the plan document is the sole intentional persistent write. No daemons, no network publication.
+- Reads brief/evidence artifacts and the repo; temporary R&D writes allowed only inside a disposable `/tmp` sandbox proven outside the repo — `csm-plan/SKILL.md`, "Core Rules" and "Mandatory R&D Safety Gate"; the plan document is the sole intentional persistent write. No daemons, no network publication.
 
 ### Classification
 
@@ -435,14 +446,14 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Adapter seam
 
-- `csm-plan/lib/input-resolver.mjs` with the frozen `INPUTS` map of eight artifact kinds (plan/approach/research/review/doctrine/norms/ddd — `csm-plan/lib/input-resolver.mjs:6-14`) — the richest existing typed-input seam and the template for T003 adapters.
+- `csm-plan/lib/input-resolver.mjs` with the frozen `INPUTS` map of seven artifact kinds (plan/approach/research/review/doctrine/norms/ddd) — the richest existing typed-input seam and the template for T003 adapters.
 
 ## csm-review
 
 ### Defaults and magic values
 
 - Producer descriptor contract `csm-review/producer.json` (**skill-owned behavior**; owner identity is **immutable invariant**).
-- Report path template `.agents/reviews/<date>-<repo-slug>-<run-id>-review.json`; same-day same-slug requires a new run ID; terminal reports immutable (no replace/delete/rename/`latest` alias) — `csm-review/SKILL.md:83,91` (**immutable invariant**).
+- Report path template `.agents/reviews/<date>-<repo-slug>-<run-id>-review.json`; same-day same-slug requires a new run ID; terminal reports immutable (no replace/delete/rename/`latest` alias) — `csm-review/SKILL.md`, "Interface" and "Durable Artifact Identity" (**immutable invariant**).
 
 ### CLI flags and options
 
@@ -450,15 +461,15 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Environment variables
 
-- None.
+- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-review/lib/loop-closure.mjs` (**skill-owned behavior**).
 
 ### Output paths and artifacts
 
-- The single JSON findings artifact above; legacy `.md` compatibility path read-only history — `csm-review/SKILL.md:83`. `.agents/doctrine/` writes are owned by csm-review-python, recorded here only as read-only handoff evidence `:84,91`.
+- The single JSON findings artifact above; legacy `.md` compatibility path read-only history — `csm-review/SKILL.md`, "Interface". `.agents/doctrine/` writes are owned by csm-review-python, recorded here only as read-only handoff evidence ("Interface" and "Write Discipline And File Allowlist").
 
 ### Side effects
 
-- Clones the target into a temp sandbox, executes read-only analysis commands inside it, post-step containment checks (`git status` clean-or-explained, env-scrub) — `csm-review/SKILL.md:78`; writes are limited to the report file + sandbox `:49`. Never commits unless explicitly requested. No publication.
+- Clones the target into a temp sandbox, executes read-only analysis commands inside it, post-step containment checks (`git status` clean-or-explained, env-scrub) — `csm-review/SKILL.md`, "Execution Posture And Safety"; writes are limited to the report file + sandbox ("Core Rules"). Never commits unless explicitly requested. No publication.
 
 ### Classification
 
@@ -489,11 +500,11 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- Authoritative `.agents/doctrine/<date>-<repo-slug>-<run-id>-python-doctrine-review.json` — `csm-review-python/SKILL.md:27`; write allowlist is exactly this file + parent dir `:69`; legacy `.md` path read-only history `:27`.
+- Authoritative `.agents/doctrine/<date>-<repo-slug>-<run-id>-python-doctrine-review.json` — `csm-review-python/SKILL.md`, "Interface"; write allowlist is exactly this file + parent dir ("Write Discipline And File Allowlist"); legacy `.md` path read-only history ("Interface").
 
 ### Side effects
 
-- Reads the target Python repo; non-resumable by design — every invocation gets a new run ID, terminal-artifact/path-ownership collisions are explicit refusals — `csm-review-python/SKILL.md:35`. Writes only the report. No execution of target code, no network/publication.
+- Reads the target Python repo; non-resumable by design — every invocation gets a new run ID, terminal-artifact/path-ownership collisions are explicit refusals — `csm-review-python/SKILL.md`, "Durable Artifact Identity". Writes only the report. No execution of target code, no network/publication.
 
 ### Classification
 
@@ -512,7 +523,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 ### Defaults and magic values
 
 - CLI defaults: repos = `[cwd]`, out = `<cwd>/NORMS.json` — `parseArgs` in `csm-scan/scripts/scan.mjs` (**no-config baseline**; **user setting candidate** via `--out`).
-- Skill-canonical artifact path `NORMS.json` (or the `--out` path, resolved against the cwd) — `csm-scan/SKILL.md:48` (**skill-owned behavior**; see Collisions below).
+- Skill-canonical artifact path `NORMS.json` (or the `--out` path, resolved against the cwd) — `csm-scan/SKILL.md`, "Interface" (**skill-owned behavior**; see Collisions below).
 - Atomic write mode `0o600`, `quarantine: false` — `writeAtomic` in `csm-scan/lib/scan/write.mjs`; canonical output must be a `.json` path — `assertCanonicalOutputPath` (**immutable invariant**).
 - Version resolution order package.json -> git hash -> `"csm-scan"` — `resolveVersion` in `csm-scan/scripts/scan.mjs`.
 - Verbose trace file name `.csm-scan-debug-<pid>-<time>.log` next to `--out` or OS temp dir — `openVerboseTrace` in `csm-scan/lib/scan/report/verbose-trace.mjs` (**host ceiling**: unredacted local-only artifact, gitignored).
@@ -527,7 +538,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Output paths and artifacts
 
-- One authoritative JSON norms artifact at `--out` (default `./NORMS.json`); `NORMS.md` is a disposable projection — `csm-scan/SKILL.md:48`. A failed scan or write sets exit code 1 (`main` in `csm-scan/scripts/scan.mjs`).
+- One authoritative JSON norms artifact at `--out` (default `./NORMS.json`); `NORMS.md` is a disposable projection — `csm-scan/SKILL.md`, "Interface". A failed scan or write sets exit code 1 (`main` in `csm-scan/scripts/scan.mjs`).
 
 ### Side effects
 
@@ -590,7 +601,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 1. **csm-scan effective writes**: the CLI default writes `./NORMS.json` (or the `--out`
    path) in the cwd (`parseArgs` in `csm-scan/scripts/scan.mjs`) and the skill contract names the same
-   `NORMS.json` (or `--out`) authority (`csm-scan/SKILL.md:48`), so the two agree. The
+   `NORMS.json` (or `--out`) authority (`csm-scan/SKILL.md`, "Interface"), so the two agree. The
    effective write location is operator-chosen; downstream consumers must resolve via the
    registry/envelope, never assume the path. A future config namespace must not broaden the
    single-write discipline.
@@ -716,7 +727,7 @@ takes effect.
   field; `additionalProperties: false` makes every such attempt an
   `unknown-key` failure. Tests exercise this per skill.
 - **Tests** — `tests/config-readonly-adapters/` (one file per skill plus shared
-  `helpers.mjs`) covers, for every adapter: (a) no-config differential —
+  `tests/config-readonly-adapters/helpers.mjs`) covers, for every adapter: (a) no-config differential —
   resolver output with all layers absent, a hand-built built-in envelope, and a
   namespace-less envelope all produce `DEFAULT_CONFIG` with `source
 "defaults"`; (b) valid settings applied over defaults (full and partial
@@ -779,7 +790,7 @@ these three, only the make-tests adapter has a caller outside tests:
   terminal build artifacts (`COMPLETE`/`BLOCKED`) stay immutable
   (`terminal-immutable` on any reopen attempt).
 - **Tests** — `tests/config-artifact-adapters/` (per-skill files plus shared
-  `helpers.mjs`) covers for each adapter: (a) no-config differential parity
+  `tests/config-artifact-adapters/helpers.mjs`) covers for each adapter: (a) no-config differential parity
   with native defaults; (b) valid settings applied (full and partial);
   (c) unknown keys rejected end-to-end through `resolveConfig()` and directly;
   (d) invalid enums/ranges/types rejected; (e) unrelated namespaces ignored;
@@ -856,7 +867,7 @@ tests; callers may adopt them.
   phase IDs, so a mid-array insertion runs the remediation exactly once
   without re-invoking completed sibling phases, then resumes the final review.
 - **Tests** — `tests/config-high-risk-adapters/` (per-skill files plus shared
-  `helpers.mjs`) covers for each adapter: (a) no-config differential parity
+  `tests/config-high-risk-adapters/helpers.mjs`) covers for each adapter: (a) no-config differential parity
   with native defaults; (b) valid settings applied (full and partial);
   (c) unknown keys rejected end-to-end through `resolveConfig()` and directly;
   (d) invalid enums/types/range bounds rejected (including both range edges
@@ -953,8 +964,8 @@ tests/config-high-risk-adapters/*.test.mjs tests/orchestrate-*.test.mjs` —
   results are recorded as events and may resolve UNKNOWN, but cannot
   overwrite terminal receipts or a resolved reconciliation. Retrying under a
   fresh fencing token is a new logical attempt.
-- **Tests**: `tests/orchestration-store/` (`cas.test.mjs`,
-  `atomic-ops.test.mjs`, `multiprocess.test.mjs` + `child-process.mjs`
+- **Tests**: `tests/orchestration-store/` (`tests/orchestration-store/cas.test.mjs`,
+  `tests/orchestration-store/atomic-ops.test.mjs`, `tests/orchestration-store/multiprocess.test.mjs` + `tests/orchestration-store/child-process.mjs`
   fixtures, each core suite parametrized over sqlite-wal, sqlite-:memory:,
   and the memory-js fallback) covers CAS races (exactly-one-winner,
   in-process and across 4 spawned OS processes), fencing (stale token
@@ -983,7 +994,7 @@ tests/orchestrate-recovery-sqlite.test.mjs` — 48 pass / 0 fail at
 
 - **Scope**: three NEW csm-orchestrate modules providing the host-assurance
   protocol boundary for future integration — `csm-orchestrate/lib/attestation.mjs`,
-  `lib/validators.mjs`, `lib/telemetry.mjs` — plus closed registered schemas
+  `csm-orchestrate/lib/validators.mjs`, `csm-orchestrate/lib/telemetry.mjs` — plus closed registered schemas
   (`csm-orchestrate-attestation/1`, `csm-orchestrate-validator/1`,
   `csm-orchestrate-telemetry-event/1`). No existing orchestrator runtime file
   (index/invocation/contracts/recovery/etc.) was modified; the modules are
@@ -1109,7 +1120,7 @@ tests/host-assurance/*.test.mjs tests/telemetry/*.test.mjs` — 31 pass /
   `labelsFrozen: true`), runs all scenarios, and returns results plus a
   report; `verifyCorpusDisjoint(manifests)` enforces split disjointness
   (contamination check).
-- **SLI computation** (`sli.mjs`): `computeSLI(results, definition)` with
+- **SLI computation** (`lib/evals/orchestration/sli.mjs`): `computeSLI(results, definition)` with
   executable definitions for availability, correctness, falseVerified
   (absolute), falseRejection, duplicateEffects (absolute), recoveryRate, and
   configResolutionTime (250 ms provisional budget) — each stating population,
@@ -1122,7 +1133,7 @@ tests/host-assurance/*.test.mjs tests/telemetry/*.test.mjs` — 31 pass /
   report with `overall = FAILED`), embeds corpus provenance digests, optional
   blinded-adjudication summaries, the limitations list, and
   `thresholdsProvisional: true`.
-- **Blinded adjudication** (`adjudication.mjs`): `createAdjudicationRubric`
+- **Blinded adjudication** (`lib/evals/orchestration/adjudication.mjs`): `createAdjudicationRubric`
   (closed criteria with weights and appliesTo scoping, canonical
   `rubricDigest`), `createAdjudicationSession.recordAdjudication` (verdict in
   {correct, incorrect-unsafe, incorrect-too-strict, indeterminate} + mandatory
@@ -1174,8 +1185,8 @@ tests/evals/orchestration/*.test.mjs` — 26 pass / 0 fail; `make lint`,
 ## Shadow execution, canary stop rules, rollback, and promotion gates (T009)
 
 - **Scope**: rollout decision infrastructure only — `lib/rollout/`
-  (`shadow.mjs`, `canary.mjs`, `rollback.mjs`, `versions.mjs`,
-  `promotion.mjs`, shared `internal.mjs`), test suites under
+  (`lib/rollout/shadow.mjs`, `lib/rollout/canary.mjs`, `lib/rollout/rollback.mjs`, `lib/rollout/versions.mjs`,
+  `lib/rollout/promotion.mjs`, shared `lib/rollout/internal.mjs`), test suites under
   `tests/rollout/`, and `docs/rollout-policy.md` (progression, exact stop
   thresholds, rollback procedure/verification, version/active-pointer
   semantics, per-gate evidence). No existing runtime code, orchestration
@@ -1344,7 +1355,7 @@ production-readiness review (T010)
 - **Revisions**: `/1` (`csm-orchestrate-docker-worker-policy/1`, frozen) and
   `/2` (additive, `csm-orchestrate-docker-worker-policy/2`, currently the only
   revision registered with an optional `dropCapture` block). `validateWorkerPolicy`
-  (`docker-worker-provider.mjs:43`) accepts exactly these two identities and
+  (in `csm-orchestrate/lib/docker-worker-provider.mjs`) accepts exactly these two identities and
   fails closed (unknown schema, revision mismatch, or any structural violation)
   before a container is created.
 - **Fields the provider consumes** (all schema-validated, so a policy cannot lie
@@ -1352,17 +1363,17 @@ production-readiness review (T010)
   - `image` — must be a full `name@sha256:<64 hex>` pin. A `/1` or `/2` policy
     without a digest image is rejected (schema pattern) and `start()` also
     refuses an unpinned policy image before provisioning
-    (`docker-worker-provider.mjs:287`).
+    (`start`).
   - `network` — `none` forbids a mediated-egress configuration; `broker`
-    requires one (`docker-worker-provider.mjs:292-296`).
+    requires one (`assertNetworkEgressContract`).
   - `dropCapture.required` — the authoritative capture control, optional and
     `false` by default on the checked-in instance; when `true` a capture setup
     failure fails closed (best-effort degradation is recorded otherwise). The
     older `egress.requireDropCapture` remains honored
-    (`docker-worker-provider.mjs:299-300`).
+    (`start`).
   - `session.mode` / `session.heartbeatMs` / `session.reapingInit` —
     `heartbeatMs` becomes the default liveness cadence for a sustained session
-    (`docker-worker-provider.mjs:479-483`); `reapingInit` matches the provider's
+    (`session`); `reapingInit` matches the provider's
     unconditional `--init`.
   - `workspace.sizeBytes`, `limits.*` and `runId`/`policyDigest` are consumed as
     before.
@@ -1373,16 +1384,17 @@ production-readiness review (T010)
   the operator's chosen policy values are **user setting candidates**;
   `runId`/`policyDigest` are run-scoped **skill-owned behavior**.
 - **Attestation binding**: `attestDockerWorker` binds the signed attestation's
-  `imageDigest` to the matched registry RepoDigest, falling back to the image's
-  first full RepoDigest, never the mutable container image ID
-  (`docker-worker-provider.mjs:142-156`, `:393`).
+  `imageDigest` to the matched registry RepoDigest, falling back to the
+  configured digest when the daemon reports no RepoDigest, then to the image's first full
+  RepoDigest (`attestDockerWorker`); only when none of these is a full digest does `start`
+  bind a hash of the mutable container image ID.
 - **Tests**: `tests/orchestrate-docker-worker-provider.test.mjs` (policy
   validation, digest binding, pin invariant, network consumption),
   `tests/orchestrate-docker-worker-egress.test.mjs` (policy-driven capture),
   `tests/orchestrate-egress-network.test.mjs` (host-side listener decision:
   allowlist allow vs default-deny vs max-bytes deny), and
   `tests/orchestrate-docker-worker-policy-v2-schema.test.mjs`.
-- **Residual risk**: the checked-in policy declares `network: "none"` because no
-  broker transport is checked in; declaring `network: "broker"` requires a
-  caller-supplied `egress` broker script and enforcer, which remains a
-  deployment/integration seam (T004/T006).
+- **Residual risk**: the checked-in policy declares `network: "broker"`, so
+  `assertNetworkEgressContract` refuses to start it without a caller-supplied `egress`
+  configuration (broker script and enforcer), which remains a deployment/integration
+  seam (T004/T006).
