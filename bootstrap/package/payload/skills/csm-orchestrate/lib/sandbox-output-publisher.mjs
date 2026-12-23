@@ -2,7 +2,7 @@
 
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { descriptorDigest, digestBytes, payloadDigest } from "../../../lib/digest-taxonomy/index.mjs";
+import * as taxonomy from "../../../lib/digest-taxonomy/index.mjs";
 import { atomicWrite } from "../../../lib/durable-json/index.mjs";
 import { digest } from "../../../lib/schema-runtime/index.mjs";
 
@@ -43,7 +43,7 @@ export function createSandboxOutputPublisher({ artifactRoot, outputName = "ledge
 
     const outputFile = `sandbox-output-${childRunId}.json`;
     const outputBytes = Buffer.from(JSON.stringify(output));
-    const sourceDigest = digestBytes(outputBytes);
+    const sourceDigest = taxonomy.digestBytes(outputBytes);
     const path = `sandbox-artifact-${childRunId}.json`;
     const identity = {
       artifactId: `art-${id}`,
@@ -63,8 +63,8 @@ export function createSandboxOutputPublisher({ artifactRoot, outputName = "ledge
       sourceRunId: childRunId,
       sourceDigest,
     };
-    record.payloadDigest = payloadDigest(record);
-    record.descriptorDigest = descriptorDigest(record);
+    record.payloadDigest = taxonomy.payloadDigest(record);
+    record.descriptorDigest = taxonomy.descriptorDigest(record);
     const bytes = Buffer.from(JSON.stringify(record));
 
     await create(outputFile, outputBytes);
@@ -91,7 +91,7 @@ export function createSandboxOutputPublisher({ artifactRoot, outputName = "ledge
           sourceArtifactId: identity.artifactId,
           path,
           resolution: "host-published",
-          digest: digestBytes(bytes),
+          digest: taxonomy.digestBytes(bytes),
         },
       ],
       evidence: [],

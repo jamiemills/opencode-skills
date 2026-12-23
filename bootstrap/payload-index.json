@@ -1100,8 +1100,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/sandbox-output-publisher.mjs",
-        "sha256": "11619d81cb439505fdca4069aa6907c38992f1bbaf21189f9fc5ea2a88d55edf",
-        "bytes": 3948,
+        "sha256": "12a2c416d77b7c398fdf679c8839b471c3ab07d7c85b5f18568c5c70b8da56bb",
+        "bytes": 3949,
         "mode": "0644"
       },
       {
