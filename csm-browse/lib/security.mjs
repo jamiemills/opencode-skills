@@ -384,13 +384,34 @@ export function redactUrl(value) {
   return URL.canParse(value) ? parts : shownByBoth(parts, redactString(value));
 }
 
+// Writes the query that `url.searchParams.set(key, "[REDACTED]")` for each
+// credential key, taken in order, used to leave: the first pair of each such
+// name holds the marker, its later pairs are gone, every other pair stays. It
+// reads the pairs once; a `set` per name read the whole list again each time. A
+// query with no such name is not written again.
+function markCredentialParams(url, isCredential) {
+  const pairs = [];
+  const marked = new Set();
+  for (const [key, value] of url.searchParams) {
+    if (!isCredential(key)) pairs.push([key, value]);
+    else if (!marked.has(key)) {
+      marked.add(key);
+      pairs.push([key, "[REDACTED]"]);
+    }
+  }
+  if (marked.size === 0) return;
+  url.search = new URLSearchParams(pairs).toString();
+  // One `set` of a name that is marked already changes no pair, and it writes
+  // the URL the way each `set` did: on Node 22 that drops the spaces at the end
+  // of a path such as `x:a ?sid=1`, which assigning `url.search` keeps.
+  const [first] = marked;
+  url.searchParams.set(first, "[REDACTED]");
+}
+
 function redactUrlParts(value) {
   try {
     const url = new URL(value);
-    for (const key of url.searchParams.keys()) {
-      if (SENSITIVE_KEY.test(key) || URL_CREDENTIAL_PARAM.test(key))
-        url.searchParams.set(key, "[REDACTED]");
-    }
+    markCredentialParams(url, (key) => SENSITIVE_KEY.test(key) || URL_CREDENTIAL_PARAM.test(key));
     if (url.hash) url.hash = `#${redactPairs(url.hash.slice(1), URL_CREDENTIAL_PARAM)}`;
     if (url.username || url.password) {
       url.username = "";
@@ -713,10 +734,10 @@ function redactUrlBefore(value) {
   if (typeof value !== "string") return value;
   try {
     const url = new URL(value);
-    for (const key of url.searchParams.keys()) {
-      if (SENSITIVE_KEY_BEFORE.test(key) || URL_CREDENTIAL_PARAM_BEFORE.test(key))
-        url.searchParams.set(key, "[REDACTED]");
-    }
+    markCredentialParams(
+      url,
+      (key) => SENSITIVE_KEY_BEFORE.test(key) || URL_CREDENTIAL_PARAM_BEFORE.test(key),
+    );
     if (url.hash)
       url.hash = `#${redactPairsBefore(url.hash.slice(1), URL_CREDENTIAL_PARAM_BEFORE)}`;
     if (url.username || url.password) {

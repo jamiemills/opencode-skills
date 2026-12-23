@@ -648,6 +648,13 @@ test("CO-26 property: each form stays hidden after text that names no credential
 // `unit` repeated up to `length` characters.
 const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
 
+// `name0=1&name1=1&` and so on, up to the length asked for.
+function numbered(name, length) {
+  let text = "";
+  for (let at = 0; text.length < length; at += 1) text += `${name}${at}=1&`;
+  return text;
+}
+
 test("CO-26 redaction time grows with the length of the text, not its square", () => {
   const halves = (unit, filler) => (n) => fill(unit, n / 2) + filler.repeat(n / 2);
   const shapes = {
@@ -659,6 +666,8 @@ test("CO-26 redaction time grows with the length of the text, not its square", (
     "cookie chain": (n) => fill("cookie: a=b cookie: ", n),
     "header chain": (n) => fill(`${authWord}] Bearer abcdefg1 `, n),
     "one long URL": (n) => `https://u:p@h/x?${fill("sid=1&", n / 2)}#${fill("sid=1&", n / 2)}`,
+    "one query name many times": (n) => `https://h/x?${fill("sid=1&", n)}`,
+    "many query names": (n) => `https://h/x?${numbered(tokenKey, n)}`,
     "URLs in prose": (n) => fill(`pwd://u:a ${tokenKey}: ${tokenKey}@h/x `, n),
     blanks: (n) => `${tokenKey}${" ".repeat(n)}x`,
   };
@@ -672,6 +681,37 @@ test("CO-26 redaction time grows with the length of the text, not its square", (
       );
     }
   }
+});
+
+// The query of a URL is written in one pass over its pairs. Each expected value
+// is what one `set` per credential name gave for the same input.
+test("CO-26 a URL's credential parameters are marked in one pass over its query", () => {
+  const R = "%5BREDACTED%5D";
+  const myName = `my_${tokenKey}`;
+  const examples = [
+    // A name's first pair holds the marker and its later pairs are gone.
+    ["https://h.invalid/x?sid=1&a=b&sid=2", `https://h.invalid/x?sid=${R}&a=b`],
+    // Names are compared as written, so `sid` and `SID` keep one pair each.
+    [
+      "https://h.invalid/x?sid=1&SID=2&a=b&sid=3&SID=4",
+      `https://h.invalid/x?sid=${R}&SID=${R}&a=b`,
+    ],
+    // The other pairs stay where they were, repeated or not.
+    [
+      `https://h.invalid/x?a=1&${tokenKey}=v1&b=2&${tokenKey}=v2&code=9&b=3`,
+      `https://h.invalid/x?a=1&${tokenKey}=${R}&b=2&code=${R}&b=3`,
+    ],
+    [`https://h.invalid/x?${myName}=v1&a=b&${myName}=v2`, `https://h.invalid/x?${myName}=${R}&a=b`],
+    // A query with no credential name is not written again; one with such a name is.
+    ["https://h.invalid/x?a=b&&c", "https://h.invalid/x?a=b&&c"],
+    ["https://h.invalid/x?a=b&&c&sid=1", `https://h.invalid/x?a=b&c=&sid=${R}`],
+    ["x:a ?b=1", "x:a ?b=1"],
+  ];
+  for (const [input, expected] of examples) assert.equal(redactUrl(input), expected, input);
+  // The URL is written through its query object, the way `set` wrote it.
+  const viaSet = new URL("x:a ?sid=1");
+  viaSet.searchParams.set("sid", M);
+  assert.equal(redactUrl("x:a ?sid=1"), viaSet.toString());
 });
 
 // The collectors redact a payload and then the whole entry again, so each value
