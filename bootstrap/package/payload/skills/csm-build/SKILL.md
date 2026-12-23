@@ -235,7 +235,7 @@ from an unjournaled in-memory step or from retired temporary state.
 ### 2. VALIDATE
 
 1. Run the narrowest safe checks needed to establish a baseline for affected areas.
-2. Confirm that referenced files, interfaces, dependencies, commands, and acceptance criteria still match the repository.
+2. Confirm that referenced files, interfaces, dependencies, commands, and acceptance criteria still match the repository. A BDD package saved by an earlier version that leaves a criterion uncovered or a scenario without a test design is refused; regenerate it with csm-bdd-tdd.
 3. If the plan is stale but can be corrected without changing the user's goal, update it and record why. If correction requires a product choice, broader scope, an unsafe action, or destructive work, transition to `BLOCKED` and ask the user.
 4. Record commands, relevant output, and failures in the progress journal.
 5. Recheck the applicability result and applicable obligations against current repository evidence. A warranted or mixed task cannot proceed with a required obligation marked `missing` or `unverified` without an explicit repair route and acceptance evidence. Confirm that DDD hypotheses and coverage gaps remain limitations, not facts; invalid artifact pairs or unsafe boundary evidence route to `BLOCKED` under the transition matrix.
