@@ -192,6 +192,21 @@ test(
   },
 );
 
+test(
+  "FU-018: the forward transport rejects a 101 reply that carries no Upgrade header",
+  { timeout: 10_000 },
+  async (t) => {
+    const { port } = await upstream(t, (_req, res) =>
+      res.socket.write("HTTP/1.1 101 Switching Protocols\r\nContent-Length: 0\r\n\r\n"),
+    );
+    const signal = AbortSignal.timeout(3000);
+    await assert.rejects(
+      createHttpForward()({ target: target(port), signal }),
+      /refused an HTTP 101 reply/,
+    );
+  },
+);
+
 test("B-01b: a relayed request that cannot be recorded fails the run", async (t) => {
   const seen = [];
   const { runtime } = runtimeFor(t, 9, relaySession(9, seen), {

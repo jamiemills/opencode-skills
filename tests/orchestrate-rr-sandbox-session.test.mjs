@@ -367,3 +367,11 @@ test("B-17: an invalid publishOutput is refused", async () => {
   assert.equal(result.failure.code, "sandbox-publication-failed");
   assert.equal(result.childReceipt, undefined);
 });
+
+test("FU-013: a null publishOutput means no publisher", () => {
+  const config = { enabled: true, provider: doneProvider(0), workerSource: "x" };
+  assert.doesNotThrow(() => createVerifiedSandboxRuntime({ ...config, publishOutput: null }));
+  assert.throws(() => createVerifiedSandboxRuntime({ ...config, publishOutput: "out.json" }), {
+    code: "verified-sandbox-config",
+  });
+});

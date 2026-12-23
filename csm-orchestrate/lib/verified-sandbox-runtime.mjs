@@ -281,6 +281,13 @@ export function createHttpForward({ timeoutMs = null, maxBytes = null } = {}) {
         reject(error);
       };
       const req = transport.request({ host, port, method, path, headers, signal }, (res) => {
+        // A 101 without an Upgrade header arrives as an ordinary response.
+        if (res.statusCode === 101) {
+          fail(new Error("egress forward refused an HTTP 101 reply"));
+          res.destroy();
+          req.destroy();
+          return;
+        }
         const chunks = [];
         let total = 0;
         res.on("data", (chunk) => {
@@ -950,7 +957,7 @@ export function createVerifiedSandboxRuntime(config = {}) {
             timeoutMs: config.forwardTimeoutMs ?? null,
             maxBytes: config.forwardMaxBytes ?? null,
           });
-  if (config.publishOutput !== undefined && typeof config.publishOutput !== "function")
+  if (config.publishOutput != null && typeof config.publishOutput !== "function")
     throw Object.assign(new TypeError("verified-sandbox publishOutput must be a function"), {
       code: "verified-sandbox-config",
     });

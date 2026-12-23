@@ -5,7 +5,7 @@
 // sandbox produces no artifacts and the run stays unaccepted.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,6 +20,7 @@ import {
 import { createHostInvocationAdapter } from "../csm-orchestrate/lib/invocation.mjs";
 import { createSkillExecutorRegistry } from "../csm-orchestrate/lib/skill-executor-registry.mjs";
 import { createInProcessExecutorAdapter } from "../csm-orchestrate/lib/skill-executor-adapter.mjs";
+import { createSandboxOutputPublisher } from "../csm-orchestrate/lib/sandbox-output-publisher.mjs";
 import { createSqliteStore } from "../lib/orchestration-store/index.mjs";
 
 const NOW = () => new Date("2026-09-13T00:00:00Z");
@@ -211,7 +212,7 @@ const publishLedger =
 
 const passGate = async () => [{ status: "pass", evidenceRefs: ["ev-rr-sandbox"] }];
 
-async function invokeReview(request) {
+async function invokeReview(request, evidenceId = "ev-rr-sandbox") {
   const owner = "csm-test-host";
   const reviewerChildRunId = "run-review-rr-sandbox";
   const ref = (artifactId, schema, hex) => ({
@@ -251,7 +252,7 @@ async function invokeReview(request) {
     requirementCoverage: (request.phaseResults ?? []).flatMap(({ phase }) =>
       phase.requirementIds.map((requirementId) => ({
         requirementId,
-        evidenceRefs: ["ev-rr-sandbox"],
+        evidenceRefs: [evidenceId],
       })),
     ),
     evidenceEntailment: "supported",
@@ -276,6 +277,96 @@ test("B-17: the default sandbox run is accepted once the host publishes its outp
     }),
   });
   assert.equal(result.outcome?.accepted, true, `${result.reason} ${events.join(",")}`);
+});
+
+test("B-17: the shipped publisher makes the sandbox run accepted", async (t) => {
+  // The gates and the review name the evidence the publisher returned.
+  let evidenceId = null;
+  let artifactRoot = null;
+  let published = null;
+  const gate = async () => [{ status: "pass", evidenceRefs: [evidenceId] }];
+  const { result, events } = await runSandboxed(t, "csm-autoresearch", {
+    output: { title: "Fixture" },
+    sandbox: ({ root }) => {
+      artifactRoot = root;
+      const publish = createSandboxOutputPublisher({ artifactRoot: root });
+      return {
+        publishOutput: async (input) => {
+          published = await publish(input);
+          evidenceId = published.outputArtifactRefs[0].evidenceId;
+          return published;
+        },
+      };
+    },
+    extra: ({ root }) => ({
+      technicalGate: gate,
+      functionalGate: gate,
+      reviewArtifactRoot: root,
+      producerExecutorId: "rr-sandbox-producer",
+      finalReviewExecutor: createHostInvocationAdapter({
+        host: { invokeReview: (request) => invokeReview(request, evidenceId) },
+      }),
+    }),
+  });
+  assert.equal(result.outcome?.accepted, true, `${result.reason} ${events.join(",")}`);
+  const [ref] = published.outputArtifactRefs;
+  const bytes = await readFile(join(artifactRoot, ref.path));
+  assert.equal(ref.digest, `sha256:${createHash("sha256").update(bytes).digest("hex")}`);
+  const record = JSON.parse(bytes);
+  assert.equal(record.schema, "csm-artifact/1");
+  const data = await readFile(join(artifactRoot, `sandbox-output-${ref.sourceRunId}.json`));
+  assert.deepEqual(JSON.parse(data), { title: "Fixture" });
+  assert.equal(record.sourceDigest, `sha256:${createHash("sha256").update(data).digest("hex")}`);
+});
+
+const publication = (output, childRunId = "run-rr-publisher") => ({
+  request: { childRunId, skill: "csm-scan" },
+  output,
+});
+
+async function artifactRootFor(t) {
+  const root = await mkdtemp(join(tmpdir(), "rr-sandbox-publish-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+test("B-17: a second publish for a child run overwrites nothing", async (t) => {
+  const artifactRoot = await artifactRootFor(t);
+  const publish = createSandboxOutputPublisher({ artifactRoot });
+  await publish(publication({ n: 1 }));
+  const contents = async () =>
+    Promise.all(
+      (await readdir(artifactRoot))
+        .toSorted()
+        .map(async (name) => [name, await readFile(join(artifactRoot, name), "utf8")]),
+    );
+  const before = await contents();
+  assert.equal(before.length, 2);
+  await assert.rejects(publish(publication({ n: 2 })), { code: "EEXIST" });
+  assert.deepEqual(await contents(), before);
+});
+
+test("B-17: the publisher writes nothing for input it cannot publish", async (t) => {
+  const artifactRoot = await artifactRootFor(t);
+  const publish = createSandboxOutputPublisher({ artifactRoot });
+  await assert.rejects(publish(publication({}, "run-../../escape")), /childRunId/);
+  await assert.rejects(publish(publication(null)), /no output/);
+  await assert.rejects(publish({ ...publication({}), signal: AbortSignal.abort() }), /abort/i);
+  assert.deepEqual(await readdir(artifactRoot), []);
+  assert.throws(() => createSandboxOutputPublisher({ artifactRoot: "relative" }), /absolute/);
+  assert.throws(() => createSandboxOutputPublisher(), /absolute/);
+  assert.throws(() => createSandboxOutputPublisher({ artifactRoot, outputName: "" }), /outputName/);
+  const named = createSandboxOutputPublisher({ artifactRoot, outputName: "report" });
+  const { outputArtifactRefs } = await named(publication({}));
+  assert.equal(outputArtifactRefs[0].name, "report");
+});
+
+test("B-17: the publisher leaves no output behind when the descriptor cannot be written", async (t) => {
+  const artifactRoot = await artifactRootFor(t);
+  await writeFile(join(artifactRoot, "sandbox-artifact-run-rr-publisher.json"), "kept");
+  const publish = createSandboxOutputPublisher({ artifactRoot });
+  await assert.rejects(publish(publication({ n: 1 })), { code: "EEXIST" });
+  assert.deepEqual(await readdir(artifactRoot), ["sandbox-artifact-run-rr-publisher.json"]);
 });
 
 test("B-17: a failing host publisher fails the run with a typed code", async (t) => {
