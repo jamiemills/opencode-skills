@@ -13,6 +13,7 @@ import {
   redactTelemetry,
   redactUrl,
   shownByBoth,
+  withoutUnsettled,
 } from "../../lib/security.mjs";
 
 // Assembled at run time so no credential-shaped literal is committed.
@@ -722,7 +723,8 @@ const twiceLines = [
   `b:${authWord}] ${bearer} x\n${authWord}:7\n${shortValue}`,
 ];
 
-async function eventsFor(line) {
+// Drives the real hook with a fake client; returns the lines of events.jsonl.
+async function written(events) {
   const dir = await mkdtemp(join(realpathSync(tmpdir()), "csm-browse-redaction-"));
   try {
     const handlers = {};
@@ -733,13 +735,7 @@ async function eventsFor(line) {
       },
     };
     const collectors = await collectorsHook(client, "s", dir);
-    handlers["Runtime.consoleAPICalled"]({ type: "log", args: [{ type: "string", value: line }] });
-    handlers["Runtime.exceptionThrown"]({
-      exceptionDetails: { text: line, exception: { description: line } },
-    });
-    handlers["Log.entryAdded"]({ entry: { source: "javascript", level: "info", text: line } });
-    handlers["Network.requestWillBeSent"]({ requestId: "1", request: { url: line } });
-    handlers["Network.responseReceived"]({ requestId: "1", response: { url: line, status: 200 } });
+    for (const [event, params] of events) handlers[event](params);
     await collectors.drain();
     return (await readFile(join(dir, "events.jsonl"), "utf8")).trim().split("\n");
   } finally {
@@ -747,11 +743,106 @@ async function eventsFor(line) {
   }
 }
 
+const consoleText = (value) => [
+  "Runtime.consoleAPICalled",
+  { type: "log", args: [{ type: "string", value }] },
+];
+const thrown = (text, properties = []) => [
+  "Runtime.exceptionThrown",
+  { exceptionDetails: { text, exception: { description: text, preview: { properties } } } },
+];
+const logged = (text) => [
+  "Log.entryAdded",
+  { entry: { source: "javascript", level: "info", text } },
+];
+
+// Every kind of event that carries page text.
+const eventsFor = (line) =>
+  written([
+    consoleText(line),
+    thrown(line),
+    logged(line),
+    ["Network.requestWillBeSent", { requestId: "1", request: { url: line } }],
+    ["Network.responseReceived", { requestId: "1", response: { url: line, status: 200 } }],
+    ["Network.loadingFailed", { requestId: "1", errorText: line }],
+  ]);
+
 test("CO-26 no kind of collected event writes a value that the second call hid before", async () => {
   for (const line of twiceLines) {
     const events = await eventsFor(line);
-    assert.equal(events.length, 5);
+    assert.equal(events.length, 6);
     for (const event of events) assert.ok(!event.includes(shortValue), `written: ${event}`);
+  }
+});
+
+// A first application rewrites each name into one that holds a credential word
+// (URL parsing drops the line break or tab), so a second one hides the value.
+const namesThatStartToMark = [
+  "Basic:p\nass9zz9",
+  "e:ws://h/coo\tkie/..",
+  `s:/&sig= ${tokenKey.slice(0, 3)}\n${tokenKey.slice(3)}`,
+  `http://h/sig='${tokenKey.slice(0, 3)}\t${tokenKey.slice(3)}'`,
+];
+
+test("CO-26 a value is hidden when redaction turns the name beside it into a credential word", async () => {
+  for (const name of namesThatStartToMark) {
+    const properties = [{ name, type: "string", value: shortValue }];
+    const events = await written([
+      ["Runtime.consoleAPICalled", { type: "log", args: [{ preview: { properties } }] }],
+      thrown("x", properties),
+      logged(JSON.stringify({ properties })),
+      consoleText(JSON.stringify(properties)),
+    ]);
+    assert.equal(events.length, 4);
+    for (const event of events) assert.ok(!event.includes(shortValue), `written: ${event}`);
+  }
+});
+
+// Quoted cookie pairs lose about one pair to each application.
+const quotedCookies = (count) =>
+  `sent, cookie: ${Array.from({ length: count }, (_, at) => `c${at}="Qz${at}Lm7Xv2Kd"`).join("; ")}`;
+
+test("CO-26 what still changes on the last application is replaced, and only that", async () => {
+  for (const count of [8, 9, 30]) {
+    const text = quotedCookies(count);
+    const [event] = await written([
+      ["Runtime.consoleAPICalled", { type: "log", args: [{ value: text }, { value: "kept" }] }],
+    ]);
+    assert.ok(!event.includes("Lm7Xv2Kd"), `${count} pairs: ${event}`);
+    const { type, payload } = JSON.parse(event);
+    assert.equal(type, "console");
+    assert.deepEqual(payload.args, [{ value: "[REDACTED]" }, { value: "kept" }]);
+    // The value beside a name, and the second of a pair, still changing.
+    assert.deepEqual(redactTelemetry({ name: text, value: shortValue }), {
+      name: "[REDACTED]",
+      value: "[REDACTED]",
+    });
+    assert.deepEqual(redactTelemetry([text, shortValue]), ["[REDACTED]", "[REDACTED]"]);
+  }
+  assert.equal(redactTelemetry(quotedCookies(7)), "sent, cookie:[REDACTED]");
+});
+
+test("CO-26 at the last application, nothing a changing name or header could hide stays", () => {
+  // The last two applications, written by hand: the rules found so far that
+  // run that long all keep a credential word in the name.
+  const out = withoutUnsettled(
+    { list: [{ name: "a b", value: 7, note: "n" }], pair: ["x y", "v"], same: "s" },
+    { list: [{ name: "ab", value: 7, note: "n" }], pair: ["xy", "v"], same: "s" },
+  );
+  assert.deepEqual(out, {
+    list: [{ name: "[REDACTED]", value: "[REDACTED]", note: "n" }],
+    pair: ["[REDACTED]", "[REDACTED]"],
+    same: "s",
+  });
+});
+
+test("CO-26 each rule set is applied until its own result stops changing", () => {
+  // Found by search: each needs the repeated application of one of the two sets.
+  // One call hides what two calls of either set alone hide.
+  const found = ["Qm7Kx2", "Vd9Rb4"].join("");
+  for (const input of [`cookie:""= ${found}`, `cookie:${authWord}] ${bearer}'\n=${found}`]) {
+    const out = redactTelemetry(input);
+    assert.ok(!out.includes(found), `${JSON.stringify(input)}: ${out}`);
   }
 });
 
@@ -926,8 +1017,10 @@ test("CO-26 every redaction example in SKILL.md holds", () => {
   const [, , lost, changed] = lists;
   assert.equal(lost[1], "redactTelemetry");
   const losses = [...lost[3].matchAll(/^- `(.+?)` loses `(.+?)`/gm)];
-  assert.ok(losses.length > 0, "no lost examples");
-  assert.equal(losses.length, lost[3].match(/^- /gm).length, "unread lost item");
+  const replaced = [...lost[3].matchAll(/^- `(.+?)` is written as `(.+?)`$/gm)];
+  assert.ok(losses.length > 0 && replaced.length > 0, "no lost examples");
+  assert.equal(losses.length + replaced.length, lost[3].match(/^- /gm).length, "unread lost item");
+  for (const [, input, out] of replaced) assert.equal(redactTelemetry(input), out, input);
   for (const [, input, text] of losses) {
     for (const rules of [redactBefore, redactChain])
       assert.ok(settled(rules, input).includes(text), `a rule set hides it: ${input}`);
@@ -939,8 +1032,8 @@ test("CO-26 every redaction example in SKILL.md holds", () => {
   const changes = [...changed[3].matchAll(/^- `(.+?)` is written as `(.+?)`$/gm)];
   assert.ok(changes.length > 0, "no changed examples");
   assert.equal(changes.length, changed[3].match(/^- /gm).length, "unread changed item");
-  for (const [, input, written] of changes) {
-    assert.notEqual(input, written);
-    assert.equal(redactTelemetry(input), written, input);
+  for (const [, input, expected] of changes) {
+    assert.notEqual(input, expected);
+    assert.equal(redactTelemetry(input), expected, input);
   }
 });

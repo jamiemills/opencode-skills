@@ -132,7 +132,7 @@ An unrecognized verb prints `Unknown verb: <verb> — see SKILL.md verb table` t
 
 Redaction covers captured console, exception and log events, network URLs (`events.jsonl`, read by `console` and `network`) and `daemon.log`, which is redacted one line at a time. `text`, `html` and `eval` print page content as it is. Treat redacted output as still sensitive.
 
-The definition is `redactTelemetry` in `lib/security.mjs`, which uses `redactValue`, `SENSITIVE_KEY`, `URL_CREDENTIAL_PARAM`, `HEADER_NAME_RE`, `redactString`, `settle`, `redactChain`, `redactBefore` and `shownByBoth` and the patterns and functions they call. `redactString` gives a string to `settle` once with `redactChain` and once with `redactBefore` and, where the two texts differ, joins them with `shownByBoth`; `settle` applies `redactValue` with that rule set until the text stops changing, at most `SETTLE_ROUNDS` times, and replaces a text that still changes on the last of them with the marker alone. The lists below give inputs and what happens to them.
+The definition is `redactTelemetry` in `lib/security.mjs`, which uses `redactValue`, `SENSITIVE_KEY`, `URL_CREDENTIAL_PARAM`, `HEADER_NAME_RE`, `settle`, `withoutUnsettled`, `joinValues`, `redactChain`, `redactBefore` and `shownByBoth` and the patterns and functions they call. `redactTelemetry` calls `settle` on the value once with `redactChain` and once with `redactBefore` and gives the two results to `joinValues`, which joins two differing texts that are not JSON with `shownByBoth`. `settle` applies `redactValue` with that rule set to the whole value until the value stops changing, at most `SETTLE_ROUNDS` times; `withoutUnsettled` replaces with the marker what still changes on the last of them, the value beside a name that does, and the second item of a two-item list whose first is a text that does. The lists below give inputs and what happens to them.
 
 In the examples `<value>` stands for the secret: any run of 12 ASCII letters and digits with at least one of each. `<16 letters and digits>` is the same with 16, and `<12 digits>` is any run of 12 digits. The unit tests run each example that has a placeholder with 200 such values.
 
@@ -213,6 +213,7 @@ Some readable text that is replaced although neither set of rules hides it, for 
 <!-- redaction-examples: redactTelemetry lost -->
 
 - `retry ("session": "a, b") done: 3 of 5, next: 4 of 5` loses `next: 4`
+- `{"text": "request sent, cookie: a=\"va\"; b=\"vb\"; c=\"vc\"; d=\"vd\"; e=\"ve\"; f=\"vf\"; g=\"vg\"; h=\"vh\"\nstatus 200 ok", "status": "200"}` is written as `[REDACTED]`
 
 <!-- /redaction-examples -->
 
