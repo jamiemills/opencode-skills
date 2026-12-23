@@ -24,8 +24,8 @@
     "skills": [
       {
         "path": "payload/skills/csm-autoresearch/SKILL.md",
-        "sha256": "4e0acde3130b0b2887fc5ffd1e062b7819945fc0e9835fa82fcd9c13faa66d68",
-        "bytes": 11305,
+        "sha256": "f0da4f1c17085b6e7dcf3cefdd98f04da76972b8e5b91d85f606eb0fe2dff1ba",
+        "bytes": 11447,
         "mode": "0644"
       },
       {
@@ -800,7 +800,7 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/capabilities.json",
-        "sha256": "8d71cc25a32477e60da47bb23aeda07f5e42978968a34a912e208c2cd03c4883",
+        "sha256": "222bbbd6f26ec7515ae90eb73c1068faa7b90cbc901ef152c5753eea71338875",
         "bytes": 26286,
         "mode": "0644"
       },
