@@ -246,7 +246,10 @@ test("E-05b: the writer refuses a new complete /2 plan with open, no or unevalua
       "evaluator-not-passing",
     ],
   ]) {
-    assert.deepEqual(validatePlanArtifact(value), { valid: true, errors: [] }, name);
+    // FU-092: the validator also refuses open or empty work from the cutoff on;
+    // only the writer and the closing path judge the receipt.
+    const refusedByValidator = ["open", "empty"].includes(name);
+    assert.equal(validatePlanArtifact(value).valid, !refusedByValidator, name);
     const path = await planPath(t, name);
     await assert.rejects(() => writePlanArtifact(path, value), { code }, name);
     await assert.rejects(() => readPlanArtifact(path), { code: "ENOENT" }, name);
@@ -276,4 +279,63 @@ test("W12: malformed tasks are reported by the validator, not thrown", () => {
       assert.equal(result.valid, false, JSON.stringify(tasks));
       assert.ok(result.errors.some((error) => error.startsWith("/tasks")));
     }
+});
+
+function journaledAt(value, timestamp) {
+  const next = structuredClone(value);
+  next.journal[0].timestamp = timestamp;
+  return next;
+}
+
+test("FU-092: a complete /2 plan with open or no tasks is invalid from the cutoff on", () => {
+  for (const tasks of [[task(1), task(2, "pending")], [task(1, "blocked")], []]) {
+    for (const timestamp of ["2026-10-01T00:00:00Z", AT]) {
+      const result = validatePlanArtifact(journaledAt(bornComplete(tasks), timestamp));
+      assert.equal(result.valid, false, `${timestamp} ${JSON.stringify(tasks)}`);
+      assert.ok(result.errors.some((error) => error.startsWith("/tasks")));
+    }
+    assert.deepEqual(
+      validatePlanArtifact(journaledAt(bornComplete(tasks), "2026-09-30T23:59:59Z")),
+      { valid: true, errors: [] },
+      JSON.stringify(tasks),
+    );
+  }
+  assert.deepEqual(validatePlanArtifact(bornComplete([task(1)])), { valid: true, errors: [] });
+});
+test("FU-092: a receipt does not survive a change to the task list", () => {
+  const value = plan();
+  const receipt = createEvaluatorReceipt(value);
+  const changed = structuredClone(value);
+  changed.tasks[0].acceptanceSignal = "`node --test other.mjs` passes (exit 0)";
+  assert.throws(() => closePlan(changed, { receipt }), { code: "evaluator-receipt-mismatch" });
+  const added = structuredClone(value);
+  added.tasks.push(task(2));
+  assert.throws(() => closePlan(added, { receipt }), { code: "evaluator-receipt-mismatch" });
+
+  // A journaled receipt is no different: the cursor may move, the tasks may not.
+  const journaled = appendPlanJournal(value, {
+    timestamp: AT,
+    cycle: 0,
+    transition: "NOT_STARTED -> VERIFY",
+    evidence: "verified",
+    nextState: "VERIFY",
+    receipt,
+  });
+  journaled.tasks[0].acceptanceSignal = changed.tasks[0].acceptanceSignal;
+  assert.throws(() => closePlan(journaled), { code: "evaluator-receipt-mismatch" });
+});
+
+test("FU-092: a receipt issued without a task digest is still accepted", () => {
+  const value = plan();
+  const { receiptDigest: _old, ...body } = createEvaluatorReceipt(value);
+  delete body.inputs.tasksDigest;
+  const receipt = { ...body, receiptDigest: digest(body) };
+  assert.equal(closePlan(value, { receipt, timestamp: AT }).status, "complete");
+});
+
+test("FU-092: clearing spike candidates on close keeps the receipt bound", async (t) => {
+  const value = plan({ tasks: [task(1, "completed", { spikeCandidate: "probe the writer" })] });
+  const closed = closePlan(value, { receipt: createEvaluatorReceipt(value), timestamp: AT });
+  assert.equal(closed.tasks[0].spikeCandidate, "none");
+  await writePlanArtifact(await planPath(t, "spiked"), closed);
 });
