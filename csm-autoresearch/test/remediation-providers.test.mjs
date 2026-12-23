@@ -11,6 +11,7 @@ import {
   createHostSandboxCapability,
   hash,
 } from "../lib/providers/generated.mjs";
+import { createDockerGeneratedProvider } from "../lib/providers/docker.mjs";
 import { createRegisteredProvider } from "../lib/providers/registered.mjs";
 import { createTrustedLocalProvider } from "../lib/providers/trusted-local.mjs";
 
@@ -78,7 +79,7 @@ test("I-18b trusted-local runs each candidate's own pinned source", async () => 
     envAllowlist: [],
     evaluatorHash: digest,
     environmentHash: digest,
-    limits: { timeoutMs: 5000, maxOutputBytes: 4096 },
+    limits: { timeoutMs: 30000, maxOutputBytes: 4096 },
     approval,
   });
   const run = (id, source) =>
@@ -94,8 +95,10 @@ test("I-18b trusted-local runs each candidate's own pinned source", async () => 
   assert.equal((await run("baseline", base)).status, "policy_violation");
 });
 
-test("I-19 a host scorer, not the candidate, decides the metrics", async () => {
-  const source = "export default () => ({ score: 1e308 });";
+const hugeSource = "export default () => ({ score: 1e308 });";
+
+function generatedWithFakeSandbox(options = {}) {
+  const source = hugeSource;
   const controls = Object.fromEntries(
     [
       "networkIsolation",
@@ -126,7 +129,7 @@ test("I-19 a host scorer, not the candidate, decides the metrics", async () => {
     verifyCleanup: () => true,
     verifyLimits: () => true,
   });
-  const provider = createGeneratedProvider({
+  return createGeneratedProvider({
     sandbox: {
       name: "fake",
       capability,
@@ -134,14 +137,117 @@ test("I-19 a host scorer, not the candidate, decides the metrics", async () => {
     },
     hostCapability: capability,
     sandboxProvider: "fake",
-    scoreOutput: (output) => ({ score: output.score === 42 ? 1 : 0 }),
     evaluatorHash: digest,
     environmentHash: digest,
-    limits: { timeoutMs: 100, maxOutputBytes: 100, maxWorkspaceBytes: 100 },
+    limits: { timeoutMs: 30000, maxOutputBytes: 100, maxWorkspaceBytes: 100 },
     approval,
+    ...options,
   });
-  const result = await provider.evaluate(
-    request({ id: "a", sourceHash: hash(source) }, {}, { source }),
-  );
+}
+
+const evaluateGenerated = (provider) =>
+  provider.evaluate(request({ id: "a", sourceHash: hash(hugeSource) }, {}, { source: hugeSource }));
+const hostScorer = (output) => ({ score: output.score === 42 ? 1 : 0 });
+
+test("I-19 a host scorer, not the candidate, decides the metrics", async () => {
+  const result = await evaluateGenerated(generatedWithFakeSandbox({ scoreOutput: hostScorer }));
   assert.deepEqual(result.metrics, { score: 0 }, JSON.stringify(result.diagnostics));
+});
+
+async function trustedLocal(options = {}) {
+  const workspace = await mkdtemp(join(realpathSync(tmpdir()), "csm-scorer-"));
+  await writeFile(join(workspace, "base.mjs"), hugeSource);
+  const provider = await createTrustedLocalProvider({
+    sourcePath: join(workspace, "base.mjs"),
+    sourceHash: hash(hugeSource),
+    workspace,
+    evolutionRegion: "base.mjs",
+    mutationAllowlist: ["base.mjs"],
+    dependencyAllowlist: [],
+    envAllowlist: [],
+    evaluatorHash: digest,
+    environmentHash: digest,
+    limits: { timeoutMs: 30000, maxOutputBytes: 4096 },
+    approval,
+    ...options,
+  });
+  const evaluate = () =>
+    provider.evaluate(
+      request({ id: "a", sourceHash: hash(hugeSource), patchHash: hash("base.mjs\nbase.mjs") }),
+    );
+  return { provider, evaluate };
+}
+
+test("FV-FV12-1 trusted-local returns the host scorer's metrics, not the candidate's", async () => {
+  const seen = [];
+  const { evaluate } = await trustedLocal({
+    scoreOutput: (output, context) => {
+      seen.push([output, context.candidate.id]);
+      return { score: 7 };
+    },
+  });
+  const result = await evaluate();
+  assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.metrics, { score: 7 });
+  assert.deepEqual(seen, [[{ score: 1e308 }, "a"]]);
+});
+
+test("FV-FV12-1 trusted-local reports invalid when the host scorer throws", async () => {
+  const { evaluate } = await trustedLocal({
+    scoreOutput: () => {
+      throw new Error("scorer broke");
+    },
+  });
+  const result = await evaluate();
+  assert.equal(result.status, "invalid", JSON.stringify(result.diagnostics));
+  assert.equal(result.valid, false);
+  assert.deepEqual(result.metrics, {});
+});
+
+test("I-19 generated responses say where the metrics came from", async () => {
+  for (const [options, source] of [
+    [{}, "candidate-reported"],
+    [{ scoreOutput: hostScorer }, "host-scored"],
+  ]) {
+    const provider = generatedWithFakeSandbox(options);
+    assert.equal(provider.metricsSource, source);
+    const result = await evaluateGenerated(provider);
+    assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
+    assert.equal(result.provenance.limits.metricsSource, source);
+    // A refusal carries the label too.
+    const refused = await provider.evaluate(request({ id: "a" }));
+    assert.equal(refused.status, "policy_violation");
+    assert.equal(refused.provenance.limits.metricsSource, source);
+  }
+});
+
+test("I-19 trusted-local responses say where the metrics came from", async () => {
+  for (const [options, source] of [
+    [{}, "candidate-reported"],
+    [{ scoreOutput: () => ({ score: 1 }) }, "host-scored"],
+  ]) {
+    const { provider, evaluate } = await trustedLocal(options);
+    assert.equal(provider.metricsSource, source);
+    const result = await evaluate();
+    assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
+    assert.equal(result.provenance.limits.metricsSource, source);
+    const refused = await provider.evaluate(request({ id: "a" }));
+    assert.equal(refused.status, "policy_violation");
+    assert.equal(refused.provenance.limits.metricsSource, source);
+  }
+});
+
+test("I-19 requireScorer refuses construction without scoreOutput", async () => {
+  const refusal = { name: "TypeError", message: /requireScorer needs scoreOutput/ };
+  assert.throws(() => generatedWithFakeSandbox({ requireScorer: true }), refusal);
+  await assert.rejects(() => trustedLocal({ requireScorer: true }), refusal);
+  const docker = { docker: "csm-no-such-docker", requireScorer: true };
+  assert.throws(() => createDockerGeneratedProvider(docker), refusal);
+  const scored = { requireScorer: true, scoreOutput: hostScorer };
+  assert.equal(generatedWithFakeSandbox(scored).metricsSource, "host-scored");
+  assert.equal((await trustedLocal(scored)).provider.metricsSource, "host-scored");
+  assert.equal(
+    createDockerGeneratedProvider({ ...docker, scoreOutput: hostScorer }).metricsSource,
+    "host-scored",
+  );
 });

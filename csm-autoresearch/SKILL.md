@@ -32,6 +32,12 @@ trusted-local provider: its return value is then output that the host scores.
 Without it, and always for registered callables, the return value is read as the
 metrics, so treat those metrics as candidate-reported.
 
+Every response from the generated and trusted-local providers says which applies
+in `provenance.limits.metricsSource` (`host-scored` or `candidate-reported`), and
+the provider exposes the same value as `metricsSource`. Their `requireScorer`
+option (default `false`, also accepted by `createDockerGeneratedProvider`) refuses
+construction without `scoreOutput`.
+
 ## Interface
 
 - Consumes: an explicit run contract, one declared callable or evolution region,
@@ -99,6 +105,7 @@ The three source modes are intentionally different:
 Require the run contract, target, metric, mutation boundary, validation partition, and bounded budget.
 `budget.timeoutMs` is the time available for trials: no new trial starts once it
 is spent, and each evaluation is bounded by the execution limits.
+`budget.timeoutMs` covers the whole run across resumes; time spent on a trial that was cut off before anything was recorded for it (for example a killed process) is not counted.
 `budget.maxCost` is refused because no evaluator reports cost. The mutation
 boundary is checked against the `changedPaths`, `paths`, `changedBytes` and
 `diff` that a candidate declares.
@@ -140,6 +147,10 @@ extension, activated only by the policy. `APPROVAL -> (PROMOTE | ROLLBACK | STOP
 is human-mediated. `BLOCKED` is terminal for missing sandbox, open `DEF-EVAL`,
 invalid contracts, or policy violations; it cannot be retried by changing the
 status alone.
+
+`promote()` compares the approved content hash with the candidate's content only when the caller passes `hashContent`; without it the hash is caller-declared.
+`hashContent` is called with the normalised candidate that apply receives, may
+be async, and its result must equal `approval.contentHash`.
 
 ## Artifact Contracts
 

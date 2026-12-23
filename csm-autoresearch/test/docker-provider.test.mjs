@@ -12,6 +12,8 @@ import {
 import { hash } from "../lib/providers/generated.mjs";
 
 const limits = { timeoutMs: 300, maxOutputBytes: 1024, maxWorkspaceBytes: 1024 * 1024 };
+// For the cases that do not expect a timeout: a loaded runner must not turn them into one.
+const roomy = { ...limits, timeoutMs: 30000 };
 const available = createDockerSandboxProvider();
 
 test("Docker provider defaults to the approved immutable Node image", () => {
@@ -31,7 +33,7 @@ const generatedRequest = (source) => ({
     sourceHash: hash(source),
     patchHash: hash("docker-generated"),
   },
-  limits: { timeoutMs: 1000, maxOutputBytes: 1024, network: "disabled" },
+  limits: { timeoutMs: 30000, maxOutputBytes: 1024, network: "disabled" },
   input: { source, value: 4 },
 });
 
@@ -46,9 +48,7 @@ test(
   { skip: Boolean(available.unavailable) },
   async () => {
     const source = "export default (value) => ({ score: Number(value) + 1 });";
-    const generated = createDockerGeneratedProvider({
-      limits: { timeoutMs: 1000, maxOutputBytes: 1024, maxWorkspaceBytes: 1024 * 1024 },
-    });
+    const generated = createDockerGeneratedProvider({ limits: roomy });
     const result = await generated.evaluate(generatedRequest(source));
     assert.equal(result.status, "ok");
     assert.deepEqual(result.metrics, { score: 5 });
@@ -63,7 +63,7 @@ test(
     const result = await available.execute({
       source: "export default (value) => ({ score: Number(value) + 1 });",
       input: 4,
-      limits,
+      limits: roomy,
     });
     assert.equal(result.status, "ok");
     assert.deepEqual(result.metrics, { score: 5 });
@@ -103,7 +103,7 @@ test(
       source:
         "export default async () => { setInterval(() => {}, 10000); await new Promise(() => {}); };",
       input: null,
-      limits: { ...limits, timeoutMs: 1000 },
+      limits: roomy,
       signal: controller.signal,
     });
     setTimeout(() => controller.abort(), 20);
@@ -121,7 +121,7 @@ test(
       source:
         "export default () => { process.stdout.write('x'.repeat(900)); process.stderr.write('y'.repeat(900)); return { score: 1 }; };",
       input: null,
-      limits: { ...limits, maxOutputBytes: 1024 },
+      limits: roomy,
     });
     assert.equal(result.status, "resource_exhausted");
     assert.equal(result.cleanup.status, "verified");

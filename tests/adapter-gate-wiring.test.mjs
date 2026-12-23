@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -172,6 +182,40 @@ test("required wrappers retain child status and bounded diagnostics", async () =
   assert.match(helper, /result\.code/);
   assert.match(helper, /MAX_DIAGNOSTIC_BYTES/);
   assert.match(helper, /finally/);
+});
+
+const stubSuite = (options) =>
+  `import test from "node:test";\ntest("stub", ${options}, () => {});\n`;
+
+test("FU-084: the required generated-sandbox gate runs the Docker tests and fails on a skip", async () => {
+  // Run the real helper against stub suites, so no Docker is needed.
+  const dir = await mkdtemp(join(tmpdir(), "adapter-sandbox-gate-"));
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const gate = async (dockerTest) => {
+    await writeFile(join(dir, "csm-autoresearch/test/docker-provider.test.mjs"), dockerTest);
+    return spawnSync(
+      process.execPath,
+      [join(root, "scripts/adapter-required-tests.mjs"), "--generated-sandbox-required"],
+      { cwd: dir, env, encoding: "utf8" },
+    );
+  };
+  try {
+    await mkdir(join(dir, "csm-autoresearch/scripts"), { recursive: true });
+    await mkdir(join(dir, "csm-autoresearch/test"));
+    await writeFile(
+      join(dir, "csm-autoresearch/scripts/probe-sandbox.mjs"),
+      'console.log(JSON.stringify({status:"available",verified:true,execution:{status:"ok"}}));\n',
+    );
+    await writeFile(join(dir, "csm-autoresearch/test/generated-sandbox.test.mjs"), stubSuite("{}"));
+    const passing = await gate(stubSuite("{}"));
+    assert.equal(passing.status, 0, passing.stderr);
+    const skipping = await gate(stubSuite("{ skip: true }"));
+    assert.equal(skipping.status, 1, skipping.stdout);
+    assert.match(skipping.stderr, /complete passing, zero-skip/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("diagnostic redaction covers URL, escaped JSON, multiline, and credential variants", () => {

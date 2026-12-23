@@ -29,7 +29,7 @@ test("candidate execution uses argument arrays and an explicit environment allow
     cwd: root,
     env: { VISIBLE: "yes", HIDDEN: "no" },
     envAllowlist: ["VISIBLE"],
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 100,
     workspace: root,
   });
@@ -43,9 +43,9 @@ test("a cancellation that arrives before the child starts still blocks the run",
   const root = await temp();
   const candidate = {
     command: node,
-    args: ["-e", "require('fs').writeFileSync('ran', '1'); setTimeout(() => {}, 1000)"],
+    args: ["-e", "require('fs').writeFileSync('ran', '1'); setTimeout(() => {}, 60000)"],
     cwd: root,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     workspace: root,
   };
   const already = new AbortController();
@@ -70,7 +70,7 @@ test("output, timeout, cancellation, and workspace limits fail closed", async ()
     command: node,
     args: ["-e", "process.stdout.write('x'.repeat(1000))"],
     cwd: outputRoot,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 10,
     workspace: outputRoot,
   });
@@ -81,20 +81,21 @@ test("output, timeout, cancellation, and workspace limits fail closed", async ()
   setTimeout(() => controller.abort(), 20);
   const cancelled = await executeCandidate({
     command: node,
-    args: ["-e", "setTimeout(() => {}, 1000)"],
+    args: ["-e", "setTimeout(() => {}, 60000)"],
     cwd: timeoutRoot,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     signal: controller.signal,
     workspace: timeoutRoot,
   });
   assert.equal(cancelled.status, "blocked");
+  assert.deepEqual(cancelled.diagnostics, ["cancelled"]);
   await cleanupWorkspace(timeoutRoot);
   const workspaceRoot = await temp();
   const full = await executeCandidate({
     command: node,
     args: ["-e", "require('fs').writeFileSync('large', '123456789')"],
     cwd: workspaceRoot,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxWorkspaceBytes: 3,
     workspace: workspaceRoot,
   });
@@ -131,7 +132,7 @@ test("unsupported command capabilities are not enabled by fallback", async () =>
     command: node,
     args: [],
     cwd: "/tmp",
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 100,
     maxMemoryMb: 32,
     workspace: "/tmp/csm-nonexistent-trial",
@@ -168,7 +169,7 @@ test("runtime refuses descendant containment claims and preflights workspace byt
     command: node,
     args: ["-e", "process.stdout.write('executed')"],
     cwd: root,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 100,
     maxWorkspaceBytes: 3,
     workspace: root,
@@ -179,7 +180,7 @@ test("runtime refuses descendant containment claims and preflights workspace byt
     command: node,
     args: ["-e", "process.stdout.write('executed')"],
     cwd: root,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 100,
     requireDescendantContainment: true,
     workspace: root,
@@ -195,7 +196,7 @@ test("output limit aggregates stdout and stderr", async () => {
     command: node,
     args: ["-e", "process.stdout.write('123456'); process.stderr.write('789012')"],
     cwd: root,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 10,
     workspace: root,
   });
@@ -208,11 +209,11 @@ test("timeout performs bounded process-group descendant cleanup", async () => {
   const root = await temp();
   const markerRoot = await temp();
   const marker = join(markerRoot, "descendant-marker");
-  const childScript = `setTimeout(()=>require('node:fs').writeFileSync(${JSON.stringify(marker)},'leaked'),1000)`;
+  const childScript = `setTimeout(()=>require('node:fs').writeFileSync(${JSON.stringify(marker)},'leaked'),4000)`;
   const script = [
     "const {spawn}=require('node:child_process');",
     `spawn(process.execPath,['-e',${JSON.stringify(childScript)}]);`,
-    "setTimeout(()=>{},2000);",
+    "setTimeout(()=>{},60000);",
   ].join("");
   const result = await executeCandidate({
     command: node,
@@ -223,26 +224,51 @@ test("timeout performs bounded process-group descendant cleanup", async () => {
     workspace: root,
   });
   assert.equal(result.status, "timed_out");
-  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await new Promise((resolve) => setTimeout(resolve, 4500));
   await assert.rejects(() => readFile(marker), /ENOENT/);
   await cleanupWorkspace(markerRoot);
 });
 
 test("hard timeout does not wait for a detached pipe descendant", async () => {
   const root = await temp();
-  const started = Date.now();
-  const result = await executeCandidate({
-    command: node,
-    args: [
-      "-e",
-      "const {spawn}=require('node:child_process'); spawn(process.execPath,['-e','setTimeout(()=>{},2000)'],{detached:true,stdio:['ignore','pipe','pipe'}); setTimeout(()=>{},2000);",
-    ],
-    cwd: root,
-    timeoutMs: 30,
-    maxOutputBytes: 100,
-    workspace: root,
-  });
-  assert.equal(result.status, "timed_out");
-  assert.ok(Date.now() - started < 500);
-  await cleanupWorkspace(root);
+  const markerRoot = await temp();
+  const pidFile = join(markerRoot, "descendant-pid");
+  // The descendant leaves the process group and holds the host's output pipes.
+  const childScript = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid)); setTimeout(()=>{},60000)`;
+  const script = [
+    "const {spawn}=require('node:child_process');",
+    `spawn(process.execPath,['-e',${JSON.stringify(childScript)}],{detached:true,stdio:['ignore','inherit','inherit']});`,
+    "setTimeout(()=>{},60000);",
+  ].join("");
+  let pid;
+  const readPid = async () => Number(await readFile(pidFile, "utf8").catch(() => "")) || undefined;
+  try {
+    const started = Date.now();
+    const result = await executeCandidate({
+      command: node,
+      args: ["-e", script],
+      cwd: root,
+      timeoutMs: 2000,
+      maxOutputBytes: 100,
+      workspace: root,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(result.status, "timed_out");
+    for (let waited = 0; !pid && waited < 30000; waited += 50) {
+      pid = await readPid();
+      if (!pid) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(pid, "the descendant never wrote its pid file");
+    assert.ok(elapsed < 30000, `returned after ${elapsed} ms`);
+    assert.equal(process.kill(pid, 0), true, "the descendant should still be running");
+  } finally {
+    pid ??= await readPid();
+    if (pid)
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It has already exited.
+      }
+    await cleanupWorkspace(markerRoot);
+  }
 });

@@ -167,6 +167,7 @@ async function runRequiredGeneratedSandbox() {
   const tests = await runChild("--test", [
     "--test-concurrency=1",
     "csm-autoresearch/test/generated-sandbox.test.mjs",
+    "csm-autoresearch/test/docker-provider.test.mjs",
   ]);
   if (tests.code !== 0) {
     reportRequiredFailure(

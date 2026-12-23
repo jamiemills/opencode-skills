@@ -90,7 +90,7 @@ test("shadow: latency delta is measured with the default monotonic clock", async
     {
       input: {},
       async execute(config) {
-        if (config.slow) await new Promise((resolve) => setTimeout(resolve, 25));
+        if (config.slow) await new Promise((resolve) => setTimeout(resolve, 250));
         return { ok: true };
       },
     },

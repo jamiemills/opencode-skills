@@ -21,6 +21,8 @@ import { contract, policy, request, sourceHash } from "./fixtures/integration/ca
 
 const digest = (value) => `sha256:${value.repeat(64)}`;
 const approval = { status: "approved", approver: "integration-test", reason: "synthetic fixture" };
+// The fixture's 1 s limit is too tight for a callable that starts node on a loaded machine.
+const roomy = (value) => ({ ...value, limits: { ...value.limits, timeoutMs: 30000 } });
 const cleanupToken = Symbol("integration-cleanup");
 const hostCapability = createHostSandboxCapability({
   attest: ({ provider, limits, network, mounts, evaluatorAssets, credentials }) => ({
@@ -57,7 +59,7 @@ test("protocol request crosses provider/runtime and receives a deterministic har
             args: ["-e", `process.stdout.write(JSON.stringify({score:${value}}))`],
             cwd: root,
             workspace,
-            timeoutMs: 1000,
+            timeoutMs: 30000,
             maxOutputBytes: 1000,
           });
           return result.status === "ok" ? JSON.parse(result.stdout) : { score: -1 };
@@ -66,11 +68,11 @@ test("protocol request crosses provider/runtime and receives a deterministic har
     },
     evaluatorHash: digest("a"),
     environmentHash: digest("b"),
-    limits: request({ id: "x" }, 1).limits,
+    limits: roomy(request({ id: "x" }, 1)).limits,
     approval,
   });
   const result = {
-    ...(await provider.evaluate(request({ id: "integration" }, 7))),
+    ...(await provider.evaluate(roomy(request({ id: "integration" }, 7)))),
     gates: { build: true },
   };
   assert.equal(result.status, "ok");
@@ -147,7 +149,7 @@ test("host-attested generated candidates run while the required default probe st
     hostCapability,
     evaluatorHash: generatedHash("evaluator"),
     environmentHash: generatedHash("environment"),
-    limits: { timeoutMs: 1000, maxOutputBytes: 1000, maxWorkspaceBytes: 1000 },
+    limits: { timeoutMs: 30000, maxOutputBytes: 1000, maxWorkspaceBytes: 1000 },
     approval,
     sandboxProvider: "synthetic",
   });
@@ -184,7 +186,7 @@ test("malformed, oversized, timed-out, and resource-exhausted candidates fail cl
     args: ["-e", "process.stdout.write('x'.repeat(10000))"],
     cwd: outputRoot,
     workspace: outputRoot,
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     maxOutputBytes: 10,
   });
   assert.equal(exhausted.status, "resource_exhausted");

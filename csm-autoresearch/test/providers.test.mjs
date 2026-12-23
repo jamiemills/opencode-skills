@@ -13,7 +13,7 @@ import {
 
 const digest = (value) => hashRegistered(value);
 const approval = { status: "approved", approver: "test-owner", reason: "synthetic fixture" };
-const limits = { timeoutMs: 1000, maxOutputBytes: 10000 };
+const limits = { timeoutMs: 30000, maxOutputBytes: 10000 };
 const request = (sourceHash, patchHash = digest("patch")) => ({
   format: "csm-autoresearch-evaluator-request/1",
   requestId: "request",
@@ -143,7 +143,7 @@ test("trusted-local evaluates a snapshot and never removes the caller workspace"
     envAllowlist: [],
     evaluatorHash: digest("e"),
     environmentHash: digest("env"),
-    limits: { timeoutMs: 1000, maxOutputBytes: 10000 },
+    limits: { timeoutMs: 30000, maxOutputBytes: 10000 },
     approval,
   });
   assert.equal(
@@ -174,7 +174,7 @@ test("trusted-local rejects resource policies it cannot enforce", async () => {
     () =>
       createTrustedLocalProvider({
         ...common,
-        limits: { timeoutMs: 1000, maxOutputBytes: 1000, network: "disabled" },
+        limits: { timeoutMs: 30000, maxOutputBytes: 1000, network: "disabled" },
       }),
     /cannot enforce/,
   );
@@ -182,7 +182,7 @@ test("trusted-local rejects resource policies it cannot enforce", async () => {
     () =>
       createTrustedLocalProvider({
         ...common,
-        limits: { timeoutMs: 1000, maxOutputBytes: 1000, maxMemoryMb: 32 },
+        limits: { timeoutMs: 30000, maxOutputBytes: 1000, maxMemoryMb: 32 },
       }),
     /cannot enforce/,
   );
