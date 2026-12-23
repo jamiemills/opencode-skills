@@ -66,8 +66,10 @@ const PINNED_RUNNER_WORKFLOW = "macos-portability.yml";
 // alone on its line, each job id alone on a line at two spaces, each job key at
 // four. A `jobs` map or a job written as a flow mapping, another indent or an
 // escaped key is refused, and so is a key not in these lists (`strategy`, for
-// one) until the list is extended on purpose. What follows a listed key on its
-// line is not held to a shape: a flow mapping or a flow list is accepted there.
+// one) until the list is extended on purpose. `shapeViolations` does not check
+// what follows a listed key other than `jobs` on its line, so `env: { A: b }`
+// and `steps: [{ run: "true" }]` pass it. What a `runs-on` line may hold is
+// decided in `runnerViolations`.
 const TOP_KEY = /^(?:name|on|permissions|env|concurrency|defaults|jobs):(?: |$)/;
 const JOB_ID = /^ {2}[A-Za-z_][\w-]*:\s*(?:#.*)?$/;
 const JOB_KEY =
@@ -171,6 +173,8 @@ test("X3-ORCH-3: the runner allowlist refuses each way a job can reach a self-ho
     "matrix expression": "    runs-on: ${{ matrix.os }}",
     "quoted key": '    "runs-on": self-hosted',
     "trailing comment": "    runs-on: self-hosted # ubuntu-24.04",
+    "flow list of a hosted image": "    runs-on: [ubuntu-24.04]",
+    "flow mapping": "    runs-on: { group: x }",
     "reusable workflow": "    uses: other/repo/.github/workflows/build.yml@main",
     // X4-ORCH-1: shapes that hide a runner selection from a line-by-line check.
     "flow-style job": 'jobs:\n  build: { uses: "other/repo/.github/workflows/build.yml@main" }\n',
@@ -209,7 +213,7 @@ test("X3-ORCH-3: the runner allowlist refuses each way a job can reach a self-ho
   for (const image of ["ubuntu-24.04", "ubuntu-latest", "macos-15", "windows-2025"]) {
     assert.deepEqual(runnerViolations("ci.yml", job(`    runs-on: ${image}`)), [], image);
   }
-  // X4-ORCH-1: a flow mapping or a flow list after a listed key is accepted.
+  // X4-ORCH-1: after these listed keys a flow mapping or a flow list is accepted.
   const flowValues = {
     "job env": job("    runs-on: ubuntu-24.04\n    env: { A: b }"),
     "top-level permissions": `permissions: { contents: read }\n${job("    runs-on: ubuntu-24.04")}`,
