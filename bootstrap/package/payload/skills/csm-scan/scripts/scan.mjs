@@ -148,12 +148,12 @@ async function resolveVersion() {
   return (await packageVersion()) ?? (await gitCommitHash()) ?? "csm-scan";
 }
 
-// F-075/F-051: --verbose writes an UNREDACTED, local-only trace (never stdout —
-// the sanitized stdout/stderr guards stay installed) via the registered
-// special-reader module; per-stage durations come from the phase() fan-out.
-// The trace file name is per-run unique (`.csm-scan-debug-<pid>-<time>.log`),
-// so concurrent runs write separate files. Git ignores it only where an ignore
-// file lists the name, as this repository's `.gitignore` does.
+// F-075/F-051: --verbose writes an UNREDACTED, local-only trace through the
+// registered special-reader module; per-stage durations come from the phase()
+// fan-out. The stdout/stderr guards stay installed. The trace file is named
+// `.csm-scan-debug-<pid>-<time>-<counter>.log`, with the time in base 36. Git
+// ignores it only where an ignore file lists the name, as this repository's
+// `.gitignore` does.
 async function main() {
   const rawStderrWrite = process.stderr.write.bind(process.stderr);
   const guard = installSanitizedStdio();

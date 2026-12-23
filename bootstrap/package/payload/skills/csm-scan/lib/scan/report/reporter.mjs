@@ -39,15 +39,17 @@ const URL_CREDENTIAL = /\bhttps?:\/\/[^\s/@:]+:[^\s/@]+@/gi;
 const OWNER_IDENTITY = /(^|[\s"'])@[A-Za-z0-9][A-Za-z0-9_-]{1,38}\b/g;
 const COMMIT_SUBJECT = /^(?:commit subject|subject):\s*\S/gi;
 
-// Redactions run in a fixed order; each returns the literal replacement so a
-// match is never re-processed into another sensitive form.
+// The patterns of `REDACTIONS` are applied in order; each returns a literal
+// replacement. See SKILL.md,
+// "What span redaction hides, and what it does not".
 const REDACTIONS = Object.freeze([
   (text) => text.replace(URL_CREDENTIAL, REDACTED),
   (text) => text.replace(EMAIL, REDACTED),
   (text) => text.replace(SECRET, REDACTED),
   // F-025: span redaction for the deep scanner's token families (JWT, Slack,
-  // Stripe, NPM, GitHub, AWS, ...) — a family the scanner detects must never
-  // survive into the report. Each family's full token span is replaced.
+  // Stripe, NPM, GitHub, AWS, ...), one replacement per match of
+  // `SECRET_TOKEN_FAMILIES`. See SKILL.md,
+  // "What span redaction hides, and what it does not".
   ...SECRET_TOKEN_FAMILIES.map(
     ({ re }) =>
       (text) =>
@@ -77,12 +79,12 @@ export function sanitizeText(value) {
 }
 
 // Scoped package references (`@scope/pkg`, `@scope/pkg@spec`, and bare scope
-// labels like `@typescript-eslint`) are legitimate structured content:
-// unqualified, the OWNER_IDENTITY redaction collapses them to `[redacted]`.
-// Structured-field sanitization masks those spans, runs the full free-text
-// sanitizer over the remainder, restores the spans, then re-runs the
-// secret-shaped redactions over the restored text so a token hidden inside a
-// masked span (e.g. `@evil/ghp_...`) is still redacted.
+// labels like `@typescript-eslint`) are legitimate structured content, which the
+// OWNER_IDENTITY pattern also matches. `sanitizeStructuredText` masks those spans,
+// calls `sanitizeText` on the remainder, restores the spans, then calls the
+// secret-shaped redactions on the restored text, masked spans (e.g.
+// `@evil/ghp_...`) included. See SKILL.md,
+// "What span redaction hides, and what it does not".
 const SCOPED_PACKAGE_NAME = /@[A-Za-z0-9][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9][A-Za-z0-9._~-]*)?/g;
 const SCOPED_NAME_PLACEHOLDER = /\u0000(\d+)\u0000/g;
 
@@ -142,8 +144,8 @@ function guardWrite(stream, sanitize) {
 }
 
 /**
- * Wrap `process.stdout.write` and `process.stderr.write` so every write is
- * privacy-sanitized. Returns a `restore()` function. Idempotent per stream.
+ * Wrap `process.stdout.write` and `process.stderr.write` so that their text goes
+ * through `sanitize`. Returns a `restore()` function.
  */
 export function installSanitizedStdio({
   out = process.stdout,
@@ -170,8 +172,8 @@ export function installSanitizedStdio({
 }
 
 /**
- * Create a privacy-safe diagnostic reporter bound to the given streams.
- * Every method writes a single sanitized line; `error` writes to stderr.
+ * Create a diagnostic reporter bound to the given streams. Each method passes one
+ * line through `sanitize` and writes it; `error` writes to stderr.
  */
 export function createReporter({
   out = process.stdout,

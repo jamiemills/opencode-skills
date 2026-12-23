@@ -420,9 +420,8 @@ function assertAllDimensionsPresent(deep) {
   }
 }
 
-// The new-dimension models run the full field policy (assertPrivacySafe). The
-// ten legacy dimension models run the F-026 value-level allowlist policy
-// (assertLegacyPrivacySafe) — every dimension is now gated before the write.
+// The new-dimension models are checked with assertPrivacySafe. The ten legacy
+// dimension models are checked with assertLegacyPrivacySafe (F-026).
 const PRIVACY_ENFORCED_DIMENSIONS = Object.freeze([
   "api",
   "data",
@@ -438,10 +437,9 @@ const PRIVACY_ENFORCED_DIMENSIONS = Object.freeze([
 // aborting the whole multi-repo pipeline after all other work completed.
 const DEGRADEABLE_DIMENSIONS = Object.freeze([...PRIVACY_ENFORCED_DIMENSIONS, "architecture"]);
 
-// The models are bounded by their scanners and the synthesis caps, both far
-// above the gate's default budget: a large clean repository must not be
-// reported as a privacy leak. Only the size budget differs; every string is
-// still checked, and its length is capped because the patterns are quadratic.
+// The models are bounded by their scanners and the synthesis caps, both far above
+// the gate's default budget, so a larger size budget is passed here. The other
+// limits are the gate's; the string length cap bounds the cost of the patterns.
 const MODEL_PRIVACY_LIMITS = Object.freeze({
   maxArray: 100_000,
   maxNodes: 2_000_000,
@@ -450,13 +448,10 @@ const MODEL_PRIVACY_LIMITS = Object.freeze({
 });
 
 /**
- * Fail-before-write privacy gate over an assembled `findings` envelope. The six
- * new-dimension models are T206 privacy-enforced at scan time; this validator
- * re-checks them plus the global cross-repository snapshot so a privacy leak
- * aborts before the sole write. F-026: the ten legacy dimension models are no
- * longer grandfathered — they pass a structural value-level check
- * (assertLegacyPrivacySafe) with an explicit allowlist so a legacy-scanner leak
- * can no longer ride on a sanitizer gap alone.
+ * Privacy check over an assembled `findings` envelope, run before the write. The
+ * six new-dimension models and the global cross-repository snapshot are checked
+ * with assertPrivacySafe; the ten legacy dimension models with
+ * assertLegacyPrivacySafe (F-026). A rejection throws.
  * @param {object} findings - `{ generated, repos, global }`.
  */
 export function assertFindingsPrivacy(findings) {
@@ -828,10 +823,9 @@ function collectProviderEvidence({ matches, pluginRegistry, catalogResults }) {
     unique.sort((left, right) =>
       compareAscii(providerObservationSortKey(left), providerObservationSortKey(right)),
     );
-    // Privacy-safe: a record that trips the shared privacy gate is dropped
-    // rather than leaking or aborting the scan. A plugin observation that
-    // cannot be attributed to a non-generic provider is also dropped (it must
-    // never masquerade as generic evidence).
+    // Calls `assertPrivacySafe` on each record and leaves out those for which it
+    // throws. A plugin observation attributed to the generic provider is left out
+    // too, so that it does not pass as generic evidence.
     normalized.set(
       dimension,
       unique
@@ -1016,7 +1010,7 @@ function compositeRenderer(renderRegistry, globalRenderer) {
  *     the repository and the resulting plugin/generic observations are merged
  *     into provider-dimension findings before enrich/validate/render.
  *   - `sink`: default `writeNORMS`; the composite renderer is passed through.
- *   - `reporter`: optional privacy-safe reporter for progress/diagnostics.
+ *   - `reporter`: optional reporter for progress/diagnostics.
  *   - `maxRetries`: retries of dimensions below the coverage threshold
  *     (default `MAX_RETRIES`).
  * @returns {Promise<object>} `{ generated, repos, markdown, trace, semantic,
@@ -1063,9 +1057,9 @@ async function runScan({
   const broker = resolveBroker(commandRunner);
   const runner = runnerFlag(commandRunner);
   const plugins = pluginRegistry.length;
-  // T005 cutover: the production registry renders every dimension through the
-  // write-path privacy context so all escapeField surfaces (dep names+specs,
-  // import samples, workflow fields, package name/main) run the sanitizer.
+  // T005 cutover: the production registry renders each dimension with the
+  // write-path render context, whose hook the escapeField surfaces (dep
+  // names+specs, import samples, workflow fields, package name/main) call.
   const renderRegistry = createRenderRegistry({ context: WRITE_RENDER_CONTEXT });
   const globalRenderer = createCrossRepositoryRenderer();
 
@@ -1145,8 +1139,8 @@ async function runScan({
       });
     }
 
-    // F-05: redact host paths quoted by repository content instead of letting
-    // the fail-before-write gate abort the whole run.
+    // F-05: call `redactAbsolutePaths` on host paths quoted by repository content,
+    // before the check that runs ahead of the write.
     processed.repo.deep = processed.repo.deep.map((entry) =>
       PRIVACY_ENFORCED_DIMENSIONS.includes(entry.dimension)
         ? entry
@@ -1183,7 +1177,7 @@ async function runScan({
   );
   const findings = { generated, repos: repoResults, global };
 
-  // Fail-before-write: scanner models and the global snapshot must be privacy-safe.
+  // Call `assertFindingsPrivacy` before the write.
   assertFindingsPrivacy(findings);
 
   const expectedClaimCoverage = aggregateExpectedClaimCoverage(perRepoCoverage);

@@ -134,7 +134,7 @@ export function createNormsArtifact(
     global: redactArtifactValue(findings.global ?? null),
   };
   assertLegacyPrivacySafe(artifact);
-  // `privacy.status: "passed"` is only ever returned after this check.
+  // Calls the check above before `privacy.status` is returned.
   assertArtifactRedacted(artifact);
   artifact.artifactDigest = digest({ ...artifact, artifactDigest: null });
   return artifact;

@@ -31,8 +31,8 @@ const POSIX_DOUBLE_SLASH =
   /(?:^|[\s"'=(])\/\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%+-]+)*/;
 const WINDOWS_ABSOLUTE = /(?:^|[\s"'=(])[A-Za-z]:[\\/][^\s"'<>]*/;
 const UNC_PATH = /(?:^|[\s"'=(])(?:\\\\|\\\\\\\\)[^\\\s]+(?:\\|\\\\)[^\s"'<>]+/;
-// After `Authorization: <scheme>` every literal is a credential, however short;
-// only placeholders and the prose word "authentication" are exempt.
+// The `authorization` branch takes a literal of any length after the scheme; its
+// lookahead skips placeholders and the prose word "authentication".
 // A `*_token` name is tried only at its first possible start in a run of name
 // characters (the lookbehind). The earlier start matches whenever a later one
 // would, and ends at the same place, so no match is lost and `a-a-a-…` stays
@@ -143,8 +143,8 @@ export function assertPrivacySafe(value, limits) {
 // (`name`, `path`, `message`, `owner`, ...), label strings that look like
 // personal names ("Basic Auth URL"), bare scopes and scoped package names
 // (`@typescript-eslint`, `@scope/pkg`), emails embedded in repo-relative paths
-// (`docs/alice@example.test.md`), and secret shapes that later redactors
-// handle — so the full assertPrivacySafe gate is not run over them. This gate
+// (`docs/alice@example.test.md`), and secret-shaped text — so the full
+// assertPrivacySafe gate is not run over them. This gate
 // tests values with the four patterns of `legacySensitiveValue` and rejects a
 // match. Keys are not inspected, and values under underscore-prefixed keys are
 // skipped.
@@ -186,8 +186,9 @@ export function assertLegacyPrivacySafe(value) {
   return value;
 }
 
-// F-02: span redaction for the persisted NORMS.json artifact. Unlike the render
-// redactors it replaces spans; what it replaces is what `redactString` returns.
+// F-02: span redaction for the persisted NORMS.json artifact. It replaces spans;
+// what it replaces is what `redactString` returns. See SKILL.md,
+// "What span redaction hides, and what it does not".
 const global = (re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
 
 const ABSOLUTE_PATH_SPANS = Object.freeze(
@@ -238,8 +239,8 @@ const TOKEN_SPANS = Object.freeze([
 
 const SECRET_SPANS = Object.freeze([
   ...LEADING_SPANS,
-  // X-F-2: passwords given on a command line. Not token families: they are
-  // redacted, but too loose to report as findings. `mysql -p<password>` takes
+  // X-F-2: passwords given on a command line. Not token families: used by
+  // redaction, and too loose to report as findings. `mysql -p<password>` takes
   // no space (`-p dbname` prompts); quoted arguments and `\` line
   // continuations are stepped over. `-p3306:3306` is a container port mapping.
   [
@@ -261,7 +262,7 @@ const SECRET_SPANS = Object.freeze([
   ],
   SECRET_SPAN,
   // Header forms SECRET does not reach: escaped quotes, `headers["…"] =`,
-  // `set("…", "…")` and the ApiKey scheme. Redaction only, never the gate.
+  // `set("…", "…")` and the ApiKey scheme. Used by redaction.
   [
     /(authorization(?:\\{0,3}["'`])?(?:\]?\s*[:=]\s*(?:\\{0,3}["'`])?|(?<=["'`])\s*,\s*\\{0,3}["'`])(?:bearer|basic|token|apikey)\s+(?:\\{0,3}["'](?=[^\s"'`,;)+\\]))?)(?!<[^<>\n]{0,64}>|\$[A-Za-z_{(]|authentication(?![A-Za-z0-9_~+/=-]))[^\s"'`\\]+/gi,
     (_match, header) => `${header}[redacted]`,
@@ -312,9 +313,8 @@ const FLOOR_SPANS = Object.freeze([
 ]);
 
 // CO-14: the email span above passes over every `@<n>x.` domain; all but a
-// retina image are addresses. They are redacted only once the other spans have
-// settled, so that the command-line, assignment, URL and path spans first see,
-// and redact, the whole word around one.
+// retina image are addresses. This pattern is applied once the other spans have
+// settled, after the command-line, assignment, URL and path spans.
 const RETINA_LIKE_ADDRESS = new RegExp(
   String.raw`(?<![A-Za-z0-9._%+-])(?!git@[A-Za-z0-9.-]+:)[A-Za-z0-9._%+-]+@(?=\d+x\.)(?!${RETINA_IMAGE.source})[A-Za-z0-9.-]+\.[A-Za-z]{2,}`,
   "g",
@@ -733,8 +733,7 @@ function safeIdentifier(value, label) {
 }
 
 // In a package-name or rule-id position `@scope/name` is an npm name, not an
-// owner identity. It is projected percent-encoded, as in a purl, so that no
-// later privacy gate reads it as a handle.
+// owner identity. It is projected percent-encoded, as in a purl.
 function safeScopedIdentifier(value, label, grammar) {
   if (typeof value === "string" && grammar.test(value)) {
     return `%40${safeIdentifier(value.slice(1), label)}`;

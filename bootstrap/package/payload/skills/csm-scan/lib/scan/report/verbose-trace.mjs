@@ -2,9 +2,9 @@
 // debugging scan runs. Registered as a filesystem special reader in
 // test/baselines/expansion/capabilities.json — this trace write is
 // deliberate: redaction would destroy the diagnostic value, so it lives
-// here, outside the sanitized reporter boundary, writing ONLY to the trace
-// file (mode 0600, `.csm-scan-debug.log` next to --out, tmpdir fallback),
-// never to stdout or stderr.
+// here, outside the sanitized reporter boundary, writing its trace to a
+// file (mode 0600, `.csm-scan-debug-*.log` next to --out, tmpdir fallback)
+// and passing each reporter call on to the base reporter.
 import { createWriteStream, statSync } from "node:fs";
 import { openSync } from "node:fs";
 import { dirname, join } from "node:path";
