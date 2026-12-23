@@ -510,6 +510,8 @@ test("redaction time grows linearly on long hostile strings", async () => {
       ["", "://", 20_000, ["to", "ken=x@h"].join("")],
       ["", "a://u:/,", 20_000, ["to", "ken=x y@h"].join("")],
     );
+    // An empty value's quotes behind a trigger. Cheap per step, so long strings.
+    units.push([["to", "ken="].join(""), "\\", 100_000, "x"]);
     const took = async (prefix, unit, size, tail) => {
       const justification = `${prefix}${unit.repeat(Math.ceil(size / unit.length))}${tail}`;
       let best = Infinity;
@@ -1343,4 +1345,26 @@ test("R2-T1: a trigger inside a URL password leaves none of it, whatever follows
     (await traced({ justification: url })).justification,
     b("GET https://h.invalid/a?to~ken=[REDACTED]"),
   );
+});
+
+// R4-T1: the user part of one URL must not swallow the `://` of the next, so
+// every `://` before the cut is looked at.
+test("R4-T1: a trigger in the password of a later URL leaves none of it", async () => {
+  const rest = ['"ab,cd@h2', "'ab;cd@h2", "x y@h2", '{"a b@h2'];
+  const head = [
+    "x://h,y://u:§to~ken=",
+    "x://h;y://u:§to~ken=",
+    "x://h|y://u:§to~ken=",
+    "x://h}y://u:§to~ken=",
+    "x://h,y://§to~ken=",
+    "redis://cache1.invalid,redis://app:§to~ken=",
+    "x://h:1,y://u:§to~ken=",
+    "a://h1;b://h2|c://u:§to~ken=",
+    "a://h1:1}b+s.2://h2:2,C://u:§to~ken=",
+    "a://h/p,b://h,c://u:§to~ken=",
+    "a://u@h,b://h?q,c://u:§to~ken=",
+    "a://h,b://h#f;c://§to~ken=",
+    "1a://h,2b://u:§to~ken=",
+  ].map((name) => b(name));
+  await assertAbsent(head.flatMap((start) => rest.map((end) => start + end)));
 });

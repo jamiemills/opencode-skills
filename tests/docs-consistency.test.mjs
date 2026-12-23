@@ -531,6 +531,15 @@ test("G104/merge-condition: the shapes still written in clear are listed", () =>
       assert.ok(clear?.examples.includes(example), `${doc} must show ${shape}: ${example}`);
   }
   has(doc, /the rest of that field is replaced with \[REDACTED\]/);
+  // As `grep -c` counts it: the phrase stands whole on one line, once.
+  const phrase = "the rest of that field is replaced";
+  assert.equal(
+    read(doc)
+      .split("\n")
+      .filter((line) => line.includes(phrase)).length,
+    1,
+  );
+  assert.equal(read(doc).split(phrase).length, 2);
 });
 
 test("X-XREQ3-1: there is one redaction paragraph, with nothing lost", () => {
@@ -757,7 +766,7 @@ async function storedTraceLine(fields) {
 }
 // Whether each id's function hid the placeholder values, or left the last one.
 const judge = (output, values) => ({
-  hidden: values.every((value) => !sharesRun(output, value)),
+  hidden: values.length > 0 && values.every((value) => !sharesRun(output, value)),
   clear: values.length > 0 && output.includes(values.at(-1)),
 });
 const textOutcome = (redact) => (input, values) => judge(redact(input), values);
@@ -914,7 +923,9 @@ const REDACTION_SYMBOLS = {
       "NO_VALUE_RE",
       "URL_PASSWORD_RE",
       "URL_TOKEN_RE",
+      "USER_PART_RE",
       "beforeUserinfo",
+      "triggerEnd",
       "isSecretFlag",
       "isSecretName",
       "isCredentialName",

@@ -84,10 +84,12 @@ and `redact` in `scripts/lib/trace-log.mjs`, with `TRIGGERS`, `WORD`,
 `SEPARATOR`, `KEY_RE`, `PLAIN_KEY_WORDS`, `MAX_KEY_NAME`, `isPlainKeyName`,
 `FLAG_TOKEN`, `FLAG_RE`, `FLAG_ONLY_RE`, `WORD_RE`, `BARE_NAME_RE`,
 `VALUE_KEY_RE`, `CREDENTIAL_NAME_KEY_RE`, `NO_VALUE_RE`, `URL_PASSWORD_RE`,
-`URL_TOKEN_RE`, `beforeUserinfo`, `isSecretFlag`, `isSecretName`,
+`URL_TOKEN_RE`, `USER_PART_RE`, `beforeUserinfo`, `triggerEnd`, `isSecretFlag`, `isSecretName`,
 `isCredentialName` and `RECORD_FIELDS`: the text those rules select is replaced
 with `[REDACTED]`, and redaction changes no other text. In the examples,
-`<value>` stands for the secret.
+`<value>` stands for a run of 12 letters and digits, and
+`<16 letters and digits>` and the like give the length of one. In a hidden
+example no placeholder is left; in a clear one, the last placeholder is.
 
 In the first two lists each input is the text of a field.
 
@@ -190,6 +192,7 @@ Hidden, for example secret-named fields and header objects:
 - `{"key": "userPwd", "other": "<value>"}`
 - `["--token", "<value>"]`
 - `["X-API-Key", "<value>"]`
+- `{"secret": {"name": "<value>", "key": "Cookie"}}` a header object under a secret-named field
 
 <!-- /redaction-examples -->
 
@@ -209,9 +212,9 @@ Left in clear, for example:
 
 <!-- /redaction-examples -->
 
-After the first credential name, flag, header or scheme in a field, the rest of
-that field is replaced with [REDACTED], including any harmless text, so put
-evidence you need to read before it or in another field.
+When `triggerEnd` finds a trigger and `NO_VALUE_RE` does not match what follows,
+the rest of that field is replaced with [REDACTED], including any harmless text,
+so put evidence you need to read before it or in another field.
 
 If a previous write left a torn tail, the next record closes that line and
 carries `tornTailBefore`.

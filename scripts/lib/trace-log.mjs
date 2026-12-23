@@ -110,6 +110,8 @@ const NO_VALUE_RE = new RegExp(
 );
 const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*:)[^\s/?#"']+@/gi;
 const URL_TOKEN_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"']{16,}@/gi;
+// The `user:` part of a URL, read from where the `://` ends.
+const USER_PART_RE = /[^/?#@:]*:/y;
 // An array element or a header's name that is nothing but a credential's name.
 const BARE_NAME_RE = /^[A-Za-z0-9_.-]+[:=]?$/;
 // The record's own fields, which a header-shaped entry must not blank out.
@@ -181,24 +183,32 @@ function userinfoSpans(text) {
 }
 
 // A cut inside the userinfo of a URL would keep the start of a password, so it
-// moves back to where the userinfo starts. It moves when an `@` follows in the
-// same unbroken run of text. It also moves when an `@` follows anywhere and no
-// `/`, `?` or `#` lies between the userinfo start and the cut: what comes after a
-// trigger is replaced, so a space or quote there cannot be relied on to end the
-// password. Each part of the text is read once.
+// moves back to a userinfo start: after the `user:` that follows a `://`, or else
+// right after the `://`. Every `://` in the unbroken text before the cut is
+// looked at, and the leftmost start that qualifies is taken. When an `@` follows
+// the cut in the same unbroken run, each start qualifies. When an `@` follows only
+// further on, a start qualifies if no `/`, `?` or `#` lies between it and the
+// cut: what comes after a trigger is replaced, so a space or quote there cannot
+// be relied on to end the password. Without an `@` after it the cut stays.
+// Each part of the text is read once.
 function beforeUserinfo(text, cut) {
   let start = cut;
   while (start > 0 && !/[\s"']/.test(text[start - 1])) start -= 1;
   const run = text.slice(start, cut);
-  const urls = [...run.matchAll(/:\/\/(?:[^/?#@:]*:)?/g)];
-  if (urls.length === 0 || text.indexOf("@", cut) < 0) return cut;
+  if (!run.includes("://") || text.indexOf("@", cut) < 0) return cut;
   let end = cut;
   while (end < text.length && !/[\s"']/.test(text[end])) end += 1;
   const stop = text.slice(cut, end).includes("@")
     ? 0
     : Math.max(run.lastIndexOf("/"), run.lastIndexOf("?"), run.lastIndexOf("#")) + 1;
-  const url = urls.find((match) => match.index + match[0].length >= stop);
-  return url ? start + url.index + url[0].length : cut;
+  // Each `://` is searched for by itself, so the user part of one URL cannot
+  // swallow the next.
+  for (let at = run.indexOf("://"); at >= 0; at = run.indexOf("://", at + 3)) {
+    USER_PART_RE.lastIndex = at + 3;
+    const from = at + 3 + (USER_PART_RE.exec(run)?.[0].length ?? 0);
+    if (from >= stop) return start + from;
+  }
+  return cut;
 }
 
 // Both kinds of redaction are found on the original text, so neither can hide
@@ -267,7 +277,8 @@ function redact(value, secret = false, root = false) {
     for (const [key, inner] of Object.entries(value)) {
       const slot = key === "name" || key === "key";
       const held = isHeader && !slot && !(root && RECORD_FIELDS.has(key));
-      // The slot that holds the header's name stays readable.
+      // Neither the header rule nor its own field name hides the slot that holds
+      // the header's name; a mark passed down from an outer field still does.
       const named = !(slot && isCredentialName(inner)) && isSecretName(key);
       out[key] = redact(inner, secret || held || named);
     }
