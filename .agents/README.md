@@ -164,6 +164,7 @@ Index of CSM process artifacts. One line per artifact: date, goal, status
 - `2026-09-27-remaining-work-final-report.md` — 2026-09-27 — final report for the remaining-work continuous-run plan (16/16) and base plan (36/36); independent 2-reviewer verdict + CI green — status: reference
 - `completion-supervisor.md` — 2026-09-28 — completion-supervisor runbook (opt-in, kill switches, budget/no-progress stop, mandatory pilot, success criteria, rollback) — status: reference
 - `2026-12-22-repo-review-remediation-execution-record.md` — 2026-12-22 — execution record of the 2026-12-22 review remediation: method, task-to-commit table, audit rounds, items left open, verification, CI and follow-ups — status: reference
+- `2026-12-23-repo-review-followups-execution-record.md` — 2026-12-23 — execution record of the 2026-12-23 review follow-up plan: every item with its commit, test and outcome, items added during the build, verification rounds, known limits, CI and deviations — status: reference
 ## reviews/
 
 - `2026-08-15-skills-review.md` — 2026-08-15 — full adversarial review of all 8 skills (findings F-001..F-077) — status: remediated by `plans/2026-08-16-skills-remediation-csm.md`
