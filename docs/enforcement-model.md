@@ -45,11 +45,19 @@ receipt does not count as evaluated. Receipt digests use the schema-runtime
 digest. A non-passing verdict cannot advance to terminal. The receipt must be
 digest-intact and evaluated for this record in its current cycle.
 
+Receipts are content digests, not signatures, and journals carry no hash chain:
+anyone who can write a record can create a receipt or rewrite its history, so
+neither proves who evaluated it.
+
 Where the completion requirement is enforced:
 
 - **csm-plan**: in `closePlan`, `appendPlanJournal` and `writePlanArtifact`.
-  `validatePlanArtifact` does not enforce it, so a passing validation is not
-  proof of completion. `appendPlanJournal` refuses `COMPLETE` while tasks are
+  `validatePlanArtifact` does not check the receipt, so a passing validation is
+  not proof of completion; it does refuse a complete `csm-plan/2` record with no
+  tasks or a non-terminal task unless its first journal event is dated before
+  `2026-10-01T00:00:00Z`. New csm-plan receipts bind the task list
+  (`inputs.tasksDigest`, `spikeCandidate` excluded); receipts without it are
+  accepted as before. `appendPlanJournal` refuses `COMPLETE` while tasks are
   open or active (both revisions), and on `csm-plan/2` without a passing receipt
   for this plan, journaled with it. `writePlanArtifact` refuses a new complete
   `csm-plan/2` record with open tasks, no tasks, or no passing receipt; `/1`
@@ -60,12 +68,29 @@ Where the completion requirement is enforced:
   `requireEvaluator: false` on `/2`. A `/1` transition to `COMPLETE` runs the
   loop guard. Receipts must be digest-intact, carry the same run id and be
   current. `validateBuildState` requires a `complete` verdict only for `/2`
-  records whose first journal event is on or after `2026-10-01T00:00:00Z`.
+  records whose first journal event is on or after `2026-10-01T00:00:00Z`. A
+  `csm-build-state/2` record whose first journal event is before that instant is
+  also not held to the journal chain rules, or to the rule that a journal may
+  not continue past `COMPLETE` or `SUPERSEDED`;
+  the timestamp is self-declared.
 - **csm-review**: the loop guard fails on a missing or unknown schema revision,
   a `VERIFIED` claim without a findings array, an unrecognised
   `verificationStatus`, a closure lacking any of `format`, `disposition`,
   `status`, `action` or `evidence`, and a `VERIFIED` record whose
   `verificationStatus.unresolved` is not an empty array.
+
+Separately, the completion-evidence check
+(`scripts/lib/completion-evidence.mjs`) compares each completed task's
+`executionReceipt` with its `acceptanceSignal`; it compares the command only when
+the signal quotes something in backticks.
+`scripts/validate-plan-lineage.mjs` applies it to `csm-plan/2` records, except
+those it can date before `2026-09-17T00:00:00Z`.
+When an acceptance signal names several commands, the completion-evidence check
+accepts a receipt for any one of them; write one command per signal to require it.
+The completion-evidence check fails closed on a command it cannot recognise,
+such as a subshell, a variable used as the program, or an unlisted program named
+beside a listed one with no option or "run" wording to mark it as a command;
+write the signal with a listed program or a script path.
 
 ### Deterministic loop guard (the fallback)
 
