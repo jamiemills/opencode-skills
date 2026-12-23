@@ -79,7 +79,15 @@ Redaction is trigger-based and best effort: a safety net, not a licence to pass
 secrets to the trace log. It is not a guarantee, so callers must keep
 credentials out of trace fields.
 
-Trace records are redacted before they are written. The rules are `redactString`
+`writeTrace` in `scripts/lib/trace-log.mjs` passes the record it makes from an
+entry to `redact` before it writes the line, and `appendTrace` and
+`recordDecision` write through `writeTrace`. The `trace` function in
+`scripts/opencode-plugin/csm-continue.js` appends to the same log with its own
+`appendFileSync` and calls neither `redact` nor `redactString`: for a build
+record whose `runId` is `password: <value>` (`<value>` as defined below), its
+line holds `password: <value>` as given.
+
+The rules are `redactString`
 and `redact` in `scripts/lib/trace-log.mjs`, with `TRIGGERS`, `WORD`,
 `SEPARATOR`, `KEY_RE`, `PLAIN_KEY_WORDS`, `MAX_KEY_NAME`, `isPlainKeyName`,
 `FLAG_TOKEN`, `FLAG_RE`, `FLAG_ONLY_RE`, `WORD_RE`, `BARE_NAME_RE`,

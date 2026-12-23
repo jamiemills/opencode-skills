@@ -963,6 +963,18 @@ test("R3-1: every symbol a redaction passage names exists", () => {
   assert.deepEqual(wrong, []);
 });
 
+test("V10b: the trace passage names the plugin as a writer that does not redact", () => {
+  const doc = read("docs/action-traces-and-cleanup.md").replace(/\s+/g, " ");
+  assert.ok(
+    doc.includes(
+      "`scripts/opencode-plugin/csm-continue.js` appends to the same log with its own " +
+        "`appendFileSync` and calls neither `redact` nor `redactString`",
+    ),
+    "the passage no longer names the plugin as a writer that does not redact",
+  );
+  assert.ok(!doc.includes("Trace records are redacted before they are written."));
+});
+
 // The inputs are fixed here so that a changed one is noticed; what is written
 // for each is read from the document.
 test("R5-T1: the named trace inputs are written as the document says", async () => {

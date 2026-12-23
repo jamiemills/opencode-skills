@@ -18,6 +18,7 @@
 // failed pilot is a NO-GO. These tests deliberately never start opencode.
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -516,5 +517,17 @@ test("E-20a: every decision and dispatch failure is traced", async () => {
       assert.match(entry.ts, /Z$/);
       for (const field of ["action", "target", "justification"]) assert.ok(entry[field]);
     }
+  });
+});
+
+// Pins a stated limit: the plugin writes its own trace lines and does not redact them.
+test("the plugin's trace record holds a run id as given, without redaction", async () => {
+  await withDirectory(async (directory) => {
+    const runId = `${["pass", "word"].join("")}: ${randomBytes(6).toString("hex")}`;
+    await writeActive(directory, { ...workRecord(), runId });
+    assert.equal((await idleOnce(directory)).length, 1);
+    const trace = await readTrace(directory);
+    assert.ok(trace.includes(runId), "the run id is not on the line as given");
+    assert.equal(JSON.parse(trace.trim()).runId, runId);
   });
 });
