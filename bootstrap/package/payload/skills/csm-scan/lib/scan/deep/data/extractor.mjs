@@ -452,6 +452,9 @@ const SQL = Object.freeze({
   ),
   otherConstraint:
     /^(?:(?:CONSTRAINT|UNIQUE|DEFAULT|PRIMARY\s+KEY|NOT\s+NULL)\b|CHECK\s*\(|EXCLUDE\s*(?:USING\b|\())/i,
+  vendorAdd: sqlRe(
+    String.raw`^(?:GENERATED\s+(?:ALWAYS|BY)\b|VALUE\s+'|ROW\s+DELETION\s+POLICY\b|PROJECTION\s+(?:IF\s+NOT\s+EXISTS\s+)?NAME\s*\(\s*(?:SELECT|WITH)\b|CLUSTERING\s+KEY\s*\()`,
+  ),
   like: sqlRe(String.raw`^LIKE\s+NAME(?:\s+(?:INCLUDING|EXCLUDING)\s+\w+)*$`),
   column: sqlRe(String.raw`^(NAME)\s+([\s\S]+)$`),
   references: sqlRe(String.raw`\bREFERENCES\s+(NAME)`),
@@ -463,6 +466,12 @@ const SQL = Object.freeze({
 // Type names that may follow a column called `key` or `index`.
 const SQL_TYPE_NAMES =
   /^(?:n?varchar2?|n?char|character|(?:var)?binary|bit|(?:tiny|small|medium|big)?int(?:eger)?|decimal|numeric|number|float|double|real|(?:date)?time(?:stamp)?(?:tz|2)?|(?:tiny|medium|long)?(?:text|blob)|enum|set|vector|geometry|geography)$/i;
+// T-SQL types that only mark a further column of a multi-column `ADD`.
+const TSQL_TYPE_NAMES =
+  /^(?:uniqueidentifier|(?:small)?money|datetimeoffset|smalldatetime|xml|sql_variant|rowversion|ntext|image|hierarchyid)$/i;
+// ALTER TABLE actions whose next word can look like a type (`DROP date`).
+const ALTER_ACTION =
+  /^(?:(?:ADD|ALTER|CHANGE|CHARSET|COLLATE|DEFAULT|DROP|MODIFY|RENAME)\b|CHARACTER\s+SET\b)/i;
 
 function sqlName(raw) {
   const parts = String(raw ?? "").match(new RegExp(SQL_IDENT, "g")) ?? [];
@@ -568,6 +577,8 @@ function extractSql(text, path) {
     if (/^PERIOD\s+FOR\b/i.test(core) || SQL.like.test(core)) return;
     // Oracle and Snowflake `ADD` forms that are settings, not columns.
     if (/^(?:SUPPLEMENTAL\s+LOG|SEARCH\s+OPTIMIZATION)\b/i.test(core)) return;
+    // Other vendors' forms, matched whole so `value` or `row` stay column names.
+    if (SQL.vendorAdd.test(core)) return;
     const plain = core.match(SQL.plainIndex);
     if (plain && (plain[1] !== undefined || !SQL_TYPE_NAMES.test(plain[3] ?? ""))) {
       const columns = parseColumnList(parenContent(core, plain[0].length - 1));
@@ -602,6 +613,14 @@ function extractSql(text, path) {
       emitKey(table, `${columnName}_foreign`, "foreign", [columnName], line);
       emitRelation(table, target, line);
     }
+  };
+
+  // A further column of the unparenthesised `ADD a int, b int` form.
+  const isAddedColumn = (definition) => {
+    if (ALTER_ACTION.test(definition)) return false;
+    const rest = definition.match(SQL.column)?.[2] ?? "";
+    const type = rest.match(/^\[?([A-Za-z0-9_]+)/)?.[1] ?? "";
+    return SQL_TYPE_NAMES.test(type) || TSQL_TYPE_NAMES.test(type);
   };
 
   // Comma-separated parts of `body`, which starts at `bodyOffset` in `source`.
@@ -662,11 +681,18 @@ function extractSql(text, path) {
         statementText.slice(alter[0].length),
         statement.start + alter[0].length,
       );
+      // True while the actions still list columns of one unparenthesised `ADD`.
+      let addingColumns = false;
       for (const action of actions) {
         const add = action.definition.match(
           /^(?:WITH\s+(?:NO)?CHECK\s+)?ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?/i,
         );
-        if (!add) continue;
+        if (!add) {
+          addingColumns &&= isAddedColumn(action.definition);
+          if (addingColumns) tableElement(table, action.definition, action.line);
+          continue;
+        }
+        addingColumns = false;
         const added = action.definition.slice(add[0].length);
         if (/^(?:PARTITION|PERIOD|SYSTEM)\b/i.test(added)) continue;
         if (added.startsWith("(")) {
@@ -676,6 +702,7 @@ function extractSql(text, path) {
           continue;
         }
         tableElement(table, added, action.line);
+        addingColumns = true;
       }
       continue;
     }

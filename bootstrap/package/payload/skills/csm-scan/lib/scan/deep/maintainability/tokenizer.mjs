@@ -292,6 +292,7 @@ const TYPE_ARGUMENT_PUNCTUATION = new Set([",", ".", "|", "&", "?", ":", "=", "=
 const MAX_TYPE_ARGUMENT_TOKENS = 512;
 const MAX_TYPE_NESTING = 64;
 // A `?` followed by one of these is an optional marker, not a ternary.
+// Accepted: an optional method signature (`m?()` or `m?<T>()`) is still counted as one ternary.
 const AFTER_OPTIONAL_MARK = new Set([":", ")", ",", ";", "=", ">", "]"]);
 // A `{` preceded by one of these opens an object literal or pattern, not a block.
 const BEFORE_OBJECT = new Set(
@@ -448,6 +449,8 @@ const BEFORE_CAST = new Set("=> ) ; { } + - * / % ** & | ^ ~ < <= >= += -= *= /=
 // (`<any>{ ... }`, `<any><unknown>{ ... }`): the `<` sits where an expression
 // starts. `expressionColons` holds the indexes of the `:` tokens that are
 // followed by a value rather than a type.
+// Accepted: an angle-bracket cast directly after a label or a `>` comparison
+// still hides callbacks inside the object.
 function followsCast(stream, index, expressionColons) {
   let depth = 0;
   const limit = Math.max(0, index - MAX_TYPE_ARGUMENT_TOKENS);
@@ -716,12 +719,10 @@ function functionScopeRanges(stream, source, dialect) {
 
   const namedHeader = (index) => {
     const token = stream[index];
-    const nameToken = stream[index + 1];
+    // `function* name` is a generator: the name follows the `*`.
+    const nameToken = stream[stream[index + 1]?.value === "*" ? index + 2 : index + 1];
     const named =
-      nameToken !== undefined &&
-      nameToken.line === token.line &&
-      nameToken.value !== "*" &&
-      nameToken.value !== "(";
+      nameToken !== undefined && nameToken.line === token.line && nameToken.value !== "(";
     return header(named ? disclosedFunctionName(nameToken.value) : ANONYMOUS_FUNCTION_LABEL, index);
   };
 
