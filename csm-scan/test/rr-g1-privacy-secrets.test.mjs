@@ -661,6 +661,62 @@ test("R-V3-2 the stated exceptions of a lower-case password assignment are kept"
     `(env.${FAKE})`,
   ])
     assertKept(`A_PWD=${value}`);
+  // The other examples SKILL.md gives: the value is still there afterwards.
+  for (const text of [
+    `my_password=\`${FAKE}\``,
+    `my_password=get(${FAKE})`,
+    `my_password=null.${FAKE}`,
+    `my_password=ab ${FAKE}`,
+    `A_PWD=\`${FAKE}\``,
+    `A_PWD="${FAKE}`,
+    `A_PWD=ab ${FAKE}`,
+    `A_PWD=ab;${FAKE}`,
+    `A_PWD=(b ${FAKE})`,
+    `A_PWD=( ${FAKE})`,
+    `A_PWD = "${FAKE}"`,
+    `A_PWD: ${FAKE}`,
+  ])
+    assert.ok(redactArtifactValue(text).includes(FAKE), text);
+});
+
+test("R2-S1 the assignments SKILL.md says are redacted are redacted", () => {
+  for (const text of [
+    // After a label, whatever the value holds.
+    `password: $${FAKE}`,
+    `Api-Key =\n  <${FAKE}>`,
+    `my-x_token=(${FAKE})`,
+    // After a capital name.
+    `DB_PASSWD=ab,${FAKE}`,
+    `A_PWD='two ${FAKE}'`,
+    `A_PWD=(${FAKE} b)`,
+    // After a lower-case name.
+    `my_password = "two ${FAKE}"`,
+    `db_pwd='a\\'${FAKE}'`,
+    `app_secret=ab$${FAKE}`,
+    // A hyphen or other name character after the word: not the keyword.
+    ...["None", "null", "nil", "true", "false", "undefined"].flatMap((word) => [
+      `my_password=${word}-${FAKE}`,
+      `my_password=${word}_${FAKE}`,
+    ]),
+  ])
+    assertGone(text, FAKE);
+  // A name that fits the label case too gets that case alone.
+  for (const name of ["PASSWD", "API_TOKEN", "client_secret"])
+    assert.equal(redactArtifactValue(`${name} = "two ${FAKE}"`), `[redacted] ${FAKE}"`);
+});
+
+test("R2-S2 retina image names and port-shaped -p values are kept as stated", () => {
+  const at = "@";
+  for (const extension of ["png", "jpg", "JPEG", "gif", "webp"]) {
+    assertKept(`name${at}2x.${extension}`);
+    assertKept(`name${at}2x.${extension}.`);
+  }
+  for (const tail of ["svg", "png.example.com", "png-a", "pngx"])
+    assert.ok(!redactArtifactValue(`name${at}2x.${tail}`).includes(`name${at}`), tail);
+  for (const text of ["mysql -p3306:3306", "mysql -p1234:5678", "mysql -p1:2/udp db"])
+    assertKept(text);
+  for (const value of ["123456:78", '"1234:5678"'])
+    assert.equal(redactArtifactValue(`mysql -p${value}`), "mysql -p[redacted]");
 });
 
 // R-V3-3: the shapes SKILL.md lists as still written in clear.
@@ -718,6 +774,12 @@ test("R-V3-3 the listed credential shapes are still in clear", () => {
     `curl -u admin:${FAKE} x`,
     `redis-cli -a ${FAKE}`,
     `<password>${FAKE}</password>`,
+    `Cookie: sid=${FAKE}`,
+    `Bearer ${FAKE}`,
+    `https://h/hooks/${FAKE}`,
+    `passphrase=${FAKE}`,
+    `credential=${FAKE}`,
+    `openssl -passin pass:${FAKE}`,
   ]) {
     const out = redactArtifactValue(value);
     assert.ok(JSON.stringify(out).includes(FAKE), `hidden: ${JSON.stringify(value)}`);
