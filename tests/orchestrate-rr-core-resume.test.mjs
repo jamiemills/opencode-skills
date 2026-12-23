@@ -157,6 +157,27 @@ test("A-03: a blocked resume keeps its real reason", async () => {
   assert.equal(resumed.gate.failures[0].message, "resume blocked: durable-terminal-child");
 });
 
+test("CO-27c: the run loop hides an environment secret in a failed child's message", async (t) => {
+  const name = "DB_PASSWORD";
+  const before = process.env[name];
+  t.after(() => {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  });
+  // No pattern matches the message, so only the environment's value can.
+  const secret = ["Qv", "bnMkLpOiUyTr"].join("");
+  process.env[name] = secret;
+  const host = {
+    artifactResolver: hostFixture({ ideaSlug: "exp" }).artifactResolver,
+    async invokeSiblingSkill() {
+      const message = `got ${secret}`;
+      return { status: "failed", failure: { class: "child", code: "boom", message } };
+    },
+  };
+  const result = await orchestrate(options("run-rr-env", host, newStore("env")));
+  assert.equal(result.gate.failures[0].message, "got [REDACTED]");
+});
+
 test("A-04: a run that succeeded on retry can be resumed", async () => {
   const base = hostFixture({ ideaSlug: "exp" });
   let dispatches = 0;

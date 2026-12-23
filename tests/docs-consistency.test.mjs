@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { redactDecisionArtifact } from "../csm-orchestrate/lib/decision-adapter/artifact.mjs";
 import { reconcileChildArtifacts } from "../csm-orchestrate/lib/evidence-gates.mjs";
-import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
+import { redactTraceValue, environmentSecrets } from "../csm-orchestrate/lib/recovery.mjs";
 import { redactPayload, redactSecretValues } from "../csm-orchestrate/lib/telemetry.mjs";
 import { attestDockerWorker } from "../csm-orchestrate/lib/docker-worker-provider.mjs";
 import { scrubChildEnv } from "../csm-orchestrate/lib/env-scrub.mjs";
@@ -798,7 +798,26 @@ const CONTAINER = {
   init: true,
   rootFilesystem: "read-only",
 };
+// The value of the named variable, repeated in a text that no pattern matches,
+// on a console line and in a trace value.
+const environmentOutcome = (input, values) => {
+  const name = envName(input);
+  const before = process.env[name];
+  process.env[name] = input.slice(name.length + 1);
+  try {
+    const text = `got ${process.env[name]}`;
+    const outputs = [consoleLine(text), redactTraceValue(text, "", environmentSecrets())];
+    return {
+      hidden: values.length > 0 && outputs.every((output) => !sharesRun(output, values.at(-1))),
+      clear: outputs.every((output) => output.includes(values.at(-1))),
+    };
+  } finally {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  }
+};
 const REDACTION_IDS = {
+  environmentSecrets: environmentOutcome,
   consoleLine: textOutcome(consoleLine),
   redactTraceValue: textOutcome((text) => redactTraceValue(text)),
   redactSecretValues: textOutcome(redactSecretValues),
@@ -896,9 +915,15 @@ const REDACTION_SYMBOLS = {
       "PREFIXED_SHAPES",
       "ASSIGNED_VALUES",
       "SECRET_KEY",
+      "redactLine",
+      "redactText",
     ],
     "csm-orchestrate/lib/telemetry.mjs": ["redactSecretValues", "SECRET_VALUE_PATTERNS"],
-    "csm-orchestrate/lib/decision-adapter/artifact.mjs": ["STRING_RULES"],
+    "csm-orchestrate/lib/decision-adapter/artifact.mjs": [
+      "STRING_RULES",
+      "CREDENTIAL_KEY_RE",
+      "HEADER_NAME_RE",
+    ],
     "csm-orchestrate/lib/index.mjs": ["redact"],
     "csm-orchestrate/lib/env-scrub.mjs": [
       "scrubChildEnv",

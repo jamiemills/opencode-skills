@@ -154,22 +154,51 @@ must be the descriptor's runId.
 ## What the redactors replace
 
 `consoleLine` (`scripts/run-orchestrator.mjs`) applies `redactTraceValue` and
-then `redactSecretValues`, turning control characters into spaces between the
-two, and cuts the result at 500 characters. Text that the rules of
-`redactTraceValue` (`csm-orchestrate/lib/recovery.mjs`: `SECRET_SHAPES`,
-`PREFIXED_SHAPES`, `ASSIGNED_VALUES` and the other patterns it applies, among
-them those of the console and the `STRING_RULES` of the decision redactor in
-`csm-orchestrate/lib/decision-adapter/artifact.mjs`) or of
-`redactSecretValues` (`csm-orchestrate/lib/telemetry.mjs`:
-`SECRET_VALUE_PATTERNS`) match is replaced, as is, here, in the run loop and in
-trace records, the value of a credential-named environment variable of four
-characters or more, with any piece of it of that length that an earlier
-redaction left beside its marker.
+then `redactSecretValues` through `redactLine`, turning control characters into
+spaces between the two, and cuts the result at 500 characters. `redactLine`
+(`csm-orchestrate/lib/recovery.mjs`) runs `redactSecretValues` on the text
+between the runs of backslashes that stand before a quote. The rules of
+`redactTraceValue` are in `recovery.mjs` (`SECRET_SHAPES`, `PREFIXED_SHAPES` and
+`ASSIGNED_VALUES` among them) and include the `STRING_RULES` of
+`csm-orchestrate/lib/decision-adapter/artifact.mjs`, and those of
+`redactSecretValues` are the `SECRET_VALUE_PATTERNS` of
+`csm-orchestrate/lib/telemetry.mjs`. The lists below give examples of what is
+replaced and what is left.
+
+A console line, the text that `redact` (`csm-orchestrate/lib/index.mjs`) returns
+and a string value in the data of a trace record also have replaced, where the
+text holds it whole, the value of an environment variable whose name
+`CREDENTIAL_KEY_RE` (`artifact.mjs`) matches, if that value has four characters
+or more. An array item that `HEADER_NAME_RE` (`artifact.mjs`) matches is kept as
+written in a trace record. `redactText` (`recovery.mjs`) decides what else of
+such a value is replaced. Names whose value is replaced on a console line and in
+a trace record when the text only repeats it:
+
+<!-- redaction-examples: environmentSecrets hidden -->
+
+- `DB_PASSWORD=<value>`
+- `API_TOKEN=<value>`
+- `GITHUB_TOKEN=<value>`
+- `AUTH=<value>`
+
+<!-- /redaction-examples -->
+
+Names whose value is left there:
+
+<!-- redaction-examples: environmentSecrets clear -->
+
+- `DB_PWD=<value>`
+- `DBPASS=<value>`
+- `GITHUBTOKEN=<value>`
+- `AWS_ACCESS_KEY_ID=<value>`
+
+<!-- /redaction-examples -->
 
 In the examples, `<value>` stands for 8 to 40 ASCII letters and digits, and
-`<36 letters and digits>` and the like give the length of one. In a hidden
-example no placeholder is left; in a clear one, the last placeholder is.
-`tests/docs-consistency.test.mjs` runs each list.
+`<36 letters and digits>` and the like give the length of one; no value of either
+starts with `AIza`, `AKIA` or `ASIA`. In a hidden example no placeholder is
+left; in a clear one, the last placeholder is. `tests/docs-consistency.test.mjs`
+runs each list.
 
 The driver passes these through `consoleLine`: its `failure:` lines, its
 `crash:` line, the `reason:` line of a run, and the error message in its
@@ -201,6 +230,7 @@ Hidden on such a line:
 - `Authorization: Basic <value>`
 - `https://user:<value>@host`
 - `ASIA<16 capital letters and digits>`
+- `token=\<value>`
 
 <!-- /redaction-examples -->
 
@@ -209,6 +239,7 @@ Left in clear on such a line:
 <!-- redaction-examples: consoleLine clear -->
 
 - `access_token=<value>`
+- `token=\"<value>`
 - `GITHUB_TOKEN=<value>`
 - `client_secret: <value>`
 - `AWS_SECRET_ACCESS_KEY=<value>`
@@ -386,9 +417,10 @@ stopped. The worker's process group is ended on every outcome, success
 included, so a helper that must outlive the run has to leave the group itself.
 
 `scrubChildEnv` (`csm-orchestrate/lib/env-scrub.mjs`) builds the environment
-handed to child processes: it drops a variable that
-`SENSITIVE_ENV_PATTERNS` (by name, apart from `BENIGN_ENV_NAMES`),
-`URL_USERINFO` or `URL_PASSWORD_START` (by value) matches, and keeps the others.
+handed to child processes: it drops a variable whose name
+`SENSITIVE_ENV_PATTERNS` matches (apart from `BENIGN_ENV_NAMES`), whose value
+`URL_USERINFO` matches, or whose value has a word in which `URL_PASSWORD_START`
+matches and an `@` follows the match, and keeps the others.
 In these examples, hidden means the variable is dropped and clear means it is
 kept.
 
@@ -419,6 +451,8 @@ Kept:
 - `SERVICE=https://user:12345/<value>@host`
 - `SERVICE=https://user:12?<value>@host`
 - `SERVICE=https://user:12#<value>@host`
+- `SERVICE=https://user:<value>`
+- `SERVICE=https://host:latest/<value>`
 
 <!-- /redaction-examples -->
 

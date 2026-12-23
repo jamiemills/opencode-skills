@@ -41,8 +41,9 @@ const BENIGN_ENV_NAMES = new Set(["PWD", "OLDPWD"]);
 // user:password@ or a token alone before the @. Each "/" ends the scan that the
 // "://" before it started, so no character is scanned twice.
 const URL_USERINFO = /[a-z0-9+.-]:\/\/[^/?#@\s]+@/i;
-// The start of a password containing "/", "?" or "#". Digits followed by one of
-// those are read as a port, so that "host:4873/@scope" stays.
+// The start of a password containing "/", "?" or "#". One to five digits followed
+// by one of those, or by the end of the word, are read as a port, so that
+// "host:4873/@scope" stays.
 const URL_PASSWORD_START = /[a-z0-9+.-]:\/\/[^/?#@\s:]*:(?!\d{1,5}(?:[/?#]|$))/i;
 
 // Whether an "@" follows such a start with no whitespace between. Only the first

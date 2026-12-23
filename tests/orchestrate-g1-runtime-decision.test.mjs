@@ -3,6 +3,8 @@
 // The decision CLIs redact what they send (B-20a) and run through a symlinked
 // checkout (X-C-1); the redactors cover the remaining secret shapes (X-Bb-3,
 // W06, W01).
+import { scrubChildEnv } from "../csm-orchestrate/lib/env-scrub.mjs";
+import { attestDockerWorker } from "../csm-orchestrate/lib/docker-worker-provider.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
@@ -804,12 +806,92 @@ const drawValue = (random, placeholder, draw) => {
   return (edges[draw] ?? any)();
 };
 
-test("CO-27c: every redaction example holds for any value of its kind", async () => {
+// Provider-key prefixes that are letters only. A drawn value starts with each,
+// unless the document excludes it from the kind.
+const KEY_PREFIXES =
+  "AIza AKIA ASIA sk rk pk gw gsk xai ghp gho ghs ghr githubpat xoxb glpat dckr pypi npm hf eyJ".split(
+    " ",
+  );
+
+// The draws that start with a prefix: at the length of an access key, in its
+// alphabet, and at the longest length of the kind.
+const prefixed = (random, placeholder, prefix, short) => {
+  const given = placeholder.match(/^<(\d+) (capital )?letters and digits>$/);
+  const length = given ? Number(given[1]) : short ? 20 : 40;
+  const alphabet =
+    short || given?.[2]
+      ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+      : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const start = given?.[2] ? prefix.toUpperCase() : prefix;
+  const rest = Array.from({ length }, () => alphabet[Math.floor(random() * alphabet.length)]);
+  return (start + rest.join("")).slice(0, length);
+};
+
+const holdsFor = {
+  text: (redact) => (kind, text, values) => {
+    const out = redact(text);
+    if (kind === "clear") return out.includes(values.at(-1));
+    return values.every((value) =>
+      Array.from({ length: value.length - 3 }, (_, at) => value.slice(at, at + 4)).every(
+        (piece) => !out.includes(piece),
+      ),
+    );
+  },
+  flag: (removed) => (kind, text) => removed(text) === (kind === "hidden"),
+};
+
+const namedVariable = (text) => [
+  text.slice(0, text.indexOf("=")),
+  text.slice(text.indexOf("=") + 1),
+];
+
+const environmentHolds = (kind, text) => {
+  const [name, value] = namedVariable(text);
+  const before = process.env[name];
+  process.env[name] = value;
+  try {
+    const outputs = [
+      driverLine(`got ${value}`),
+      redactTraceValue(`got ${value}`, "", environmentSecrets()),
+    ];
+    return outputs.every((out) => out.includes(value) === (kind === "clear"));
+  } finally {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  }
+};
+
+test("CO-27c: the redaction examples hold for drawn values of the defined kind", async () => {
   const document = await readFile(
     fileURLToPath(new URL("../docs/dynamic-worker-runtime.md", import.meta.url)),
     "utf8",
   );
-  const stages = { consoleLine: driverLine, redactTraceValue, redactSecretValues };
+  const exception = /no value of either\s+starts with ([^.]*)\./.exec(document)?.[1] ?? "";
+  const excluded = [...exception.matchAll(/`(\w+)`/g)].map((match) => match[1]);
+  const container = {
+    mounts: [],
+    repoDigests: [],
+    network: "none",
+    networks: [],
+    capDrop: ["ALL"],
+    capAdd: [],
+    securityOpt: ["no-new-privileges"],
+    init: true,
+    rootFilesystem: "read-only",
+  };
+  const stages = {
+    consoleLine: holdsFor.text(driverLine),
+    redactTraceValue: holdsFor.text(redactTraceValue),
+    redactSecretValues: holdsFor.text(redactSecretValues),
+    environmentSecrets: environmentHolds,
+    scrubChildEnv: holdsFor.flag((text) => {
+      const [name, value] = namedVariable(text);
+      return !Object.hasOwn(scrubChildEnv({ [name]: value }), name);
+    }),
+    credentialsNone: holdsFor.flag(
+      (text) => attestDockerWorker({ ...container, env: [text] }).credentialsNone === false,
+    ),
+  };
   const lists = document.matchAll(
     /^<!-- redaction-examples: (\S+) (hidden|clear) -->\n([\s\S]*?)^<!-- \/redaction-examples -->$/gm,
   );
@@ -817,34 +899,56 @@ test("CO-27c: every redaction example holds for any value of its kind", async ()
   const failures = [];
   const ran = new Set();
   for (const [, id, kind, body] of lists) {
-    const stage = stages[id];
-    if (!stage) continue;
+    const holds = stages[id];
+    if (!holds) continue;
     ran.add(`${id} ${kind}`);
-    for (const [, example] of body.matchAll(/^- `(.*)`$/gm))
-      for (let draw = 0; draw < 200; draw += 1) {
+    for (const [, example] of body.matchAll(/^- `(.*)`$/gm)) {
+      const draws = Array.from({ length: 200 }, (_, draw) => ({ draw }));
+      for (const prefix of KEY_PREFIXES.filter((each) => !excluded.includes(each)))
+        draws.push({ prefix, short: true }, { prefix, short: false });
+      for (const { draw, prefix, short } of draws) {
         const values = [];
         const text = example.replace(/<[^<>]*>/g, (placeholder) => {
-          values.push(drawValue(random, placeholder, draw));
+          const value = prefix
+            ? prefixed(random, placeholder, prefix, short)
+            : drawValue(random, placeholder, draw);
+          values.push(
+            excluded.some((start) => value.startsWith(start)) ? `q${value.slice(1)}` : value,
+          );
           return values.at(-1);
         });
         assert.ok(values.length > 0, `${example} has no placeholder`);
-        const out = stage(text);
-        const holds =
-          kind === "clear"
-            ? out.includes(values.at(-1))
-            : values.every((value) =>
-                Array.from({ length: value.length - 3 }, (_, at) => value.slice(at, at + 4)).every(
-                  (piece) => !out.includes(piece),
-                ),
-              );
-        if (!holds) {
-          failures.push(`${id} ${kind} ${example} draw ${draw}`);
+        if (!holds(kind, text, values)) {
+          failures.push(`${id} ${kind} ${example} ${prefix ?? `draw ${draw}`}`);
           break;
         }
       }
+    }
   }
-  assert.equal(ran.size, 6);
+  assert.equal(ran.size, 12);
   assert.deepEqual(failures, []);
+});
+
+// Why the kind leaves these prefixes out: such a value is replaced where the
+// other values of the kind are left.
+test("CO-27c: a value shaped like a provider key is replaced in a clear example", () => {
+  const body = "Q7ZK2WM9XV4RT6YB".repeat(3);
+  for (const value of [
+    `AIza${body.slice(0, 20)}`,
+    `AKIA${body.slice(0, 16)}`,
+    `ASIA${body.slice(0, 16)}`,
+  ])
+    for (const redact of [driverLine, redactTraceValue])
+      assert.ok(!redact(`pwd=${value}`).includes(value), value);
+});
+
+// What a piece rule leaves: the middle of a secret after one marker, with no
+// second marker behind it.
+test("CO-27c: a piece beside one marker is replaced only at an end of the secret", () => {
+  const env = { [`DB_${PASSWORD.toUpperCase()}`]: "Qfirst1Qsecond2Qthird3" };
+  const marker = ["[REDAC", "TED]"].join("");
+  assert.equal(wireText(`${marker}Qthird3 x`, env), `${marker}${marker} x`);
+  assert.equal(wireText(`${marker}Qsecond2 x`, env), `${marker}Qsecond2 x`);
 });
 
 test("CO-27c: the console line finds a secret that holds a line break", (t) => {
@@ -922,6 +1026,8 @@ test("CO-27c: a header name in an array still hides the item after it", (t) => {
         event: "x",
         data: value,
       }).data;
+      // The record keeps the name as written.
+      assert.equal(record.pair[0], given);
       const env = { [name]: part };
       for (const out of [
         redactDecisionState(value, { env }),
@@ -932,4 +1038,10 @@ test("CO-27c: a header name in an array still hides the item after it", (t) => {
         assert.ok(!JSON.stringify(out).includes(FAKE), `${part} ${JSON.stringify(out)}`);
     }
   }
+});
+
+test("CO-27c: redactLine leaves a backslash run that stands before a quote", () => {
+  const value = ["Qv", "bnMkLpOiUy"].join("");
+  assert.equal(redactLine(`token=\\"${value}`), `token=\\"${value}`);
+  assert.equal(redactLine(`token=\\${value}`), "[redacted]");
 });
