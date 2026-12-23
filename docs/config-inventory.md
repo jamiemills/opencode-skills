@@ -13,6 +13,13 @@ claim, never by line number, so a citation survives edits to the file.
 repository path that does not exist; it does not check symbol names or claimed values.
 The cited claims were re-checked against the code when the line numbers were removed; test
 counts and results recorded "at implementation time" are historical.
+The same test keeps one class of environment variable names complete: names starting `CSM_`
+that are written out in full in a tracked `.mjs`, `.cjs`, `.js` or `.sh` file,
+a `Makefile`, or a file under `.github/workflows/` or `scripts/hooks/`, outside
+`bootstrap/package/`, `.agents/` and folders named `test`, `tests` or `fixtures*`. Each such
+name appears in this document, except the strings the test lists as not being environment
+variables. The test checks that a name is present, not what the document says about it. Other
+variable names are listed where found and are not checked.
 Values are classified per the plan's taxonomy:
 
 | Classification             | Meaning                                                                                                                                           |
@@ -53,9 +60,10 @@ These are cross-cutting surfaces every adapter migration must preserve.
   extend. Classification: **immutable invariant**.
 - **Makefile gates** — the `lint`, `fmt-check`, `check`, `test-orchestrate` and `test-e2e` targets of
   `Makefile`; `test-e2e` is env-gated by `CSM_BROWSE_E2E_REQUIRE=1`. Classification: **host ceiling** (repo tooling).
-- **Root `.env`** — gitignored (`.gitignore`), holds live deployment credentials. No skill or
-  library in this repository loads it (no dotenv consumer exists in `csm-*/`, `lib/`, or
-  `scripts/`). Names are recorded here; values must never appear in any artifact (enforced by
+- **Root `.env`** — gitignored (`.gitignore`), holds live deployment credentials. The typed-decision
+  code does read it: `resolveApiKey` in
+  `csm-orchestrate/lib/decision-adapter/key-resolution.mjs` takes a provider's key from `.env`
+  in the current directory when the process environment does not set it. Names are recorded here; values must never appear in any artifact (enforced by
   `tests/config-baseline/inventory.test.mjs`). Classification: **host-owned secrets, not config**.
 
 **Corrected:** a config resolver exists — `scripts/lib/trace-config.mjs` (via
@@ -212,6 +220,14 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 - `TMUX` / tmux session detection — `csm-build/SKILL.md` "Tmux Session Bootstrap" (**host environment sensing**, not configuration).
 - `CSM_AGENT_SESSION_EXEC` and other `CSM_AGENT_SESSION_*` markers — same section (**host environment sensing**).
 - `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-build/lib/loop-guard.mjs` (**skill-owned behavior**).
+
+Read by the continuation supervisor for builds (`scripts/opencode-plugin/` and `scripts/csm-continue.mjs`):
+
+- `CSM_CONTINUE_KILL` — kill switch, `decideContinuation` in `scripts/opencode-plugin/csm-continue-core.mjs`. It stops continuation unless the value is empty, `0`, `false`, `no`, `off`, `null` or `undefined` (any letter case) (**host ceiling**).
+- `CSM_CONTINUE_MODE` — `off` (any letter case) also stops continuation, `decideContinuation` (**host ceiling**).
+- `CSM_CONTINUE_MAX` — continuation budget, a non-negative integer, `maxContinuesFrom` in `scripts/opencode-plugin/csm-continue.js`; also read by `scripts/csm-continue.mjs` (**user setting candidate**).
+- `CSM_CONTINUE_RECORD` — path of the build record to continue, `readExplicitRecord` in `scripts/opencode-plugin/csm-continue.js`; it skips the freshness check (**user setting candidate**).
+- `CSM_CONTINUE_FRESH_MS` — how recently an auto-discovered record must have been updated, default 6 hours (`DEFAULT_FRESH_MS`), read in `scripts/opencode-plugin/csm-continue.js` (**user setting candidate**).
 
 ### Output paths and artifacts
 
@@ -388,10 +404,34 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 ### Environment variables
 
-- `CSM_DEBUG` — diagnostics, `csm-orchestrate/lib/index.mjs` and `scripts/run-orchestrator.mjs` (**user setting candidate**).
-- `CSM_DECISION_CLI`, `CSM_DECISION_STATE` — typed-decision CLI gate and state, `csm-orchestrate/lib/decision-adapter/consult.mjs` (**host ceiling**).
-- `AI_GATEWAY_API_KEY`, `OPENROUTER_ROUTER_KEY` — provider credentials, `VERCEL_API_KEY_ENV` and `OPENROUTER_API_KEY_ENV` under `csm-orchestrate/lib/decision-adapter/providers/{vercel,openrouter}.mjs` (**host-owned secrets, not config**).
-- Read by the repository scripts: `CSM_AGENT_SESSION_EXEC` and `CSM_TRACE_ENFORCE` (`scripts/run-orchestrator.mjs`), `CSM_TRACE_LOG` (`scripts/lib/trace-config.mjs`).
+- `CSM_DEBUG2` — when set, a crash inside `orchestrate()` prints its redacted stack, `csm-orchestrate/lib/index.mjs`; the crash message of `scripts/run-orchestrator.mjs` names it (**user setting candidate**).
+
+Agent sessions (spawning a real agent process):
+
+- `CSM_AGENT_SESSION_EXEC` — the value `1` opens the agent-session routes: the `--plan`/`--request` bypass in `scripts/run-orchestrator.mjs`, the executor in `scripts/lib/agent-session-executor.mjs`, `scripts/run-worker.mjs` and `resolveThinWorkerAdapter` in `csm-orchestrate/lib/skill-executor-handlers.mjs` (**host ceiling**).
+- `CSM_AGENT_SESSION_APPROVED` — **escape hatch** (the code calls it a test hook). With the value `1` and no `--approvals` module, `resolveBypassRefusal` in `scripts/run-orchestrator.mjs` makes up an approval for the `csm-build` bypass dispatch, with that capability's permissions, instead of asking the default autonomy policy. The code does not limit it to tests.
+- `CSM_AGENT_SESSION_AGENT_CLI` — path of the agent CLI the bypass spawns, `agentSessionExecutorOptions` in `scripts/run-orchestrator.mjs`; without it the executor reports `agent-session-not-configured` (**user setting candidate**).
+- `CSM_AGENT_SESSION_WORKTREE_ROOT` — a worktree directory for the session to use instead of a derived one, same function (**user setting candidate**).
+- `CSM_AGENT_SESSION_TIMEOUT_MS`, `CSM_AGENT_SESSION_POLL_INTERVAL_MS` — session timeout and output poll interval; a value that is not a positive number is ignored, same function (**user setting candidates**).
+- `CSM_AGENT_SESSION_ENVELOPE`, `CSM_AGENT_SESSION_EVIDENCE_DIR`, `CSM_AGENT_SESSION_CHILD_OUTPUT`, `CSM_AGENT_SESSION_ATTEMPT` — set by `scripts/lib/agent-session-executor.mjs` in the spawned agent's environment: the request file, the evidence directory, the output file to write and the attempt number (**skill-owned behavior**).
+
+Typed decisions:
+
+- `CSM_DECISION_PROVIDER` — provider id, `csm-orchestrate/lib/decision-adapter/providers/index.mjs`; unset or blank means `openrouter` (**user setting candidate**).
+- `CSM_DECISION_KILL` — the value `1` forces the adapter off, `createDecisionAdapter` in `csm-orchestrate/lib/decision-adapter/index.mjs` (**host ceiling**).
+- `CSM_DECISION_MODE` — only the value `off` has an effect: it forces the adapter off, same function (**host ceiling**).
+- `CSM_DECISION_CLI` — the value `1` lets `csm-orchestrate/lib/decision-adapter/cli.mjs` and `csm-orchestrate/lib/decision-adapter/consult.mjs` run (**host ceiling**).
+- `CSM_DECISION_INPUT` — JSON input for `csm-orchestrate/lib/decision-adapter/cli.mjs` when no argument is given (**user setting candidate**).
+- `CSM_DECISION_STATE` — the state `csm-orchestrate/lib/decision-adapter/consult.mjs` sends with the points (**user setting candidate**).
+- `CSM_DECISION_COVERAGE` — coverage profile, `createDecisionService` in `csm-orchestrate/lib/decision-adapter/service.mjs`: `off`, `shadow`, `wide` or `excessive`; unset means `wide`, and another value means `off` (**user setting candidate**).
+- `CSM_DECISION_MAX_CALLS`, `CSM_DECISION_MAX_COST` — call and cost caps, `createDecisionService`; a value that is not a positive number sets no cap (**user setting candidates**).
+- `CSM_DECISION_SERVICE` — `csm-orchestrate/lib/decision-adapter/service.mjs` exports the name as `DECISION_SERVICE_ENV`, and no code reads the variable.
+- `AI_GATEWAY_API_KEY`, `OPENROUTER_ROUTER_KEY` — provider keys, `VERCEL_API_KEY_ENV` and `OPENROUTER_API_KEY_ENV` under `csm-orchestrate/lib/decision-adapter/providers/{vercel,openrouter}.mjs` (**host-owned secrets, not config**).
+
+Tracing:
+
+- `CSM_TRACE_ENFORCE` — `off`, `auto` or `required`, `scripts/lib/trace-enforcement.mjs`. An explicit `--require-trace`/`--no-require-trace` flag wins, and with typed decisions active only the latter turns enforcement off (**user setting candidate**).
+- `CSM_TRACE_LOG` — absolute path of the shared trace log, `scripts/lib/trace-config.mjs` (**user setting candidate**).
 
 ### Output paths and artifacts
 
@@ -596,6 +636,21 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 ### Adapter seam
 
 - CLI flag parser + `loadConfig()` (`csm-upload/scripts/upload.mjs`) and `csm-upload/schemas/publication.schema.json` via `csm-upload/lib/publication.mjs`.
+
+## Repository script and CI environment variables
+
+These belong to repository tooling, not to one skill.
+
+- `CSM_RUN_ID` — run id recorded by `scripts/trace.mjs`, `scripts/wt-session.mjs` and `scripts/lib/temp-registry.mjs`.
+- `CSM_TRACE_FIXTURE` — the value `1` labels a trace entry `fixture` when the caller sets no label, `scripts/lib/trace-log.mjs`.
+- `CSM_ALLOWLIST_TODAY` — **escape hatch**: an ISO date that replaces today's date for the test-allowlist expiry in `allowlistToday`, `scripts/check-suite.mjs`. A past date lets an expired entry pass.
+- `CSM_ADAPTER_INTEGRATIONS` — the value `1` opts in to `make test-adapter-integrations` (`Makefile`).
+- `CSM_ADAPTER_INTEGRATIONS_APPROVED` — the value `1` stands for approval of those gates; the target skips without it. It is a variable the caller sets, not a checked approval record.
+- `CSM_ADAPTER_INTEGRATIONS_REQUIRED` — set to `1` by the `Makefile`, `.github/workflows/ci.yml` and `scripts/adapter-required-tests.mjs` which live integration tests read to decide whether to run or skip.
+- `CSM_BROWSE_E2E_REQUIRE` — the value `1` turns a skipped browser end-to-end run into a failure.
+- `CSM_BROWSE_E2E_SUMMARY` — where the browser end-to-end run writes its summary; set by `scripts/adapter-required-tests.mjs`.
+- `CSM_DECISION_LIVE_PARITY` — set to `1` by `make test-decision-live-parity` to opt in to the live provider parity test.
+- `CSM_WS_EVENT`, `CSM_WS_BEFORE`, `CSM_WS_DEFAULT_BRANCH` — inputs that choose the commit range for `.github/scripts/check-whitespace.sh`, set by `.github/workflows/ci.yml` (`Makefile` sets `CSM_WS_BEFORE`).
 
 ## Ownership collisions and no-config baseline summary
 

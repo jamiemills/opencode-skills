@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { dirname } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { CONSUMER_EDGES } from "../../lib/consumer-adapters/index.mjs";
 
 // T001 inventory contract: docs/config-inventory.md must exist, name all 14
 // skills, carry the eight required sections per skill, and contain no secret
@@ -230,4 +233,70 @@ test("every repository path cited by the inventory exists", () => {
   assert.ok(cited.length > 100, `only ${cited.length} cited paths found; is the parser broken?`);
   const missing = cited.filter((candidate) => !pathExists(candidate));
   assert.deepEqual(missing, [], `cited paths that do not exist: ${missing.join(" ")}`);
+});
+
+// `CSM_` environment variable names: the document and the source agree. A name
+// counts when it is written out in full; one assembled at run time from parts
+// would not be seen.
+const ENV_NAME = /(?<![A-Za-z0-9_])CSM_[A-Z0-9_]*[A-Z0-9](?![A-Za-z0-9_])/g;
+const ENV_SOURCE =
+  /\.(?:mjs|cjs|js|sh)$|(?:^|\/)Makefile$|^\.github\/workflows\/|^scripts\/hooks\//;
+const NOT_SOURCE = /(?:^|\/)(?:node_modules|\.agents|tests?|fixtures[^/]*)\/|^bootstrap\/package\//;
+const NOT_VARIABLES = new Map([
+  ["CSM_BUILD_OUTPUT_SCHEMA", "an export alias in csm-build/lib/current-context.mjs"],
+  ["CSM_EGRESS_DROP", "shorthand for the next name in a comment"],
+  ["CSM_EGRESS_DROP_COUNT", "the comment text of an iptables rule"],
+  ["CSM_EGRESS_RELAY_AUTH", "the prefix of a line on the relay connection"],
+  ["CSM_EGRESS_RELAY_V1", "a marker inside the generated relay script"],
+]);
+
+function sourceEnvNames() {
+  // Tracked files only, so that a stray untracked file cannot change the result.
+  const files = execFileSync("git", ["ls-files", "-z", "--cached"], {
+    cwd: REPO,
+    encoding: "utf8",
+  });
+  const names = new Set();
+  for (const file of files.split("\0")) {
+    if (!ENV_SOURCE.test(file) || NOT_SOURCE.test(file)) continue;
+    const full = path.join(REPO, file);
+    if (!fs.existsSync(full)) continue;
+    for (const name of fs.readFileSync(full, "utf8").match(ENV_NAME) ?? []) names.add(name);
+  }
+  return names;
+}
+
+test("inventory and source agree on the CSM_ environment variable names", () => {
+  const source = sourceEnvNames();
+  const documented = new Set(fs.readFileSync(DOC, "utf8").match(ENV_NAME));
+  const missing = [...source].filter((name) => !documented.has(name) && !NOT_VARIABLES.has(name));
+  assert.deepEqual(
+    missing.toSorted(),
+    [],
+    `in the source, not in the document: ${missing.join(" ")}`,
+  );
+  const unknown = [...documented].filter((name) => !source.has(name));
+  assert.deepEqual(
+    unknown.toSorted(),
+    [],
+    `in the document, in no source file: ${unknown.join(" ")}`,
+  );
+  const stale = [...NOT_VARIABLES.keys()].filter((name) => !source.has(name));
+  assert.deepEqual(stale, [], `excluded names no longer in the source: ${stale.join(" ")}`);
+});
+
+const NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split(
+  " ",
+);
+
+test("the consumer-edge passage lists exactly the registered edges", () => {
+  const passage = /^- \*\*Consumer edge registry\*\*[^]*?(?=^- \*\*)/m.exec(
+    fs.readFileSync(DOC, "utf8"),
+  )?.[0];
+  assert.ok(passage, "no 'Consumer edge registry' passage");
+  const listed = [...new Set([...passage.matchAll(/`([a-z-]+->[a-z-]+)`/g)].map((m) => m[1]))];
+  const registered = Object.keys(CONSUMER_EDGES);
+  assert.deepEqual(listed.toSorted(), registered.toSorted());
+  const stated = /defines the (\w+) typed/.exec(passage)?.[1];
+  assert.equal(stated, NUMBER_WORDS[registered.length] ?? String(registered.length));
 });
