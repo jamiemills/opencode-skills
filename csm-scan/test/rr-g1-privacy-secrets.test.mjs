@@ -991,6 +991,14 @@ test("R4-S3 the symbols SKILL.md names are declared in privacy.mjs", () => {
   assert.deepEqual(undeclared(skill()), []);
 });
 
+// FU-069: the prose line SKILL.md quotes, with the output it states.
+test("FU-069 the prose line SKILL.md quotes is written as it says", () => {
+  const stated = /The prose line `([^`]+)`, for example, is written as `([^`]+)`/.exec(skill());
+  assert.ok(stated, "SKILL.md no longer gives the prose example");
+  assert.equal(stated[1], "see --password below");
+  assert.equal(redactArtifactValue(stated[1]), stated[2]);
+});
+
 const oneExample = (kind, example) =>
   `<!-- redaction-examples: redactArtifactValue ${kind} -->\n\n- \`${example}\`\n\n<!-- /redaction-examples -->\n`;
 test("R4-S3 a false example or an unknown symbol is noticed", () => {
