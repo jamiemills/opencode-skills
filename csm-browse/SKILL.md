@@ -132,39 +132,81 @@ An unrecognized verb prints `Unknown verb: <verb> — see SKILL.md verb table` t
 
 Redaction covers captured console, exception and log events, network URLs (`events.jsonl`, read by `console` and `network`) and `daemon.log`, which is redacted one line at a time. `text`, `html` and `eval` print page content as it is. Treat redacted output as still sensitive.
 
-A **known name** is a name that contains `pass`, `token`, `secret`, `api_key`, `apikey`, `api-key`, `auth`, `cookie`, `credential` or `session`, in any case. A **URL name** is exactly `code`, `key`, `sig`, `signature`, `x-amz-signature`, `x-goog-signature`, `mac`, `jwt`, `sid` or `state`, in any case. Redaction hides these (`V` is the secret). Each holds for text with no other credential word in front of it; see the note after the list.
+The definition is `redactTelemetry` in `lib/security.mjs`, with the rules held in `SENSITIVE_KEY`, `URL_CREDENTIAL_PARAM`, `HEADER_NAME_RE`, `redactString`, `redactChain` and `redactAloneRules` and the patterns and functions they call: text those rules match is replaced and other text is left in place, though a URL can come out re-encoded.
 
-- In event data (objects): a string under a key that is a known name; the `value` beside a `name` that is a known name; and the second item of a two-item array whose first is `authorization`, `proxy-authorization`, `cookie` or `set-cookie`. A string that is valid JSON as a whole (an object or array) is read as objects.
-- In text, `name=V` or `name: V` with a known name, at the start or after a space, `&`, `#`, `;`, `,` or `?`. The name starts with a letter, holds letters, digits, `_` and `-`, and may hold one `.` or `:`. A quoted value is hidden to the next quote of the same kind. An unquoted value is hidden up to the first space, `&`, `#`, `;`, `,` or `?`.
-- The same pair straight after `(`, `[`, `{` or `|`. Here an unquoted value also ends at `)`, `]`, `}` or `|`, and a quoted one at the end of its line. A dotted name with a line number, as in `(auth.js:12)`, is left, and so is an unquoted value that starts with `[` or `{`.
-- A quoted known name of letters, digits, `_`, `.`, `:` and `-`, then `:` or `=`, as in JSON inside other text (`"token": "V"`). The value is one quoted string on one line, or one unquoted word of letters and digits.
-- After `authorization:` or `proxy-authorization:` (or `=`): the rest of the line. A quoted value, or a quoted header, is hidden up to its closing quote.
-- After `cookie:` or `set-cookie:` followed by `name=value`: the rest of the line, up to a quote.
-- After the word `Bearer` or `Basic`: a value of 8 or more letters, digits or `._~+/-`, when it holds a digit, one of `_~+/`, a capital after a small letter, or a dot before a letter.
-- In prose, after `token`, `password`, `secret` or `api key` (also with `is` or `was`) and a space: a value of 16 or more letters, digits or `._~+/=-` that holds a digit in its first 256 characters.
-- A quoted value after `sig` or `signature` and `=` or `:`.
-- In an `http`, `https`, `ws`, `wss` or `ftp` URL that parses, alone or inside text, and in a `scheme://` URL that is the whole string: the user name and password, and the value of a query or fragment parameter with a known name or a URL name. Inside text, a URL ends at a space, a quote, `<` or `>`.
-- A value after `?`, `&` or `#` and a URL name with `=`, up to a space, quote or separator.
+In the examples `<value>` stands for the secret, a run of 12 letters and digits; `<16 letters and digits>` and `<12 digits>` give another length or kind. The unit tests run each one.
 
-Note: the rules run one after another. Earlier text that holds a known name, `Bearer`, `Basic`, `sig` or a URL can make a later rule miss its value, and then `V` is written. For example: `token: password: V`, `token: {"token": "V"}` and `basic password=V`.
+Some inputs whose secret is hidden, for example:
 
-Everything else is written in clear. For example:
+<!-- redaction-examples: redactTelemetry hidden -->
 
-- The rest of an unquoted value: `password: correct V`, `password=ab;V`, or after `&`, `,`, `#` or `?`.
-- Other names: `pwd=V`, `private_key=V`, `pin=V`, `otp=V`, and in prose `code=V` or `sig=V`.
-- A known name written another way: `--token=V`, `-token=V`, `@token=V`, `$token=V`, `_token=V`, `a+token=V`, `a/token=V`, `a.b.token=V`, `**password**: V`, `*token*: V`, a name in backticks, `cfg["token"]="V"`, `["token"]="V"`.
-- A pair straight after a quote, a backtick or `>`: `"token=V"`, `>token=V`.
-- In JSON inside other text: keys such as `"$token"`, `"@token"`, `"a/token"` or `"my token"`, and HTML-entity (`&quot;`, `&#39;`), `\u0022` or curly quotes.
-- `token -> V` and `token => V`.
-- Markup: `<token>V</token>`, `<input name="token" value="V">`.
-- A value in a URL path: `https://host/token/V`.
-- A value with no name beside it, such as a bare JWT or an `sk-` key. No token is hidden by its shape alone.
-- Prose with a short or digit-less value, or `token "V"`, `password is 'V'`, `token (V)`, a value on the next line after `token`, `credential V`, `secret key V`.
-- `;sig=V`, and the same after `\x26`, `&#38;` or `&#x26;`, for the other URL names too.
-- The second line of a quoted value: `{"password": "ab<newline>V"}` or `(password="ab<newline>V")` inside other text.
-- A URL password in other schemes inside other text (`postgres://u:V@host`), and in a `jdbc:` URL even on its own.
-- A credential inside an encoded nested URL: `?next=%2Fcb%3Ftoken%3DV`.
-- In event data: `"token": ["V"]`, `"token": {"v": "V"}`, a number under a known name (inside other text the number is hidden), `["token", "V"]`, `{"key": "token", "value": "V"}`, a pair used as an object key, and a value logged as a separate `console` argument from its name.
+- `{"password": "<value>"}`
+- `{"name": "session_token", "value": "<value>"}`
+- `["authorization", "<value>"]`
+- `password=<value>`
+- `x api_key: <value>`
+- `x password="ab <value>"`
+- `x (token=<value>)`
+- `x [auth: <value>]`
+- `x {"token": "<value>"} y`
+- `x {"password": <12 digits>}`
+- `authorization: Custom <value>`
+- `proxy-authorization=<value>`
+- `cookie: theme=dark; sid=<value>`
+- `x Bearer <value> y`
+- `x Basic <value> y`
+- `got token <16 letters and digits>`
+- `x sig='<value>'`
+- `https://user:<value>@host.invalid/path`
+- `https://host.invalid/path?state=<value>`
+- `https://host.invalid/path#sid=<value>`
+- `pwd://user:<value>@host.invalid/path`
+- `pwd://user:<value>token: token@host.invalid/path`
+- `/callback?code=<value>`
+- `basic password=<value>`
+- `token: password: <value>`
+- `token: {"token": "<value>"}`
+- `password: token: <value>`
+
+<!-- /redaction-examples -->
+
+Some inputs whose secret is left in clear, for example:
+
+<!-- redaction-examples: redactTelemetry clear -->
+
+- `password: correct <value>`
+- `password=ab;<value>`
+- `pwd=<value>`
+- `private_key=<value>`
+- `code=<value>`
+- `--token=<value>`
+- `$token=<value>`
+- `a/token=<value>`
+- `**password**: <value>`
+- `cfg["token"]="<value>"`
+- `"token=<value>"`
+- `x >token=<value>`
+- `x {"my token": "<value>"}`
+- `token -> <value>`
+- `<token><value></token>`
+- `<input name="token" value="<value>">`
+- `https://host.invalid/token/<value>`
+- `x <value>` a value with no name beside it
+- `got token <value>`
+- `password is '<value>'`
+- `credential <value>`
+- `x ;sig=<value>`
+- `{"message": "x (password=\"ab\n<value>\")"}`
+- `x postgres://user:<value>@host.invalid/db`
+- `jdbc:postgresql://user:<value>@host.invalid/db`
+- `?next=%2Fcb%3Ftoken%3D<value>`
+- `{"token": ["<value>"]}`
+- `{"token": {"v": "<value>"}}`
+- `["token", "<value>"]`
+- `{"key": "token", "value": "<value>"}`
+- `{"token=<value>": 1}`
+
+<!-- /redaction-examples -->
 
 ## Login composition example
 

@@ -2,6 +2,7 @@
 // the scheme word in front of it.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { redactTelemetry, redactUrl } from "../../lib/security.mjs";
 
 // Assembled at run time so no credential-shaped literal is committed.
@@ -451,5 +452,166 @@ test("CO-7 the extra scans do not take away the word a later rule needs", () => 
   ]) {
     const out = redactTelemetry(line);
     assert.ok(!out.includes(secret), `leaked from ${line}: ${out}`);
+  }
+});
+
+// Each rule also runs by itself over the text as it arrived, so that what one
+// rule removes cannot be the thing another one goes by.
+const shortValue = ["Zq7", "fake", "value", "k9"].join("-");
+const passWord = ["pass", "word"].join("");
+const dq = String.fromCharCode(34);
+
+test("CO-26 a URL password holding a credential name and a separator stays hidden", () => {
+  for (const scheme of ["pwd", "db", "https"]) {
+    const line = `${scheme}://u:${shortValue}${tokenKey}: ${tokenKey}@h.invalid/x`;
+    for (const value of [line, { message: line }, [line]]) {
+      const out = JSON.stringify(redactTelemetry(value));
+      assert.ok(!out.includes(shortValue), `leaked: ${out}`);
+    }
+  }
+});
+
+test("CO-26 one rule's value being another's label hides both", () => {
+  const spoiled = [
+    `basic ${passWord}=${shortValue}`,
+    `${tokenKey}: ${passWord}: ${shortValue}`,
+    `${tokenKey}: {${dq}${tokenKey}${dq}: ${dq}${shortValue}${dq}}`,
+    `${tokenKey}: ${JSON.stringify({ [tokenKey]: shortValue })}`,
+    `${passWord}: ${tokenKey}: ${shortValue}`,
+  ];
+  for (const line of spoiled) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(shortValue), `leaked from ${line}: ${out}`);
+    assert.match(out, /REDACTED/);
+  }
+});
+
+// A string that parses as one URL loses its line breaks, so the value of a
+// query or fragment pair runs on over the next line.
+test("CO-26 a pair value that runs over a line break in a URL stays hidden", () => {
+  const line = `pwd://u:(${tokenKey}=a@h.invalid/x#pass=b\n${shortValue}`;
+  const out = redactTelemetry(line);
+  assert.ok(!out.includes(shortValue), `leaked: ${out}`);
+});
+
+// A small seeded generator, so that a failure can be repeated.
+function seeded(seed) {
+  let state = seed;
+  return (list) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return list[Math.floor((state / 4294967296) * list.length)];
+  };
+}
+
+test("CO-26 property: what a rule hides on its own stays hidden after other text", () => {
+  const value = ["Qx7v", "Lm2k", "Rt9w", "Bn4s", "Hd6j"].join("");
+  // One form for each rule.
+  const forms = [
+    `${tokenKey}=${value}`,
+    `{${dq}${passWord}${dq}: ${dq}${value}${dq}}`,
+    `(${tokenKey}=${value})`,
+    `Bearer ${value}`,
+    `basic ${value}`,
+    `authorization: ${value}`,
+    `cookie: a=${value}`,
+    `?code=${value}`,
+    `${amp}code=${value}`,
+    `%5Cu0026code%3D${value}`,
+    `sig=${dq}${value}${dq}`,
+    `?state=${dq}${value}${dq}`,
+    `${passWord} is ${value}`,
+    `https://u:${value}@h.invalid/x`,
+    `https://h.invalid/p?state=${value}`,
+    `https://h.invalid/p#sid=${value}`,
+  ];
+  const leads = [
+    "",
+    `${tokenKey}: `,
+    `${passWord}: ${tokenKey}: `,
+    `basic ${passWord}=`,
+    "Bearer ",
+    `${tokenKey}=`,
+    "note: ",
+    "pwd://u:",
+    `x sig=`,
+    `${tokenKey}: {${dq}n${dq}: 1} `,
+  ];
+  const tails = ["", " ok", "@h.invalid/x", "; done", `\n${tokenKey}: x`];
+  for (const form of forms) {
+    const out = redactTelemetry(form);
+    assert.ok(!out.includes(value), `alone: ${form} gave ${out}`);
+  }
+  const pick = seeded(0x26ab);
+  for (let round = 0; round < 3000; round += 1) {
+    const input = pick(leads) + pick(leads) + pick(forms) + pick(tails);
+    const out = redactTelemetry(input);
+    assert.ok(!out.includes(value), `leaked from ${JSON.stringify(input)}: ${out}`);
+  }
+});
+
+test("CO-26 the scans of each rule alone grow linearly", () => {
+  const depths = (count) => {
+    let text = "x ";
+    for (let index = 0; index < count; index += 1)
+      text += `${dq}${tokenKey}${dq}:${"\\".repeat(index)}${dq} `;
+    return text + "a".repeat(text.length);
+  };
+  const units = [
+    `${tokenKey}: ${passWord}: `,
+    "pwd://u:a token: token@h/x ",
+    "basic password=abcdefgh1 ",
+    `${tokenKey}=${passWord}=`,
+  ];
+  const pairs = units.map((unit) => [
+    `x ${unit.repeat(Math.ceil(50000 / unit.length))}`,
+    `x ${unit.repeat(Math.ceil(400000 / unit.length))}`,
+  ]);
+  pairs.push([depths(350), depths(1000)]);
+  for (const [small, large] of pairs) {
+    const times = bestTime(large) / (bestTime(small) + 2);
+    const sizes = large.length / small.length;
+    assert.ok(times < sizes * 3, `${JSON.stringify(small.slice(0, 40))} grew ${times.toFixed(1)}x`);
+  }
+});
+
+// The examples in SKILL.md say what is hidden; each is run here.
+const KINDS = {
+  value: "Qm7Kx2Vd9Rb4",
+  "letters and digits": "Hn5Tq8Wz3Lc6",
+  digits: "5839201746",
+};
+function secretFor(count, kind) {
+  return KINDS[kind].repeat(Math.ceil(count / KINDS[kind].length)).slice(0, count);
+}
+
+test("CO-26 every redaction example in SKILL.md holds", () => {
+  const document = readFileSync(new URL("../../SKILL.md", import.meta.url), "utf8");
+  const lists = [
+    ...document.matchAll(
+      /<!-- redaction-examples: (\S+) (hidden|clear) -->([\s\S]*?)<!-- \/redaction-examples -->/g,
+    ),
+  ];
+  assert.deepEqual(
+    lists.map((list) => list[2]),
+    ["hidden", "clear"],
+  );
+  for (const [, id, side, body] of lists) {
+    assert.equal(id, "redactTelemetry");
+    const items = [...body.matchAll(/^- (`+)(.+?)\1/gm)].map((item) => item[2]);
+    assert.ok(items.length > 0, `no ${side} examples`);
+    assert.equal(items.length, body.match(/^- /gm).length, `unread ${side} item`);
+    for (const item of items) {
+      const secrets = [];
+      const input = item.replace(
+        /<(?:(value)|(\d+) (letters and digits|digits))>/g,
+        (_whole, value, count, kind) => {
+          secrets.push(value ? secretFor(12, "value") : secretFor(Number(count), kind));
+          return secrets.at(-1);
+        },
+      );
+      assert.equal(secrets.length, 1, `one placeholder in ${item}`);
+      const shown = redactTelemetry(input).includes(secrets[0]);
+      assert.equal(shown, side === "clear", `${side} example is wrong: ${item}`);
+    }
   }
 });
