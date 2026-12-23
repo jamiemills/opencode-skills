@@ -1,6 +1,7 @@
 // Redaction and projection gaps in shared/privacy.mjs and token-families.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   assertArtifactRedacted,
   projectSarif,
@@ -817,10 +818,19 @@ test("CO-28 names and URLs late in a run are redacted as before", () => {
 // Four times the line length: about 4 times the time, up to about 8 where the
 // longer lines no longer share a segment. Quadratic patterns gave about 30.
 test("CO-28 redaction time grows in step with the line length", () => {
-  for (const unit of ["a-", "sk-", "token-", "http://"]) {
+  // R4-S1: the last three end a value run of the lower-case assignment rule.
+  for (const [unit, end] of [
+    ["a-", ""],
+    ["sk-", ""],
+    ["token-", ""],
+    ["http://", ""],
+    ["a_pwd=", "{"],
+    ["a_secret=", ","],
+    ["_pwd=", "("],
+  ]) {
     const measure = () => {
       const [small, large] = [2000, 8000].map((width) => {
-        const line = `${unit.repeat(width).slice(0, width - 1)}\n`;
+        const line = `${unit.repeat(width).slice(0, width - 1 - end.length)}${end}\n`;
         const input = line.repeat(8);
         let best = Infinity;
         for (let sample = 0; sample < 3; sample += 1) {
@@ -836,4 +846,162 @@ test("CO-28 redaction time grows in step with the line length", () => {
     if (ratio >= 16) ratio = measure();
     assert.ok(ratio < 16, `${unit}: x${ratio.toFixed(1)}`);
   }
+});
+
+// R4-S1: a value run that ends on a closing character is passed over once.
+test("R4-S1 lower-case assignments around an unended value run are redacted as before", () => {
+  for (const [input, expected] of [
+    ["a_pwd=a_pwd=a_pwd={", "a_pwd=a_pwd=a_pwd={"],
+    [`a_pwd=x{ a_pwd=${FAKE}`, "a_pwd=x{ a_pwd=[redacted]"],
+    [`a_pwd={a_pwd=${FAKE}`, "a_pwd={a_pwd=[redacted]"],
+    // The first name takes the second as its value; SKILL.md lists this.
+    [`a_pwd=a_pwd="${FAKE}"`, `a_pwd=[redacted]"${FAKE}"`],
+    [`a_pwd=a_pwd=${FAKE};b`, "a_pwd=[redacted];b"],
+    [`a_pwd=a.b_pwd=${FAKE}`, "a_pwd=a.b_pwd=[redacted]"],
+    [`a_pwd=a_pwd=${FAKE}{`, `a_pwd=a_pwd=${FAKE}{`],
+  ])
+    assert.equal(redactArtifactValue(input), expected, JSON.stringify(input));
+});
+
+// R4-S2: after a key header a name is tried again, as before CO-28. The name
+// then takes `token:` as its value, so the word after it stays. This pins the
+// output, not a safe result: SKILL.md lists the chained label as left in clear.
+test("R4-S2 a token name straight after a lower-case key header is matched as before", () => {
+  const dashes = "-".repeat(5);
+  const header = `${dashes}begin private key${dashes}`;
+  for (const gap of [" ", "\n"])
+    assert.equal(
+      redactArtifactValue(`${header}x_token=token:${gap}now`),
+      `[redacted][redacted]${gap}now`,
+    );
+});
+
+// R4-S3: every redaction example of SKILL.md, run through the function it is
+// listed for.
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+const RUNNERS = {
+  redactArtifactValue: (input) => redactArtifactValue(input),
+  "redactArtifactValue.json": (input) => redactArtifactValue(JSON.parse(input)),
+};
+
+const PLACEHOLDER =
+  /<(?:(value|word|address|newline|backtick)|(\d+) (letters and digits|capital letters and digits|digits))>/g;
+const ALPHABETS = {
+  "letters and digits": "q7Zk2Wm9Xv4Rt6Yb",
+  word: "qZkWmXvRtYbNcJhP",
+  "capital letters and digits": "Q7ZK2WM9XV4RT6YB",
+  digits: "8530174926",
+};
+
+// Built at run time, so that no secret-shaped literal is committed. Each
+// placeholder of an example gets its own stretch of the alphabet.
+function expand(example) {
+  const values = [];
+  const take = (alphabet, size) => {
+    const from = values.length * 5;
+    const value = alphabet
+      .repeat(Math.ceil((from + size) / alphabet.length))
+      .slice(from, from + size);
+    values.push(value);
+    return value;
+  };
+  const input = example.replace(PLACEHOLDER, (_, name, length, kind) => {
+    if (name === "newline") return "\n";
+    if (name === "backtick") return "`";
+    if (name === "address") return ["someone", "host.invalid"].join("@");
+    if (name === "word") return take(ALPHABETS.word, 12);
+    if (name === "value") return take(ALPHABETS["letters and digits"], 12);
+    return take(ALPHABETS[kind], Number(length));
+  });
+  return { input, values };
+}
+
+function exampleLists(text) {
+  const lists = [
+    ...text.matchAll(
+      /^<!-- redaction-examples: (\S+) (hidden|clear) -->\n([\s\S]*?)^<!-- \/redaction-examples -->$/gm,
+    ),
+  ];
+  assert.equal(
+    lists.length,
+    text.split("<!-- redaction-examples").length - 1,
+    "a redaction-examples marker is malformed",
+  );
+  assert.ok(lists.length > 0, "no example list");
+  return lists.map(([, id, kind, body]) => {
+    assert.ok(Object.hasOwn(RUNNERS, id), `unknown example id ${id}`);
+    const examples = body
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const item = /^- `([^`]+)`/.exec(line);
+        assert.ok(item, `${id} ${kind}: item without a backticked input: ${line}`);
+        return item[1];
+      });
+    assert.ok(examples.length > 0, `${id} ${kind}: empty list`);
+    return { id, kind, examples };
+  });
+}
+
+// Hidden: no four characters in a row of a value remain. Clear: each is whole.
+const holds = {
+  hidden: (output, values) =>
+    values.every((value) =>
+      Array.from({ length: value.length - 3 }, (_, at) => value.slice(at, at + 4)).every(
+        (run) => !output.includes(run),
+      ),
+    ),
+  clear: (output, values) => values.every((value) => output.includes(value)),
+};
+
+function falseExamples(text) {
+  return exampleLists(text).flatMap(({ id, kind, examples }) =>
+    examples.filter((example) => {
+      const { input, values } = expand(example);
+      // An example without a secret would pass as hidden and as clear.
+      if (values.length === 0) return true;
+      return !holds[kind](JSON.stringify(RUNNERS[id](input)), values);
+    }),
+  );
+}
+
+// The symbols the sentence that names the code gives.
+function undeclared(text) {
+  const sentence = /^The definition is (.+?): text those rules match/m.exec(text)?.[1];
+  assert.ok(sentence, "no sentence names the code");
+  const names = [...sentence.matchAll(/`([A-Za-z_]+)`/g)].map((match) => match[1]);
+  assert.ok(names.length > 1, "the sentence names no symbols");
+  const source = read("../lib/scan/shared/privacy.mjs");
+  return names.filter(
+    (name) =>
+      !new RegExp(`^(?:export )?(?:const|function) ${name}\\b|^import \\{ ${name} \\}`, "m").test(
+        source,
+      ),
+  );
+}
+
+const skill = () => read("../SKILL.md");
+
+test("R4-S3 every redaction example in SKILL.md behaves as listed", () => {
+  assert.deepEqual(falseExamples(skill()), []);
+});
+
+test("R4-S3 the symbols SKILL.md names are declared in privacy.mjs", () => {
+  assert.deepEqual(undeclared(skill()), []);
+});
+
+const oneExample = (kind, example) =>
+  `<!-- redaction-examples: redactArtifactValue ${kind} -->\n\n- \`${example}\`\n\n<!-- /redaction-examples -->\n`;
+test("R4-S3 a false example or an unknown symbol is noticed", () => {
+  for (const [kind, example] of [
+    ["hidden", "Bearer <value>"],
+    ["clear", "password=<value>"],
+    ["hidden", "password=hunter"],
+  ])
+    assert.deepEqual(falseExamples(oneExample(kind, example)), [example]);
+  assert.deepEqual(
+    undeclared("The definition is `redactArtifactValue` and `NO_SPANS`: text those rules match"),
+    ["NO_SPANS"],
+  );
 });

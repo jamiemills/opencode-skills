@@ -280,9 +280,13 @@ const SECRET_SPANS = Object.freeze([
   ],
   // `my_password=value`: a literal only, not a `$` reference, a call or a
   // property access; spaces around `=` only before a quoted value.
+  // An unquoted run that ends where a value may not (`<>{}()[],`) is taken
+  // once, as `unended`, and put back as it was. A later name inside that run
+  // would end there too, and no quote can follow its `=`, so none is lost and
+  // `a_pwd=a_pwd=…{` stays linear.
   [
-    /(?<![A-Za-z0-9_$])([a-z0-9_]*?_(?:password|pwd|secret)(?:=|[ \t]*=[ \t]*(?=["'])))(?:"(?!\$|<|\{\{)(?:\\[^\n]|[^"\\\n])+"|'(?!\$|<|\{\{)(?:\\[^\n]|[^'\\\n])+'|(?!(?:[A-Za-z_]\w*(?:\??\.|::|->)[A-Za-z_]|(?:None|null|nil|true|false|undefined)(?![\w-])))[^\s"'`;&|$<>{}()[\]=,][^\s"'`;&|<>{}()[\],]*(?![^\s"'`;&|]))/g,
-    (_match, key) => `${key}[redacted]`,
+    /(?<![A-Za-z0-9_$])([a-z0-9_]*?_(?:password|pwd|secret)(?:=|[ \t]*=[ \t]*(?=["'])))(?:"(?!\$|<|\{\{)(?:\\[^\n]|[^"\\\n])+"|'(?!\$|<|\{\{)(?:\\[^\n]|[^'\\\n])+'|(?!(?:[A-Za-z_]\w*(?:\??\.|::|->)[A-Za-z_]|(?:None|null|nil|true|false|undefined)(?![\w-])))[^\s"'`;&|$<>{}()[\]=,][^\s"'`;&|<>{}()[\],]*(?:(?![^\s"'`;&|])|(?<unended>)))/g,
+    (match, key, unended) => (unended === undefined ? `${key}[redacted]` : match),
   ],
   ...TOKEN_SPANS,
 ]);
@@ -327,14 +331,20 @@ const RETINA_SPANS = Object.freeze([...ARTIFACT_SPANS, [RETINA_LIKE_ADDRESS, red
 // SEGMENT characters each, and a longer line is replaced outright. The seam
 // check also reads the whole lines on both sides of each boundary.
 //
-// Measured cost (best of three, loaded laptop, so read the figures as rough).
-// Time grows in step with the length of the text. Four times the line length
-// took at most about 5.5 times as long for one line. For 25 or 100 lines it mostly took
-// 7 to 9 times as long: a line over half SEGMENT fills a segment alone, so each
-// seam reads two whole lines again. The worst shape found, `a@2x.png-` repeated,
-// took about 13 times, probably because its redacted text is longer. 25 lines of
-// 8,000 characters of `a-` take about 90 ms; text dense with redactions takes
-// more, for example 160 ms for `--password \` newline `token: ` repeated.
+// Three patterns were changed to try a name or a URL once in a run: the
+// `*_token` name in SECRET, the URL query span, and the unquoted value of the
+// lower-case assignment rule. Measured ratios of the time for lines of 8,000
+// characters against 2,000 (each line is the unit repeated and cut, the closing
+// character if one is named, then a newline; best of five, a loaded laptop),
+// before these changes -> after, for one line and for 25 lines:
+//   `a-`                13 -> 4     25 -> 8
+//   `sk-`               14 -> 4     28 -> 8
+//   `http://`           14 -> 4     29 -> 7
+//   `a_pwd=` then `{`   16 -> 4     29 -> 6
+//   `a_secret=` then `,` 14 -> 4    31 -> 6
+//   `_pwd=` then `(`    13 -> 4     30 -> 7
+// Not changed, and the worst found of the shapes tried, over 25 lines: `a@2x.png-`
+// 12, and `mysql "<60 letters>" ` 11 (5.6 for one line).
 const SEGMENT = 8192;
 // Cross-line matches (`password:` then the value) are checked this far either
 // side of a segment boundary.

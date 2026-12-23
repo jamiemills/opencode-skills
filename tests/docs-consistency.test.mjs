@@ -601,20 +601,32 @@ const familiesMatching = (text) =>
 const kept = (text) => assert.equal(redactArtifactValue(text), text);
 
 test("X3-ORCH-2: the command-line password limits match the redactor", () => {
-  has(
-    "csm-scan/SKILL.md",
-    /a password, or part of one, can remain in NORMS\.json/,
-    /plain value is redacted in `--password=<value>`, and in `mysql -p<password>`/,
-    /closing quote or backtick/,
-    /only if the text also matches a token family/,
-    /follows `--password` on the same line, with only spaces or tabs between/,
-    /an option that starts with an ASCII letter after its one or two dashes/,
-    /anything else separates from `--password` can remain even when it is quoted or holds a digit/,
-    /next line after a `\\` line continuation is redacted/,
-    /element that follows "--password" in an array or in quoted list text/,
-    /a YAML list item below `- --password`/,
-    /shaped like a port mapping/,
-  );
+  has("csm-scan/SKILL.md", /only if the text also matches a token family/);
+  const lists = exampleLists(read("csm-scan/SKILL.md"), "csm-scan");
+  for (const [kind, ...examples] of [
+    [
+      "hidden",
+      "tool --password=<value>",
+      "mysql -p<value> db",
+      'sh -c "tool --password <word>"',
+      "tool --password <word> -h db",
+      "tool --password \\<newline>  <word> extra",
+      '["tool", "--password", "<word>"]',
+    ],
+    [
+      "clear",
+      "tool --password <word> extra",
+      "tool --password<newline><value>",
+      '"--password" "<value>"',
+      "args:<newline>  - --password<newline>  - <value>",
+      "mysql -p<4 digits>:<4 digits>",
+    ],
+  ])
+    for (const example of examples)
+      assert.ok(
+        lists.some((list) => list.kind === kind && list.examples.includes(example)),
+        `csm-scan/SKILL.md does not list as ${kind}: ${example}`,
+      );
   lacks(
     "csm-scan/SKILL.md",
     /or another option\)/,
