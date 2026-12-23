@@ -506,6 +506,7 @@ export class DisposableExportStore {
 }
 
 // A canonical csm artifact is machine data: file names it mentions are not inputs.
+// The schema id is self-declared: the file-name check catches mistakes, not a hostile producer.
 function isCanonicalArtifact(node) {
   return (
     typeof node.schema === "string" &&

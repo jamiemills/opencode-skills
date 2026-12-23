@@ -58,6 +58,7 @@ function identity(value, prefix) {
 // Lifecycle comes from the journal state alone. The event text is free prose
 // ("one source failed to load, retried"), and no journal state means failed or
 // quarantined: every state before SAVED is resumable (SKILL.md).
+// Research envelopes never emit artifact.verified, artifact.created or artifact.quarantined events.
 function journalEventType({ state }) {
   if (state === "SAVED") return "run.completed";
   if (state === "BLOCKED") return "run.failed";

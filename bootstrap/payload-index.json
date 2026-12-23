@@ -656,8 +656,8 @@
       },
       {
         "path": "payload/skills/csm-deep-research/lib/research.mjs",
-        "sha256": "1adcbc4c6ff258bf8d3892926c2275835e1e922ac8e8237dc088ae966a255b6b",
-        "bytes": 12039,
+        "sha256": "50d4579cfa384dfc4832864125269102050b3736b5b57db984391c06f68f86f8",
+        "bytes": 12140,
         "mode": "0644"
       },
       {
@@ -2435,8 +2435,8 @@
       },
       {
         "path": "payload/lib/publication/index.mjs",
-        "sha256": "f3e2da2a62e930ee4a698ed9919792f4460f431c547f110c4b049666c5960630",
-        "bytes": 27468,
+        "sha256": "7fe8ae0c488d08c929e99096e2ee6a09295dd9d95fad2d7570bc9b47deee2f65",
+        "bytes": 27565,
         "mode": "0644"
       },
       {
