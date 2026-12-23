@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { optimize } from "../lib/optimizer/index.mjs";
 import { validateProducerArtifacts } from "../lib/artifacts/index.mjs";
-import { AppendOnlyLedger } from "../lib/ledger/index.mjs";
+import { AppendOnlyLedger, hash } from "../lib/ledger/index.mjs";
 import { loadSchemaRegistry } from "../../lib/schema-runtime/index.mjs";
 
 const root = () => mkdtemp(join(realpathSync(tmpdir()), "csm-remediation-"));
@@ -352,5 +352,118 @@ test("I-17 allowedPaths '.' and './' mean the whole workspace", async () => {
       report.trials.map((trial) => trial.decision),
       ["keep", "reject"],
     );
+  }
+});
+
+test("FU-086 a malformed changedBytes declaration is outside the mutation boundary", async () => {
+  const calls = [];
+  const malformed = [Number.NaN, "abc", -1, 1.5, "5", null];
+  const { report } = await run(
+    await root(),
+    contract("fu086", { mutation: { mode: "diff", maxChangedBytes: 10 } }),
+    {
+      candidates: malformed.map((changedBytes, index) => ({ id: `m${index}`, changedBytes })),
+      evaluate: async (candidate) => {
+        calls.push(candidate.id);
+        return ok({ score: 1 });
+      },
+    },
+  );
+  assert.deepEqual(calls, ["baseline"]);
+  assert.deepEqual(
+    report.trials.map((trial) => trial.status),
+    malformed.map(() => "policy_violation"),
+  );
+});
+
+test("FU-089 the time budget covers the whole run across resumes", async () => {
+  const dir = await root();
+  const c = contract("fu089", { budget: { maxTrials: 10, maxProposals: 10, timeoutMs: 5 } });
+  const calls = [];
+  const options = {
+    candidates: [{ id: "A" }, { id: "B" }],
+    evaluate: async (candidate) => {
+      calls.push(candidate.id);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return ok({ score: 1 });
+    },
+  };
+  // The run dies after A is decided: its manifest path cannot be written.
+  const manifest = join(dir, "2026-03-01-fu089-manifest.json");
+  await mkdir(manifest, { recursive: true });
+  await assert.rejects(run(dir, c, options));
+  assert.deepEqual(calls, ["baseline", "A"]);
+  await rm(manifest, { recursive: true });
+  calls.length = 0;
+  const { report, paths } = await run(dir, c, options);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(
+    report.trials.map((trial) => trial.candidateId),
+    ["A"],
+  );
+  const records = (await readFile(paths.ledger, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(
+    records.findLast((record) => record.event === "stopped").payload.reason,
+    "time_budget",
+  );
+  assert.ok(records.find((record) => record.event === "decision").payload.spentMs >= 5);
+});
+
+test("FU-089 a resume refuses a redacted incumbent metric", async () => {
+  const dir = await root();
+  const c = contract("fu089r");
+  const provenance = Object.fromEntries(
+    ["contractHash", "evaluatorHash", "environmentHash", "policyHash"].map((name, index) => [
+      name,
+      `sha256:${String(index + 1).repeat(64)}`,
+    ]),
+  );
+  provenance.policyHash = hash(c.policy);
+  const ledger = new AppendOnlyLedger(join(dir, "2026-03-01-fu089r-ledger.jsonl"), {
+    runId: c.runId,
+    provenance,
+  });
+  await ledger.append("decision", {
+    candidateId: "A",
+    parentId: "baseline",
+    decision: "keep",
+    payload: { status: "ok", metrics: { score_token: "not a number" } },
+  });
+  assert.match(await readFile(ledger.path, "utf8"), /"score_token":"\[REDACTED\]"/);
+  await assert.rejects(
+    run(dir, c, { ...provenance, candidates: [], evaluate: byTable({ baseline: 1 }) }),
+    /refusing to resume/,
+  );
+});
+
+test("FU-089 the time of a trial whose evaluator or validator throws is counted", async () => {
+  for (const thrower of ["evaluate", "validate"]) {
+    const dir = await root();
+    const c = contract(`fu089-${thrower}`, {
+      budget: { maxTrials: 10, maxProposals: 10, timeoutMs: 5 },
+      policy: policy({ hardGates: [valid, hidden] }),
+    });
+    const calls = [];
+    const step = (name) => async (candidate) => {
+      if (candidate.id === "baseline") return ok({ score: 1 });
+      calls.push(`${name} ${candidate.id}`);
+      if (name !== thrower) return ok({ score: 2 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new Error("blip");
+    };
+    const options = {
+      candidates: [{ id: "A" }, { id: "B" }],
+      evaluate: step("evaluate"),
+      validate: step("validate"),
+    };
+    // A validator error leaves optimize; an evaluator error is quarantined.
+    if (thrower === "validate") await assert.rejects(run(dir, c, options), /blip/);
+    else await run(dir, c, options);
+    calls.length = 0;
+    // For the evaluator case, drop the report so that the run resumes.
+    await rm(join(dir, `2026-03-01-fu089-${thrower}-report.json`), { force: true });
+    const { paths } = await run(dir, c, options);
+    assert.deepEqual(calls, [], thrower);
+    assert.match(await readFile(paths.ledger, "utf8"), /"reason":"time_budget"/, thrower);
   }
 });

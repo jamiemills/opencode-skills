@@ -252,7 +252,10 @@ function protectedPathRefusal(candidate, protectedPaths = []) {
     const path = comparablePath(entry);
     // Changes are declared relative to the workspace, so such an entry would
     // silently protect nothing.
-    if (/^(?:\/|[a-z]:|\.\.(?:\/|$))/.test(String(entry).replaceAll("\\", "/").toLowerCase()))
+    // The raw form catches "/", which normalises to nothing; the normalised form
+    // catches "a/../../x".
+    const raw = String(entry).replaceAll("\\", "/").toLowerCase();
+    if ([raw, path].some((form) => /^(?:\/|[a-z]:|\.\.(?:\/|$))/.test(form)))
       throw new Error(`protected paths must be relative to the workspace: ${entry}`);
     return path;
   });
@@ -261,7 +264,12 @@ function protectedPathRefusal(candidate, protectedPaths = []) {
     // An absolute or escaping path cannot be shown to miss a protected one.
     if (guarded.length && (path.startsWith("/") || path === ".." || path.startsWith("../")))
       return true;
-    return guarded.some((entry) => entry === "." || path === entry || path.startsWith(`${entry}/`));
+    // A change to a parent of a protected path reaches it too. "." is the parent
+    // of everything, and "" is what "/" normalises to.
+    const parentOf = (entry) => path === "." || path === "" || entry.startsWith(`${path}/`);
+    return guarded.some(
+      (entry) => entry === "." || path === entry || path.startsWith(`${entry}/`) || parentOf(entry),
+    );
   });
   if (forbidden.length)
     throw new Error(`protected paths cannot be promoted: ${forbidden.join(", ")}`);
@@ -273,7 +281,17 @@ function contentIdentity(candidate) {
   return typeof value === "string" && value && value !== hash(candidate.id) ? value : null;
 }
 
-async function promote({ candidate, approval, protectedPaths = [], read, apply, validate } = {}) {
+// Without hashContent the approved hash is the caller's own declaration: nothing
+// here ties it to the content that apply receives.
+async function promote({
+  candidate,
+  approval,
+  protectedPaths = [],
+  read,
+  apply,
+  validate,
+  hashContent,
+} = {}) {
   const selected = normalize(candidate);
   if (!selected.hardGatesPassed) throw new Error("candidate failed hard gates");
   if (
@@ -286,6 +304,11 @@ async function promote({ candidate, approval, protectedPaths = [], read, apply, 
       "human approval of this candidate id and its own contentHash or patchHash is required for promotion",
     );
   protectedPathRefusal(selected, protectedPaths);
+  if (hashContent !== undefined) {
+    if (typeof hashContent !== "function") throw new TypeError("hashContent must be a function");
+    if ((await hashContent(selected)) !== approval.contentHash)
+      throw new Error("candidate content does not match the approved hash");
+  }
   if (typeof apply !== "function" || typeof read !== "function")
     throw new TypeError("read and apply are required");
   const before = await read();

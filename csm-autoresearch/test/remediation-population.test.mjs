@@ -9,6 +9,7 @@ import {
   protectedPathRefusal,
   retain,
 } from "../lib/population/index.mjs";
+import { hash } from "../lib/ledger/index.mjs";
 
 const candidate = (id, score, extra = {}) => ({
   id,
@@ -109,4 +110,73 @@ test("X-Ib-4 protected paths match across Unicode normal forms", () => {
     ["p\u00f3l/x", "po\u0301l"],
   ])
     assert.throws(() => protectedPathRefusal({ changedPaths: [path] }, [entry]), /protected paths/);
+});
+
+const hashDiff = (selected) => hash(selected.diff);
+
+test("FU-085 a supplied hashContent refuses content that differs from the approved hash", async () => {
+  const approved = hash("reviewed");
+  const approval = { approved: true, candidateId: "c", contentHash: approved };
+  const calls = [];
+  const state = {
+    hashContent: hashDiff,
+    approval,
+    read: async () => {
+      calls.push("read");
+      return 0;
+    },
+    apply: async () => {
+      calls.push("apply");
+    },
+  };
+  const reviewed = candidate("c", 1, { contentHash: approved, diff: "reviewed" });
+  await assert.rejects(
+    promote({ ...state, candidate: { ...reviewed, diff: "changed" } }),
+    /does not match the approved hash/,
+  );
+  await assert.rejects(promote({ ...state, candidate: reviewed, hashContent: null }), TypeError);
+  assert.deepEqual(calls, []);
+  const promoted = await promote({
+    ...state,
+    candidate: reviewed,
+    hashContent: async (selected) => hashDiff(selected),
+  });
+  assert.equal(promoted.decision, "promote");
+  assert.deepEqual(calls, ["read", "apply", "read"]);
+});
+
+test("FU-087 a protected path that normalises to an escape is refused", () => {
+  for (const entry of ["a/../../policy", "a\\..\\..\\policy", "./a/../..", "/"])
+    assert.throws(
+      () => protectedPathRefusal({ changedPaths: ["policy/gate.json"] }, [entry]),
+      /protected paths must be relative to the workspace/,
+      entry,
+    );
+});
+
+test("CO-8 a change to a parent of a protected path is refused", () => {
+  const protect = ["policy/rules/gate.json"];
+  for (const path of [
+    "policy",
+    "policy/",
+    "./policy",
+    "a/../policy",
+    "policy\\rules",
+    "POLICY/rules",
+    "policy/rules/gate.json",
+    "policy/rules/gate.json/x",
+    ".",
+    "./",
+    "a/..",
+    "/",
+  ])
+    for (const field of ["changedPaths", "paths"])
+      assert.throws(
+        () => protectedPathRefusal({ [field]: [path] }, protect),
+        /protected paths cannot be promoted/,
+        `${field} ${path}`,
+      );
+  for (const path of ["policy-notes", "pol", "policy/rules-old", "policy/other.json", "src"])
+    assert.doesNotThrow(() => protectedPathRefusal({ changedPaths: [path] }, protect), path);
+  assert.doesNotThrow(() => protectedPathRefusal({ changedPaths: [".", "policy"] }, []));
 });
