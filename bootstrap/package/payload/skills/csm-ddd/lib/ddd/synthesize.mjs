@@ -44,9 +44,12 @@ function resolveImport(fileSet, goModules, fromPath, spec) {
   if (fromPath.endsWith(".py")) {
     const [, dots, name] = /^(\.*)(.*)$/.exec(spec);
     const module = name.replaceAll(".", "/");
+    // Inside a package an absolute import does not name a sibling; a script
+    // directory or namespace package (no __init__.py) can.
+    const inPackage = fileSet.has(posix.join(fromDir, "__init__.py"));
     const bases = dots
       ? [posix.join(fromDir, "../".repeat(dots.length - 1), module)]
-      : [module, posix.join(fromDir, module)];
+      : [module, ...(inPackage ? [] : [posix.join(fromDir, module)])];
     return first(bases.flatMap((base) => [`${base}.py`, posix.join(base, "__init__.py")]));
   }
   if (fromPath.endsWith(".go")) {

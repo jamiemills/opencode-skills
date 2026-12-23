@@ -584,8 +584,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "bd39be0deeb599c6ee59f562df6e38fcc801557f001f7bd64da79a6eb429e9dc",
-        "bytes": 5990,
+        "sha256": "742a733957da16dc4be1bedbe86915915d66c34cc8cab7f16ab75e9458802c0c",
+        "bytes": 7661,
         "mode": "0644"
       },
       {
@@ -596,8 +596,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/synthesize.mjs",
-        "sha256": "e5ccfaba766117be007c95f2381b179197b80db6eb508a12e525cea05d4b1016",
-        "bytes": 11834,
+        "sha256": "0d913f8392ab16a846f3218e5c6365a761f1f9fd3af8275b0d49de26c6dafa96",
+        "bytes": 12066,
         "mode": "0644"
       },
       {
