@@ -1,7 +1,9 @@
 // Redaction and projection gaps in shared/privacy.mjs and token-families.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   assertArtifactRedacted,
   projectSarif,
@@ -887,32 +889,76 @@ const RUNNERS = {
 
 const PLACEHOLDER =
   /<(?:(value|word|address|newline|backtick)|(\d+) (letters and digits|capital letters and digits|digits))>/g;
+const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LOWER = UPPER.toLowerCase();
+const DIGITS = "0123456789";
+const LETTERS = UPPER + LOWER;
 const ALPHABETS = {
-  "letters and digits": "q7Zk2Wm9Xv4Rt6Yb",
-  word: "qZkWmXvRtYbNcJhP",
-  "capital letters and digits": "Q7ZK2WM9XV4RT6YB",
-  digits: "8530174926",
+  "letters and digits": LETTERS + DIGITS,
+  "capital letters and digits": UPPER + DIGITS,
+  digits: DIGITS,
 };
+const DRAWS = 200;
 
-// Built at run time, so that no secret-shaped literal is committed. Each
-// placeholder of an example gets its own stretch of the alphabet.
-function expand(example) {
+// A fixed seed, so that a failure repeats (mulberry32).
+function seeded(seed) {
+  let state = seed;
+  return (bound) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % bound;
+  };
+}
+
+const drawFrom = (random, alphabet, size) =>
+  Array.from({ length: size }, () => alphabet[random(alphabet.length)]).join("");
+const put = (text, at, char) => text.slice(0, at) + char + text.slice(at + 1);
+
+// `<value>`: 12 letters and digits, a letter first, at least one digit. The
+// first draws are the edge cases of that kind.
+function secretValue(random, draw) {
+  const digit = () => DIGITS[random(10)];
+  const letters = (alphabet) => drawFrom(random, alphabet, 12);
+  const edges = [
+    () => put(letters(LETTERS), 1, digit()),
+    () => put(letters(LETTERS), 11, digit()),
+    () => put(letters(LETTERS), 1 + random(11), digit()),
+    () => put(letters(UPPER), 1 + random(11), digit()),
+    () => put(letters(LOWER), 1 + random(11), digit()),
+    () => LETTERS[random(52)] + drawFrom(random, DIGITS, 11),
+  ];
+  if (draw < edges.length) return edges[draw]();
+  const body = LETTERS[random(52)] + drawFrom(random, LETTERS + DIGITS, 11);
+  return /\d/.test(body) ? body : put(body, 1 + random(11), digit());
+}
+
+// A counted kind has no rule beyond its alphabet and length. The first draws
+// take one part of the alphabet only.
+function countedValue(random, draw, kind, size) {
+  const parts = {
+    "letters and digits": [UPPER, LOWER, DIGITS, LETTERS],
+    "capital letters and digits": [UPPER, DIGITS],
+    digits: ["0", "9"],
+  }[kind];
+  return drawFrom(random, parts[draw] ?? ALPHABETS[kind], size);
+}
+
+// Built at run time, so that no secret-shaped literal is committed.
+function expand(example, random, draw) {
   const values = [];
-  const take = (alphabet, size) => {
-    const from = values.length * 5;
-    const value = alphabet
-      .repeat(Math.ceil((from + size) / alphabet.length))
-      .slice(from, from + size);
+  const take = (value) => {
     values.push(value);
     return value;
   };
   const input = example.replace(PLACEHOLDER, (_, name, length, kind) => {
     if (name === "newline") return "\n";
     if (name === "backtick") return "`";
-    if (name === "address") return ["someone", "host.invalid"].join("@");
-    if (name === "word") return take(ALPHABETS.word, 12);
-    if (name === "value") return take(ALPHABETS["letters and digits"], 12);
-    return take(ALPHABETS[kind], Number(length));
+    if (name === "address")
+      return [drawFrom(random, LOWER, 6), `${drawFrom(random, LOWER, 5)}.invalid`].join("@");
+    if (name === "word") return take(drawFrom(random, [UPPER, LOWER][draw] ?? LETTERS, 12));
+    if (name === "value") return take(secretValue(random, draw));
+    return take(countedValue(random, draw, kind, Number(length)));
   });
   return { input, values };
 }
@@ -955,20 +1001,28 @@ const holds = {
   clear: (output, values) => values.every((value) => output.includes(value)),
 };
 
+// The first of the drawn values for which an example is not as listed.
+function falseCase(id, kind, example) {
+  const random = seeded(20261223);
+  for (let draw = 0; draw < DRAWS; draw += 1) {
+    const { input, values } = expand(example, random, draw);
+    // An example without a secret would pass as hidden and as clear.
+    if (values.length === 0) return { id, kind, example, values };
+    if (!holds[kind](JSON.stringify(RUNNERS[id](input)), values))
+      return { id, kind, example, values: values.map((value) => value.slice(0, 40)) };
+  }
+  return null;
+}
+
 function falseExamples(text) {
   return exampleLists(text).flatMap(({ id, kind, examples }) =>
-    examples.filter((example) => {
-      const { input, values } = expand(example);
-      // An example without a secret would pass as hidden and as clear.
-      if (values.length === 0) return true;
-      return !holds[kind](JSON.stringify(RUNNERS[id](input)), values);
-    }),
+    examples.map((example) => falseCase(id, kind, example)).filter(Boolean),
   );
 }
 
 // The symbols the sentence that names the code gives.
 function undeclared(text) {
-  const sentence = /^The definition is (.+?): text those rules match/m.exec(text)?.[1];
+  const sentence = /^The definition is (.+)$/m.exec(text)?.[1];
   assert.ok(sentence, "no sentence names the code");
   const names = [...sentence.matchAll(/`([A-Za-z_]+)`/g)].map((match) => match[1]);
   assert.ok(names.length > 1, "the sentence names no symbols");
@@ -983,8 +1037,39 @@ function undeclared(text) {
 
 const skill = () => read("../SKILL.md");
 
-test("R4-S3 every redaction example in SKILL.md behaves as listed", () => {
+test("R5-S3 every redaction example in SKILL.md holds for 200 drawn values", () => {
   assert.deepEqual(falseExamples(skill()), []);
+});
+
+test("R5-S4 SKILL.md holds the three example lists", () => {
+  assert.deepEqual(
+    exampleLists(skill()).map(({ id, kind }) => `${id} ${kind}`),
+    ["redactArtifactValue hidden", "redactArtifactValue clear", "redactArtifactValue.json hidden"],
+  );
+});
+
+// The two sentences of the Privacy paragraph that give an input or name a
+// message printed around the guard.
+test("R5-S5 the password input SKILL.md names matches Generic Token", () => {
+  const stated = /For instance, `([^`]+)` matches the `Generic Token` family/.exec(skill());
+  assert.ok(stated, "SKILL.md no longer gives the input");
+  const { re } = SECRET_TOKEN_FAMILIES.find(({ name }) => name === "Generic Token");
+  const random = seeded(20261223);
+  for (let draw = 0; draw < DRAWS; draw += 1) {
+    const { input, values } = expand(stated[1], random, draw);
+    assert.equal(values.length, 1);
+    assert.ok(re.test(input), input);
+  }
+});
+
+test("R5-S5 the CLI prints a missing repository path to stderr as typed", () => {
+  const missing = `no-such-${"repository"}`;
+  const cli = fileURLToPath(new URL("../scripts/scan.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "--repos", `/${missing}`], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 2);
+  assert.ok(result.stderr.includes(`/${missing}`), result.stderr);
 });
 
 test("R4-S3 the symbols SKILL.md names are declared in privacy.mjs", () => {
@@ -1007,9 +1092,12 @@ test("R4-S3 a false example or an unknown symbol is noticed", () => {
     ["clear", "password=<value>"],
     ["hidden", "password=hunter"],
   ])
-    assert.deepEqual(falseExamples(oneExample(kind, example)), [example]);
-  assert.deepEqual(
-    undeclared("The definition is `redactArtifactValue` and `NO_SPANS`: text those rules match"),
-    ["NO_SPANS"],
-  );
+    assert.deepEqual(
+      falseExamples(oneExample(kind, example)).map((found) => found.example),
+      [example],
+    );
+  assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `NO_SPANS`."), [
+    "NO_SPANS",
+  ]);
+  assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `SEGMNT`."), ["SEGMNT"]);
 });

@@ -333,18 +333,26 @@ const RETINA_SPANS = Object.freeze([...ARTIFACT_SPANS, [RETINA_LIKE_ADDRESS, red
 //
 // Three patterns were changed to try a name or a URL once in a run: the
 // `*_token` name in SECRET, the URL query span, and the unquoted value of the
-// lower-case assignment rule. Measured ratios of the time for lines of 8,000
-// characters against 2,000 (each line is the unit repeated and cut, the closing
-// character if one is named, then a newline; best of five, a loaded laptop),
-// before these changes -> after, for one line and for 25 lines:
-//   `a-`                13 -> 4     25 -> 8
-//   `sk-`               14 -> 4     28 -> 8
-//   `http://`           14 -> 4     29 -> 7
-//   `a_pwd=` then `{`   16 -> 4     29 -> 6
-//   `a_secret=` then `,` 14 -> 4    31 -> 6
-//   `_pwd=` then `(`    13 -> 4     30 -> 7
-// Not changed, and the worst found of the shapes tried, over 25 lines: `a@2x.png-`
-// 12, and `mysql "<60 letters>" ` 11 (5.6 for one line).
+// lower-case assignment rule.
+//
+// What follows lists shapes that were tried, with what was measured. A line is
+// the unit repeated a whole number of times, up to 2,000 or 8,000 characters,
+// then the closing character if one is named, then a newline. Each figure is
+// the time at 8,000 divided by the time at 2,000 (best of seven, a loaded
+// laptop), for a string of one line and of 25 lines.
+//
+// Before those changes -> after them:
+//   unit (closing)          1 line    25 lines
+//   `a-`                    13 -> 4   27 -> 8
+//   `sk-`                   14 -> 4   29 -> 8
+//   `http://`               14 -> 4   28 -> 8
+//   `a_pwd=` (`{`)          15 -> 4   30 -> 6
+//   `a_secret=` (`,`)       15 -> 4   30 -> 6
+//   `_pwd=` (`(`)           15 -> 4   30 -> 6
+// Shapes those changes left as they were:
+//   `a@2x.png-`             4         6
+//   `mysql "<60 letters>" ` 6         12
+//   `mysql"<120 letters>"`  8         15
 const SEGMENT = 8192;
 // Cross-line matches (`password:` then the value) are checked this far either
 // side of a segment boundary.
