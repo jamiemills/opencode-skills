@@ -1,0 +1,291 @@
+{
+  "schema": "csm-build-state/2",
+  "schemaRevision": 2,
+  "artifactId": "art-repo-review-remediation-closeout-20261223",
+  "runId": "run-20261223-repo-review-remediation-closeout",
+  "owner": "csm-build",
+  "status": "complete",
+  "control": {
+    "currentState": "COMPLETE",
+    "cycle": 3,
+    "nextTransition": "none (terminal)",
+    "activeTasks": [],
+    "blockers": [],
+    "lastCheckpoint": "The receipts of T003, T015, T016, T031, T034 are re-recorded with recordedAt at the finish of their latest run, and every receipt's note says what recordedAt is; no signal changed and no task is open.",
+    "lastModelRun": "claude-fable-5-2"
+  },
+  "inputs": [
+    {
+      "name": "plan",
+      "artifactId": "art-repo-review-remediation-20261222",
+      "schema": "csm-plan/2",
+      "runId": "run-ebd1281ceb2097f5f7a22a1090c2ed3f",
+      "owner": "csm-plan",
+      "digest": "sha256:e506ee6c123ba01883b5f8f18a238806a68bd66f854221dff0e13af32e2d59fb",
+      "path": ".agents/plans/2026-12-22-repo-review-remediation-csm.json",
+      "status": "resolved"
+    }
+  ],
+  "journal": [
+    {
+      "sequence": 0,
+      "timestamp": "2026-12-23T04:40:19.651Z",
+      "from": "NOT_STARTED",
+      "to": "RECOVER",
+      "evidence": "Verification-only run. The work was already done outside csm-build and is on main; nothing is dispatched. User approval: On 2026-12-23 the assistant listed open decisions for the owner. Item 4 read: 'Deferred work, whenever you choose. The two deferred findings (B-17 and F-12) are the substantive ones. The 14 parts left open and the 123 follow-ups are listed in the execution record.' Item 5 read: 'Optional tidy-ups. The merged review-remediation branch is still on origin. The plan file still reads ready; showing it complete would need a real csm-build run. Your home node_modules is as you left it.' The owner replied at 2026-12-23T00:38:59Z: '4. make a plan to tackel all of these' and '5. tidy up ex node_modules'. The session read item 5 as the request to run csm-build on this plan to verify and close it, and item 4 as the instruction to carry the open parts into plan repo-review-followups. At that point no commit or push was authorised. The owner then wrote at about 2026-12-23T01:45Z: 'ok loop until both old plan and new plan are complete and ci is green'. The session reads this as the request to complete this plan through this run and as the authorisation to commit the records of this run to main and to push main; it does not cover a force push, a history rewrite or skipping the hooks. This run itself commits nothing and changes no source file: the session commits the record files after the run closes, so this record cannot carry that commit's sha.",
+      "inputDigests": []
+    },
+    {
+      "sequence": 1,
+      "timestamp": "2026-12-23T04:40:19.664Z",
+      "from": "RECOVER",
+      "to": "VALIDATE",
+      "evidence": "Plan digest, schema and dependencies are valid; working tree and main re-read.",
+      "inputDigests": [
+        "sha256:d3cb33d321e589cc8a76d8a9f2f8c08966aa7019d5d29f7f17f3d2c0e6f5bb8b"
+      ]
+    },
+    {
+      "sequence": 2,
+      "timestamp": "2026-12-23T04:40:19.676Z",
+      "from": "VALIDATE",
+      "to": "REPAIR",
+      "evidence": "Acceptance signals do not match the verified facts. Lint: T017 disjunctive-acceptance-signal, T036 deferral-escape-signal. Not literally true: T003, T005, T007, T008, T018, T027, T028.",
+      "inputDigests": [
+        "sha256:e7c3cf70b733700ea1fed2b9b96812140e9a4374ab2217cf5039466f38251baa"
+      ]
+    },
+    {
+      "sequence": 3,
+      "timestamp": "2026-12-23T04:40:19.697Z",
+      "from": "REPAIR",
+      "to": "VALIDATE",
+      "evidence": "Nine acceptance signals repaired; the signal lint reports nothing.",
+      "inputDigests": [
+        "sha256:01ba0939621db1558a6c4b360dc20adb8e7eefc07509419b5633fa656b22bcfa"
+      ]
+    },
+    {
+      "sequence": 4,
+      "timestamp": "2026-12-23T04:40:19.698Z",
+      "from": "VALIDATE",
+      "to": "SELECT",
+      "evidence": "Cycle 0 selects T001-T032, the implementation lanes, for verification of existing work. No dispatch.",
+      "inputDigests": [
+        "sha256:98abea6d1e10435757f27205c92035b0f4becb4133b9ac8623fb3f0713cc1d72"
+      ]
+    },
+    {
+      "sequence": 5,
+      "timestamp": "2026-12-23T04:40:25.219Z",
+      "from": "SELECT",
+      "to": "CHECKPOINT",
+      "evidence": "T001-T032 verified by real receipts on one commit; T033-T037 remain.",
+      "inputDigests": [
+        "sha256:3012a60f9f48d23a2c5d9094d3c0f6ec7f8bce3801faeaa5ce40fb8ac702b90d"
+      ]
+    },
+    {
+      "sequence": 6,
+      "timestamp": "2026-12-23T05:10:46.564Z",
+      "from": "CHECKPOINT",
+      "to": "SELECT",
+      "evidence": "Cycle 1. The independent evaluator of cycle 0 (independent-evaluator-cycle-0-old-plan) said continue and named three corrections. They are selected here together with T033-T037, the integration tasks: the signal of T002 (J-13a), the signal of T015 (L-02), and the note in the receipts of T001-T032, which said that each command was run once although those receipts are from a second attempt. No dispatch. The build state machine reaches REPAIR only from VALIDATE or after a dispatch, so the corrections are recorded as plan repairs under this selection.",
+      "inputDigests": [
+        "sha256:a1e1c16536cda96010af5c2951d4f2ad70efd35632ff71b6ee82dbdbfcb38618"
+      ]
+    },
+    {
+      "sequence": 7,
+      "timestamp": "2026-12-23T05:10:46.629Z",
+      "from": "SELECT",
+      "to": "CHECKPOINT",
+      "evidence": "The signals of T002, T015 and T036 are repaired and the receipts of T001-T032 re-recorded with a corrected note; T033-T037 verified by real receipts on the pushed commit; no task is open.",
+      "inputDigests": [
+        "sha256:e77d7cb190a4f05513851f601dfde331695230b54f0e43c68ecfaae2556a54b3"
+      ]
+    },
+    {
+      "sequence": 8,
+      "timestamp": "2026-12-23T06:50:07.557Z",
+      "from": "CHECKPOINT",
+      "to": "SELECT",
+      "evidence": "Cycle 2. The independent evaluator of cycle 1 (independent-evaluator-cycle-1-old-plan) said continue and named two corrections. First, the signal of T037 said that origin/main equals local main, which was true at the push and false when the receipt was recorded; T037 is selected and its signal repaired here. Second, the deferral of the L-02 regression test (T015, and T036 through it) was not accepted because task T010 of plan repo-review-followups did not name CO-17; that plan now names CO-17 in T010's actions, acceptance signal and owned scope, and no field of T015 or T036 changes. No dispatch. As in cycle 1, the correction is recorded as a plan repair under this selection.",
+      "inputDigests": [
+        "sha256:cd5f4a6c5119dc6923b3cde308e1021dbcffc0b9c84077ecd8f8ad112f841366"
+      ]
+    },
+    {
+      "sequence": 9,
+      "timestamp": "2026-12-23T06:50:07.609Z",
+      "from": "SELECT",
+      "to": "CHECKPOINT",
+      "evidence": "The signal of T037 is repaired to describe the push of the verified commit, with the reflog evidence recorded; T010 of the successor plan names CO-17; no task is open.",
+      "inputDigests": [
+        "sha256:9fd27414ba1b9ceca36b2d74ee25367c94f94079ab4c74e0090b61174212b72d"
+      ]
+    },
+    {
+      "sequence": 10,
+      "timestamp": "2026-12-23T07:22:24.889Z",
+      "from": "CHECKPOINT",
+      "to": "SELECT",
+      "evidence": "Cycle 3. After the evaluator of cycle 2 said complete, a candidate closed plan was shown to two reviewers before anything was published. reviewer-a-old-plan-candidate said complete; reviewer-b-old-plan-candidate said incomplete and named two errors in the record: the execution receipts of T003, T015, T016, T031, T034 carried a recordedAt earlier than the finish of a run they contain, and one sentence of the intended completion review gave a wrong count. That candidate was withdrawn and nothing was published. All tasks are selected here to re-record their receipts with recordedAt set to the finish of the latest run; no command is rerun and no signal changes. No dispatch. As in cycles 1 and 2, the correction is recorded as a plan repair under this selection.",
+      "inputDigests": [
+        "sha256:fe54908a83c588de1828bb9742ac2e623b7ee4371a4dd3d5fe5398c4e7ab000a"
+      ]
+    },
+    {
+      "sequence": 11,
+      "timestamp": "2026-12-23T07:22:24.957Z",
+      "from": "SELECT",
+      "to": "CHECKPOINT",
+      "evidence": "The receipts of T003, T015, T016, T031, T034 are re-recorded with recordedAt at the finish of their latest run, and every receipt's note says what recordedAt is; no signal changed and no task is open.",
+      "inputDigests": [
+        "sha256:349748e902b3b4c98e2f0f8f1ca12dfd5e6b6f78ba6f4e86fb353c3b78279978"
+      ]
+    },
+    {
+      "sequence": 12,
+      "timestamp": "2026-12-23T07:54:38.913Z",
+      "from": "CHECKPOINT",
+      "to": "COMPLETE",
+      "evidence": "completion verified",
+      "inputDigests": []
+    }
+  ],
+  "artifacts": [
+    {
+      "schema": "csm-build-artifact/1",
+      "artifactId": "art-eval-dd990dc7939b-c0-j6",
+      "kind": "evaluator-verdict/continue",
+      "runId": "run-20261223-repo-review-remediation-closeout",
+      "owner": "csm-build",
+      "digest": "sha256:91c4d88246829a1f1ac90e77959705bdfc553bd614704eba34c3dd990dc7939b",
+      "path": ".agents/evidence/completion/2026-12-23-repo-review-remediation-closeout-evidence.json",
+      "contentType": "application/json",
+      "lifecycleStatus": "completed",
+      "sourceArtifactIds": [
+        "sha256:8d123d4bd9bbce2f735c7bb1c91bb3d1f9f070605474c3304e39a1983098c1bc",
+        "sha256:13a8b8276e520b96e484d309d7e37bbcae1104cbdc3949eb62f6507ae20efc5e"
+      ],
+      "rollbackArtifactId": null,
+      "descriptorDigest": "sha256:dd66c4c9a7103065d9873b4106872819bbe676c3ba1de0ab3f075991c841e9c5"
+    },
+    {
+      "schema": "csm-build-artifact/1",
+      "artifactId": "art-eval-7a40e3530969-c1-j8",
+      "kind": "evaluator-verdict/continue",
+      "runId": "run-20261223-repo-review-remediation-closeout",
+      "owner": "csm-build",
+      "digest": "sha256:eacb915764b6583d562182c8d0a17af5817c97921ca08937cd217a40e3530969",
+      "path": ".agents/evidence/completion/2026-12-23-repo-review-remediation-closeout-evidence.json",
+      "contentType": "application/json",
+      "lifecycleStatus": "completed",
+      "sourceArtifactIds": [
+        "sha256:426832d49d62d7bf4aa48605d429cf8e69925414469898716416f8530f8ba545",
+        "sha256:0404e1e40ecbbecb76f39c4629e894a1aabad82d25d656c3b57d8fb1169fc687"
+      ],
+      "rollbackArtifactId": null,
+      "descriptorDigest": "sha256:399afd5995d4a783ff8fbace4edc8592db2597e6fbe884c5ac9d5a4675212b62"
+    },
+    {
+      "schema": "csm-build-artifact/1",
+      "artifactId": "art-eval-fa19aa719056-c2-j10",
+      "kind": "evaluator-verdict/complete",
+      "runId": "run-20261223-repo-review-remediation-closeout",
+      "owner": "csm-build",
+      "digest": "sha256:bc963548ad66ab33016b397ef37556b3f4ecff1d8dcb4fc250c8fa19aa719056",
+      "path": ".agents/evidence/completion/2026-12-23-repo-review-remediation-closeout-evidence.json",
+      "contentType": "application/json",
+      "lifecycleStatus": "completed",
+      "sourceArtifactIds": [
+        "sha256:fd1b93a85002a425ccc0fb7306d2c087f4710615daf97a45ab1f71868236e052",
+        "sha256:5594e6764e2f0ad0e4340ce9d1622cf5358d0761f811d78b765604b48985e5a7"
+      ],
+      "rollbackArtifactId": null,
+      "descriptorDigest": "sha256:a3353a3e77e3d30dffc70ede521002792a55bb31ec23e832b6e4bfd3d22c4553"
+    },
+    {
+      "schema": "csm-build-artifact/1",
+      "artifactId": "art-eval-b03c20665a6f-c3-j12",
+      "kind": "evaluator-verdict/complete",
+      "runId": "run-20261223-repo-review-remediation-closeout",
+      "owner": "csm-build",
+      "digest": "sha256:e5289d2d6895e1d8ea83369f946ff977ac57ab5d264a38b28397b03c20665a6f",
+      "path": ".agents/evidence/completion/2026-12-23-repo-review-remediation-closeout-evidence.json",
+      "contentType": "application/json",
+      "lifecycleStatus": "completed",
+      "sourceArtifactIds": [
+        "sha256:f9aea6e18a60010eceed702839fdde2df2be4df74bfa156994f2d5619440ee62",
+        "sha256:f12f8c1b9401c2ed5e2b25bc8f399aaeed5029b37d4bba1babdf3e31c6e81342"
+      ],
+      "rollbackArtifactId": null,
+      "descriptorDigest": "sha256:cf192aa2241583543cc075795d51c5d41b4f6eaa316ad4969d00a3fcfa6e8c77"
+    },
+    {
+      "schema": "csm-build-artifact/1",
+      "artifactId": "art-eval-b03c20665a6f-c3-j12",
+      "kind": "evaluator-verdict/complete",
+      "runId": "run-20261223-repo-review-remediation-closeout",
+      "owner": "csm-build",
+      "digest": "sha256:e5289d2d6895e1d8ea83369f946ff977ac57ab5d264a38b28397b03c20665a6f",
+      "path": ".agents/evidence/completion/2026-12-23-repo-review-remediation-closeout-evidence.json",
+      "contentType": "application/json",
+      "lifecycleStatus": "completed",
+      "sourceArtifactIds": [
+        "sha256:f9aea6e18a60010eceed702839fdde2df2be4df74bfa156994f2d5619440ee62",
+        "sha256:f12f8c1b9401c2ed5e2b25bc8f399aaeed5029b37d4bba1babdf3e31c6e81342"
+      ],
+      "rollbackArtifactId": null,
+      "descriptorDigest": "sha256:cf192aa2241583543cc075795d51c5d41b4f6eaa316ad4969d00a3fcfa6e8c77"
+    }
+  ],
+  "completion": {
+    "status": "complete",
+    "verifiedAt": "2026-12-23T07:54:38.892Z",
+    "evidence": [
+      {
+        "schema": "csm-build-artifact/1",
+        "artifactId": "art-eval-b03c20665a6f-c3-j12",
+        "kind": "evaluator-verdict/complete",
+        "runId": "run-20261223-repo-review-remediation-closeout",
+        "owner": "csm-build",
+        "digest": "sha256:e5289d2d6895e1d8ea83369f946ff977ac57ab5d264a38b28397b03c20665a6f",
+        "path": ".agents/evidence/completion/2026-12-23-repo-review-remediation-closeout-evidence.json",
+        "contentType": "application/json",
+        "lifecycleStatus": "completed",
+        "sourceArtifactIds": [
+          "sha256:f9aea6e18a60010eceed702839fdde2df2be4df74bfa156994f2d5619440ee62",
+          "sha256:f12f8c1b9401c2ed5e2b25bc8f399aaeed5029b37d4bba1babdf3e31c6e81342"
+        ],
+        "rollbackArtifactId": null,
+        "descriptorDigest": "sha256:cf192aa2241583543cc075795d51c5d41b4f6eaa316ad4969d00a3fcfa6e8c77"
+      }
+    ],
+    "commit": {
+      "status": "not-requested",
+      "sha": null,
+      "message": "",
+      "files": []
+    },
+    "rollback": {
+      "status": "available",
+      "checkpoint": "The receipts of T003, T015, T016, T031, T034 are re-recorded with recordedAt at the finish of their latest run, and every receipt's note says what recordedAt is; no signal changed and no task is open.",
+      "action": "restore the committed .agents files; no source file is changed by this run"
+    }
+  },
+  "provenance": {
+    "sourcePlan": "art-repo-review-remediation-20261222",
+    "sourceDigests": [
+      "sha256:e506ee6c123ba01883b5f8f18a238806a68bd66f854221dff0e13af32e2d59fb"
+    ]
+  },
+  "projection": {
+    "sourceOnly": true,
+    "allowed": [
+      "markdown",
+      "html"
+    ]
+  }
+}

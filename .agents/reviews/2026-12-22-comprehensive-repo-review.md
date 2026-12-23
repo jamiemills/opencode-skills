@@ -429,3 +429,5 @@ The work followed `.agents/plans/2026-12-22-repo-review-remediation-csm.json` ou
 Deliberately left open, in whole or in part (reasons are in the execution record): B-17, J-06 (a related limit), F-12, G2-01, I-19, E-04, E-19, X-D-3, X-H-2, X-Ib-1, X-F-2, X-Ba-1, X-XREQ1-1, X-G2a-2, X-A-4, X-XREQ2-2.
 
 The plan pins the bytes of this file from before this section was added: `sha256:fc08a73bb42e8b5cd4d60f9070d2da4ef4c14e4d03eea3922ff975e845a29ce5`.
+
+Added 2026-12-23: the remediation plan was closed by a verification-only csm-build run. The open parts of B-17, F-12 and I-19, and a regression test that detects L-02, are carried by plan `repo-review-followups`. See the addition at the end of the execution record.

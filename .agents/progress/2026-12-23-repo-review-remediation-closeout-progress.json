@@ -1,0 +1,34 @@
+{
+  "schema": "csm-skill-progress/1",
+  "progressId": "progress-20261223-repo-review-remediation-closeout",
+  "runId": "run-20261223-repo-review-remediation-closeout",
+  "skill": "csm-build",
+  "goal": "Verify and close out the 2026-12-22 review remediation plan (verification only; no implementation)",
+  "status": "complete",
+  "overallPercent": 100,
+  "milestones": [
+    {
+      "id": "M1",
+      "title": "G0: P0A [rr-p0-durable]: Portable durable JSON and artifact resolver (macOS /pr…",
+      "weightPercent": 34,
+      "status": "complete",
+      "verifiedFraction": 1
+    },
+    {
+      "id": "M2",
+      "title": "G1: W01 [rr-orch-core]: Orchestrator core: resume correctness, cursor, receipts…",
+      "weightPercent": 33,
+      "status": "complete",
+      "verifiedFraction": 1
+    },
+    {
+      "id": "M3",
+      "title": "G2: Integrate lanes serially: rebase, regenerate mirrors, re-gate after each me…",
+      "weightPercent": 33,
+      "status": "complete",
+      "verifiedFraction": 1
+    }
+  ],
+  "startedAt": "2026-12-23T04:40:19.651Z",
+  "updatedAt": "2026-12-23T07:58:03.653Z"
+}
