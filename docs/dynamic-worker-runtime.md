@@ -578,7 +578,7 @@ requireHostExternal = true })` re-verifies the keyed attestation head and
 
 **Live enforcement (T002).** The live verified-sandbox runtime invokes both
 checks on its terminal path: after every mediated egress decision and
-network-layer drop is recorded and before the runtime returns, it calls
+collected network-layer drop is recorded and before the runtime returns, it calls
 `ledger.authorizeFinalSink({ acceptedTrustDomain })` for the egress chain and
 `provider.reauthorizeAttestation({ doc, requireHostExternal })` for the worker
 attestation. The accepted domain defaults to the recorded `os-user-bound`

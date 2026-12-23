@@ -339,6 +339,7 @@ test("T007: collectDrops advances a byte offset and never loses a split record",
       return { code: 0, stdout: "readerid\n", stderr: "" };
     }
     if (args[0] === "inspect") return { code: 0, stdout: "true\n", stderr: "" };
+    if (args[0] === "exec" && args.includes("pidof")) return { code: 0, stdout: "1\n", stderr: "" };
     if (args[0] === "exec") {
       const command = args[args.length - 1];
       const match = /tail -c \+(\d+)/.exec(command);
@@ -430,6 +431,80 @@ test("T002: drop capture is observably degraded until it is provisioned", async 
   assert.equal(result.degraded, true);
   assert.deepEqual(result.drops, []);
   assert.equal(result.reason, "drop-capture-not-provisioned");
+});
+
+// A fake Docker for the wait on the drop reader: `ulogd` answers each
+// `exec <reader> pidof ulogd`, `running` answers each container inspect.
+function readerDocker({ ulogd, running = () => true }) {
+  const state = { readerName: null, asked: 0, removed: [] };
+  const run = async (_docker, args) => {
+    if (args[0] === "run") state.readerName = args[args.indexOf("--name") + 1];
+    if (args[0] === "rm") state.removed.push(args.join(" "));
+    if (args[0] === "logs") return { code: 0, stdout: "", stderr: "setup said no\n" };
+    if (args[0] === "inspect") return { code: 0, stdout: `${running(state)}\n`, stderr: "" };
+    if (args[0] === "exec") {
+      assert.deepEqual(args, ["exec", state.readerName, "pidof", "ulogd"]);
+      state.asked += 1;
+      return { code: await ulogd(state.asked), stdout: "", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return { run, state };
+}
+
+test("drop logging is provisioned only once ulogd runs in the reader", async () => {
+  const third = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const { run, state } = readerDocker({
+    ulogd: (asked) => {
+      if (asked < 3) return 1;
+      third.resolve();
+      return answer.promise;
+    },
+  });
+  const enforcer = createEgressNetworkEnforcer({ run });
+  let resolved = false;
+  const provisioning = enforcer.provisionDropLogging({ workerId: "w1" }).then((result) => {
+    resolved = true;
+    return result;
+  });
+  await Promise.race([third.promise, provisioning]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.asked, 3);
+  assert.equal(resolved, false, "resolved before ulogd was seen");
+  answer.resolve(0);
+  const result = await provisioning;
+  assert.equal(result.readerName, state.readerName);
+  assert.equal(result.capture.degraded, false);
+  assert.equal(state.asked, 3);
+});
+
+test("a reader whose ulogd never starts fails provisioning and is removed", async () => {
+  const { run, state } = readerDocker({ ulogd: () => 1 });
+  const enforcer = createEgressNetworkEnforcer({ run });
+  await assert.rejects(
+    enforcer.provisionDropLogging({ workerId: "w1", readyTimeoutMs: 300 }),
+    /^Error: drop-probe reader not ready: setup said no$/,
+  );
+  assert.deepEqual(state.removed, [`rm -f ${state.readerName}`]);
+  const collected = await enforcer.collectDrops({ workerId: "w1" });
+  assert.equal(collected.reason, "drop-capture-not-provisioned");
+});
+
+test("a reader that exits while it is awaited fails provisioning with its logs", async () => {
+  const { run, state } = readerDocker({
+    ulogd: () => 1,
+    running: ({ asked }) => asked === 0,
+  });
+  const enforcer = createEgressNetworkEnforcer({ run });
+  await assert.rejects(
+    enforcer.provisionDropLogging({ workerId: "w1" }),
+    /^Error: drop-probe reader exited: setup said no$/,
+  );
+  assert.equal(state.asked, 1);
+  assert.deepEqual(state.removed, [`rm -f ${state.readerName}`]);
+  const collected = await enforcer.collectDrops({ workerId: "w1" });
+  assert.equal(collected.reason, "drop-capture-not-provisioned");
 });
 
 test("T006: ensureDropProbeImage reclaims a stale cross-process build lock", async () => {
