@@ -278,3 +278,251 @@ test("X-G2b-1 glued and prefixed JWT and GitHub tokens keep their full span", ()
     assert.equal(text.match(familyRe(name))?.[0], span, text);
   }
 });
+
+// Follow-up items: command-line forms and header/assignment forms.
+const FAKE = `FAKEvalue${"1x"}`;
+const WORD = `fake${"word"}`;
+
+function assertGone(value, secret) {
+  const out = redactArtifactValue(value);
+  assert.ok(!JSON.stringify(out).includes(secret), `kept: ${JSON.stringify(out)}`);
+  assert.doesNotThrow(() => assertArtifactRedacted(out), JSON.stringify(out));
+  return out;
+}
+
+function assertKept(value) {
+  assert.deepEqual(redactArtifactValue(value), value);
+  assert.doesNotThrow(() => assertArtifactRedacted(value), JSON.stringify(value));
+}
+
+test("X-F-2 a value after a backslash-newline continuation is redacted", () => {
+  for (const gap of [" \\\n  ", " \\\n", "\\\n  ", " \\\r\n\t", " \\\n \\\n ", "=\\\n"]) {
+    for (const value of [FAKE, WORD]) {
+      assertGone(`tool --password${gap}${value}`, value);
+      assertGone(`tool --password${gap}${value} now`, value);
+      assertGone(`tool --password${gap}'${value}' now`, value);
+    }
+  }
+  assert.equal(
+    redactArtifactValue(`tool --password \\\n  ${WORD} now`),
+    "tool --password \\\n  [redacted] now",
+  );
+  for (const text of [
+    "tool --password \\\n  --user x",
+    "tool --password \\\n  $DB_PASS",
+    'tool --password \\\n  "$DB_PASS"',
+    "tool --password \\\n",
+  ])
+    assertKept(text);
+});
+
+test("X-F-2 a word closed by the surrounding quote or backtick is redacted", () => {
+  for (const quote of ['"', "'", "`"]) {
+    assertGone(`sh -c ${quote}tool --password ${WORD}${quote}`, WORD);
+    assertGone(`run ${quote}tool --password ${WORD}${quote} to start`, WORD);
+  }
+  assert.equal(
+    redactArtifactValue(`sh -c "tool --password ${WORD}"`),
+    'sh -c "tool --password [redacted]"',
+  );
+  for (const text of [
+    "Run `tool --password` first",
+    "the --password user's choice",
+    'tool --password "$DB_PASS"',
+    'sh -c "tool --password $DB_PASS"',
+  ])
+    assertKept(text);
+});
+
+test("X-F-2 the element after '--password' in an array or list text is redacted", () => {
+  for (const value of [FAKE, WORD, `my ${WORD}`, `-${FAKE}!`]) {
+    const out = assertGone({ cmd: ["tool", "--password", value, "-v"] }, value);
+    assert.deepEqual(out.cmd, ["tool", "--password", "[redacted]", "-v"]);
+  }
+  for (const text of [
+    JSON.stringify(["tool", "--password", FAKE]),
+    `["tool", "--password", "${WORD}"]`,
+    `CMD ["tool",\n  "--password",\n  "${WORD}"\n]`,
+    `run(['tool', '--password', '${WORD}'])`,
+    JSON.stringify(JSON.stringify(["tool", "--password", FAKE])),
+  ]) {
+    assertGone(text, text.includes(FAKE) ? FAKE : WORD);
+  }
+  assert.equal(
+    redactArtifactValue(`["tool", "--password", "${WORD}"]`),
+    '["tool", "--password", "[redacted]"]',
+  );
+  for (const value of [
+    ["--user", "--password", "--host"],
+    ["--password", "-h"],
+    ["--password", "$DB_PASS"],
+    ["--password-stdin", "file"],
+    ["--password"],
+    ["--password", 7],
+    '["--user", "--password", "--host"]',
+    '["--password", "$DB_PASS"]',
+    '["--password", password]',
+  ])
+    assertKept(value);
+});
+
+test("X-F-2 the verification pass rejects an unredacted array element", () => {
+  assert.throws(() => assertArtifactRedacted({ cmd: ["tool", "--password", WORD] }), {
+    code: "SENSITIVE_VALUE",
+  });
+  assert.throws(() => assertArtifactRedacted(`["--password", "${WORD}"]`), {
+    code: "SENSITIVE_VALUE",
+  });
+});
+
+test("X3-G205-2 more client commands, continuations and escaped quotes are redacted", () => {
+  for (const client of [
+    "mariadb-dump",
+    "mysqlimport",
+    "mariadb-admin",
+    "mariadb-import",
+    "mysqlcheck",
+    "mariadb-check",
+    "mysqlshow",
+    "mysqlslap",
+    "mysqlbinlog",
+    "mysqlpump",
+    "mysqlsh",
+    "mariabackup",
+    "mariadb-backup",
+  ])
+    assert.equal(redactArtifactValue(`${client} -p${FAKE} db`), `${client} -p[redacted] db`);
+  for (const text of [
+    `run: "mysql -p\\"${FAKE}\\" db"`,
+    `run: "mysql -p\\"my ${FAKE}\\" db"`,
+    `sh -c 'mysql -p\\'${FAKE}\\' db'`,
+    `mysql -u root \\\n  -p${FAKE} db`,
+    `mysql -u root \\\n-p${FAKE} db`,
+    `mysql -u root \\\r\n  -h db \\\r\n  -p${FAKE} db`,
+  ])
+    assertGone(text, FAKE);
+});
+
+test("X3-G205-2 an attached port mapping is kept, its neighbours are not", () => {
+  for (const text of [
+    "docker run --name mysql -p3306:3306 img",
+    "docker run --name mariadb -p3306:3306/tcp img",
+    "docker run --name mysql -p3306:3306/udp",
+    "docker run --name mysql -p 127.0.0.1:5432:5432 img",
+    'sh -c "docker run --name mysql -p3306:3306"',
+  ])
+    assertKept(text);
+  for (const value of ["3306", "3306:abc", "3306:3306x", "3306:3306/sctp", "1234567:1"])
+    assert.equal(redactArtifactValue(`mysql -p${value} db`), "mysql -p[redacted] db");
+  assert.equal(
+    redactArtifactValue(`docker run --name mysql -p3306:3306 img mysql -p${FAKE}`),
+    "docker run --name mysql -p3306:3306 img mysql -p[redacted]",
+  );
+});
+
+test("FU-064 escaped, bracket, setter and ApiKey header forms are redacted", () => {
+  for (const text of [
+    `{\\"Authorization\\": \\"Bearer ${FAKE}\\"}`,
+    `headers["Authorization"] = "Bearer ${FAKE}"`,
+    `set("Authorization", "Bearer ${FAKE}")`,
+    `Authorization: ApiKey ${FAKE}`,
+    `headers.set('authorization', 'ApiKey ${FAKE}');`,
+    `headers['Authorization']: \`Basic ${FAKE}\``,
+  ])
+    assertGone(text, FAKE);
+  for (const text of [
+    'set("Authorization", "Bearer " + token)',
+    'headers["Authorization"] = `Bearer ${token}`',
+    'headers["Authorization"] = "Bearer $TOKEN"',
+    "Authorization: ApiKey <key>",
+    "authorization, basic principles",
+  ])
+    assertKept(text);
+});
+
+test("FU-064 lower-case password names and MYSQL_PWD with a literal value are redacted", () => {
+  for (const text of [
+    `my_password=${FAKE}`,
+    `MYSQL_PWD=${FAKE}`,
+    `MY_PASSWORD=(${FAKE}`,
+    `db_pwd=${FAKE}; run`,
+    `app_secret="${FAKE}"`,
+    `db_password = '${FAKE}'`,
+    `MYSQL_PWD=${FAKE} mysql db`,
+  ])
+    assertGone(text, FAKE);
+  for (const text of [
+    "user_password=form.password",
+    "user_password = form?.password;",
+    "user_password=get_password()",
+    "user_password=secrets['db']",
+    "connect(user_password=password)",
+    "user_password = password",
+    "user_password=None",
+    "if (user_password == stored_password) {}",
+    "user_password=$DB_PASS",
+    "user_password=${DB_PASS}",
+    'user_password="${DB_PASS}"',
+    "MYSQL_PWD=$DB_PASS",
+    "MYSQL_PWD=${DB_PASS}",
+    "MY_PASSWORD=($DB_PASS)",
+    "MY_PASSWORD=(os.environ['X'])",
+    "OLDPWD=here",
+    "PWD=here",
+  ])
+    assertKept(text);
+});
+
+// Growth, not wall-clock: the same hostile input at two sizes, best of three.
+// Fourfold input takes about fourfold time if linear and sixteenfold if
+// quadratic. The floor keeps timer noise out; the ceiling only guards a hang.
+function assertLinear(label, make, run) {
+  const [small, large] = [50_000, 200_000].map((size) => {
+    const input = make(size);
+    let best = Infinity;
+    for (let sample = 0; sample < 3; sample += 1) {
+      const start = performance.now();
+      run(input);
+      best = Math.min(best, performance.now() - start);
+      assert.ok(best < 30_000, `${label}: ${best.toFixed(0)} ms`);
+    }
+    return best;
+  });
+  assert.ok(
+    large < Math.max(small, 20) * 8,
+    `${label}: ${small.toFixed(0)} -> ${large.toFixed(0)} ms`,
+  );
+}
+
+test("FU-064 redaction of each repeated prefix grows linearly", () => {
+  for (const unit of [
+    "Authorization: ApiKey ",
+    'authorization"] = "',
+    'authorization", "',
+    'authorization\\": \\"',
+    "my_password=",
+    "a_",
+    "_password",
+    "MYSQL_PWD=(",
+    "--password \\\n",
+    '"--password", ',
+    "mysql \\\n",
+  ]) {
+    // A longer line is redacted outright, so the line length grows with the
+    // total: 2000 characters at 50,000 and 8000 at 200,000.
+    const make = (size) => {
+      const line = unit.repeat(Math.floor(size / 25 / unit.length));
+      return `${line}\n`.repeat(25);
+    };
+    assertLinear(JSON.stringify(unit), make, redactArtifactValue);
+  }
+});
+
+// FU-050: already fixed; this pins it.
+test("FU-050 Env Secret Assignment stays linear on repeated key words", () => {
+  const re = familyRe("Env Secret Assignment");
+  for (const unit of ["TOKEN", "TOKEN=", "TOKEN= ", '"TOKEN=', "PASSWORD=aaaaaaaa("]) {
+    const make = (size) => unit.repeat(Math.ceil(size / unit.length));
+    assertLinear(JSON.stringify(unit), make, (text) => re.test(text));
+  }
+});

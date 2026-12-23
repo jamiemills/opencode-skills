@@ -16,7 +16,15 @@ export const PRIVACY_LIMITS = deepFreeze({
   maxString: 2048,
 });
 
-const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+// A retina asset suffix (`logo@2x.png`) is not an address; a domain that only
+// starts like one (`@2x.example.com`, `@2x.png.example.com`) still is. The
+// image extension must end the token.
+const RETINA_IMAGE =
+  /\d+x\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp])(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/;
+const EMAIL = new RegExp(
+  String.raw`\b[A-Z0-9._%+-]+@(?!${RETINA_IMAGE.source})[A-Z0-9.-]+\.[A-Z]{2,}\b`,
+  "i",
+);
 const POSIX_ABSOLUTE =
   /(?:^|[\s"'=(])\/(?!\/)[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%+-]+)*/;
 const POSIX_DOUBLE_SLASH =
@@ -208,23 +216,43 @@ const SECRET_SPANS = Object.freeze([
   ],
   // X-F-2: passwords given on a command line. Not token families: they are
   // redacted, but too loose to report as findings. `mysql -p<password>` takes
-  // no space (`-p dbname` prompts); quoted arguments are stepped over.
+  // no space (`-p dbname` prompts); quoted arguments and `\` line
+  // continuations are stepped over. `-p3306:3306` is a container port mapping.
   [
-    /(\b(?:mysql|mysqldump|mysqladmin|mariadb)(?![\w-])(?:"[^"\n]{0,256}"|'[^'\n]{0,256}'|[^\n;&|"']){0,256}?[ \t]-p)(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|[^\s"'`;&|<>()$[\]{}][^\s"'`;&|<>()]*)/g,
+    /(\b(?:mysql(?:dump|admin|import|check|show|slap|binlog|pump|sh|_upgrade)?|mariadb(?:-(?:dump|admin|import|check|show|slap|binlog|upgrade|backup))?|mariabackup)(?![\w-])(?:"[^"\n]{0,256}"|'[^'\n]{0,256}'|\\\r?\n|[^\n;&|"']){0,256}?(?:[ \t]|\\\r?\n)-p)(?!\d{1,5}:\d{1,5}(?:\/(?:tcp|udp))?(?![^\s"'`;&|<>()]))(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|\\"(?!\$)[^"\n]+?\\"|\\'(?!\$)[^'\n]+?\\'|[^\s"'`;&|<>()$[\]{}][^\s"'`;&|<>()]*)/g,
     (_match, command) => `${command}[redacted]`,
   ],
-  // `--password=value`, a quoted value, or a separate word that holds a digit
-  // or symbol or ends the command; "the --password flag to set" is prose.
+  // `--password=value`, a quoted value, a value after a `\` line continuation,
+  // or a separate word that holds a digit or symbol, is closed by a quote or
+  // backtick, or ends the command; "the --password flag to set" is prose.
   [
-    /(--password(?:=|[ \t]+(?=["']|[^\s"'`;&|]*[0-9!@#%^*+=~_]|[^\s"'`;&|]+[ \t]*(?:$|[;&|]|-{1,2}[A-Za-z]))))(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|[^\s"'`;&|<>()$[\]{}-][^\s"'`;&|<>()]*)/gm,
+    /(--password(?:(?:=|[ \t]*)(?:\\\r?\n[ \t]*)+|=|[ \t]+(?=["']|[^\s"'`;&|]*[0-9!@#%^*+=~_]|[^\s"'`;&|]+(?:["'`](?![A-Za-z0-9_])|[ \t]*(?:$|[;&|]|-{1,2}[A-Za-z])))))(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|(?!\\\r?\n)[^\s"'`;&|<>()$[\]{}-][^\s"'`;&|<>()]*)/gm,
     (_match, option) => `${option}[redacted]`,
   ],
+  // `"--password", "value"` in list text, the quotes escaped or not. Another
+  // option name or a `$` reference after it is not a value.
+  [
+    /((\\{0,3})(["'])--password\2\3(?:\s|\\[nrt])*,(?:\s|\\[nrt])*\2\3)(?!\$|-{1,2}[A-Za-z][A-Za-z0-9-]*\2\3)(?:(?!\2\3)(?:\\[^\n]|[^\\\n]))+(?=\2\3)/g,
+    (_match, lead) => `${lead}[redacted]`,
+  ],
   [global(SECRET), redacted],
+  // Header forms SECRET does not reach: escaped quotes, `headers["…"] =`,
+  // `set("…", "…")` and the ApiKey scheme. Redaction only, never the gate.
+  [
+    /(authorization(?:\\{0,3}["'`])?(?:\]?\s*[:=]\s*(?:\\{0,3}["'`])?|(?<=["'`])\s*,\s*\\{0,3}["'`])(?:bearer|basic|token|apikey)\s+(?:\\{0,3}["'](?=[^\s"'`,;)+\\]))?)(?!<[^<>\n]{0,64}>|\$[A-Za-z_{(]|authentication(?![A-Za-z0-9_~+/=-]))[^\s"'`\\]+/gi,
+    (_match, header) => `${header}[redacted]`,
+  ],
   // `MY_PASSWORD=value cmd`: `\b` in SECRET fails after `_`, and a script
   // value needs no digit to be a secret.
   [
-    /(?<![A-Za-z0-9_$])(?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|SECRET|TOKEN)(?![A-Z]))[A-Z0-9_]+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;&|$<{([][^\s"'`;&|]*)/g,
+    /(?<![A-Za-z0-9_$])(?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|SECRET|TOKEN|_PWD)(?![A-Z]))[A-Z0-9_]+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;&|$<{([][^\s"'`;&|]*|\((?![$"'()]|[A-Za-z_]\w*[.([])[^\s"'`;&|()]+)/g,
     redacted,
+  ],
+  // `my_password=value`: a literal only, not a `$` reference, a call or a
+  // property access; spaces around `=` only before a quoted value.
+  [
+    /(?<![A-Za-z0-9_$])([a-z0-9_]*?_(?:password|pwd|secret)(?:=|[ \t]*=[ \t]*(?=["'])))(?:"(?!\$|<|\{\{)(?:\\[^\n]|[^"\\\n])+"|'(?!\$|<|\{\{)(?:\\[^\n]|[^'\\\n])+'|(?!(?:[A-Za-z_]\w*(?:\??\.|::|->)[A-Za-z_]|(?:None|null|nil|true|false|undefined)(?![\w-])))[^\s"'`;&|$<>{}()[\]=,][^\s"'`;&|<>{}()[\],]*(?![^\s"'`;&|]))/g,
+    (_match, key) => `${key}[redacted]`,
   ],
   // Unanchored token shapes: file names glue `_suffix` onto a token.
   [
@@ -239,6 +267,16 @@ const SECRET_SPANS = Object.freeze([
 ]);
 
 const ARTIFACT_SPANS = Object.freeze([...SECRET_SPANS, ...ABSOLUTE_PATH_SPANS]);
+
+// CO-14: the email span above passes over every `@<n>x.` domain; all but a
+// retina image are addresses. They are redacted only once the other spans have
+// settled, so that the command-line, assignment, URL and path spans first see,
+// and redact, the whole word around one.
+const RETINA_LIKE_ADDRESS = new RegExp(
+  String.raw`(?<![A-Za-z0-9._%+-])(?!git@[A-Za-z0-9.-]+:)[A-Za-z0-9._%+-]+@(?=\d+x\.)(?!${RETINA_IMAGE.source})[A-Za-z0-9.-]+\.[A-Za-z]{2,}`,
+  "g",
+);
+const RETINA_SPANS = Object.freeze([...ARTIFACT_SPANS, [RETINA_LIKE_ADDRESS, redacted]]);
 
 // Several patterns backtrack quadratically and repository strings are
 // unbounded, so no single match sees more than one segment.
@@ -278,35 +316,61 @@ function seamOf(before, after) {
   return before.slice(start) + after.slice(0, end < 0 ? after.length : end + 1);
 }
 
-function redactPass(text) {
-  if (text.length <= SEGMENT) return replaceSpans(text, ARTIFACT_SPANS);
+function redactPass(text, spans) {
+  if (text.length <= SEGMENT) return replaceSpans(text, spans);
   // The key-block pattern is linear and spans many lines: apply it unsplit.
   const parts = splitSegments(replaceSpans(text, SECRET_SPANS.slice(0, 1))).map((part) =>
-    replaceSpans(part, ARTIFACT_SPANS),
+    replaceSpans(part, spans),
   );
   for (let index = 1; index < parts.length; index += 1) {
     const seam = seamOf(parts[index - 1], parts[index]);
-    if (replaceSpans(seam, ARTIFACT_SPANS) !== seam) return "[redacted]";
+    if (replaceSpans(seam, spans) !== seam) return "[redacted]";
   }
   return parts.join("");
 }
 
 // Replacing one span can create the word boundary another pattern needs, so
 // repeat until stable, and redact everything if that never happens.
-function redactString(text) {
+function redactUntilStable(text, spans) {
   let current = text;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const next = redactPass(current);
+    const next = redactPass(current, spans);
     if (next === current) return current;
     current = next;
   }
   return "[redacted]";
 }
 
-function mapStrings(value, mapText, { dropKeys, mapKeys }) {
+function redactString(text) {
+  const settled = redactUntilStable(text, ARTIFACT_SPANS);
+  // `search` ignores the global pattern's lastIndex.
+  if (settled.search(RETINA_LIKE_ADDRESS) < 0) return settled;
+  return redactUntilStable(settled, RETINA_SPANS);
+}
+
+// X-F-2: in an argument array the element after "--password" is the password,
+// with the same exceptions as list text.
+const NOT_A_PASSWORD = /^(?:\$|-{1,2}[A-Za-z][A-Za-z0-9-]*$)/;
+
+function isPasswordElement(list, index) {
+  const entry = list[index];
+  return (
+    list[index - 1] === "--password" &&
+    typeof entry === "string" &&
+    entry !== "" &&
+    !NOT_A_PASSWORD.test(entry)
+  );
+}
+
+function mapStrings(value, mapText, options) {
+  const { dropKeys, mapKeys } = options;
   if (typeof value === "string") return mapText(value);
   if (Array.isArray(value))
-    return value.map((entry) => mapStrings(entry, mapText, { dropKeys, mapKeys }));
+    return value.map((entry, index) =>
+      options.passwordElements && isPasswordElement(value, index)
+        ? "[redacted]"
+        : mapStrings(entry, mapText, options),
+    );
   if (value === null || typeof value !== "object") return value;
   // Colliding redacted keys get a suffix in sorted-key order, so it is stable;
   // the copy keeps the original key order, which renderers display.
@@ -329,9 +393,7 @@ function mapStrings(value, mapText, { dropKeys, mapKeys }) {
       .map((key) => [
         names.get(key),
         // Internal `_` state is left alone when keys are preserved (renderers).
-        !mapKeys && key.startsWith("_")
-          ? value[key]
-          : mapStrings(value[key], mapText, { dropKeys, mapKeys }),
+        !mapKeys && key.startsWith("_") ? value[key] : mapStrings(value[key], mapText, options),
       ]),
   );
 }
@@ -341,6 +403,7 @@ export function redactArtifactValue(value, { dropKeys = [] } = {}) {
   return mapStrings(value, redactString, {
     dropKeys: new Set(dropKeys),
     mapKeys: true,
+    passwordElements: true,
   });
 }
 
@@ -363,6 +426,11 @@ export function assertArtifactRedacted(value) {
     const current = stack.pop();
     if (typeof current === "string") check(current);
     else if (current !== null && typeof current === "object") {
+      if (
+        Array.isArray(current) &&
+        current.some((entry, index) => entry !== "[redacted]" && isPasswordElement(current, index))
+      )
+        fail("SENSITIVE_VALUE", "artifact still contains sensitive data");
       for (const [key, child] of Object.entries(current)) {
         check(key);
         stack.push(child);

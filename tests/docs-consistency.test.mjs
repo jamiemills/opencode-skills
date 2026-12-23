@@ -569,7 +569,10 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
     /follows `--password` on the same line, with only spaces or tabs between/,
     /an option that starts with an ASCII letter after its one or two dashes/,
     /anything else separates from `--password` can remain even when it is quoted or holds a digit/,
-    /after a `\\` line continuation, or a separate element of an array/,
+    /next line after a `\\` line continuation is redacted/,
+    /element that follows "--password" in an array or in quoted list text/,
+    /a YAML list item below `- --password`/,
+    /shaped like a port mapping/,
   );
   lacks(
     "csm-scan/SKILL.md",
@@ -587,9 +590,12 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
     assert.ok(!redactArtifactValue(text).includes(pw), `expected redacted: ${text}`);
 
   // Letters-only values that the text says can remain.
-  for (const after of [" extra", " > log", " # note", " \\\n  --x", '"', "'", "`", "` to start"])
+  for (const after of [" extra", " > log", " # note", " \\\n  --x"])
     kept(`tool --password ${pw}${after}`);
-  kept(`sh -c "tool --password ${pw}"`);
+  // A closing quote or backtick around the command ends the value.
+  for (const after of ['"', "'", "`", "` to start"]) gone(`tool --password ${pw}${after}`);
+  gone(`sh -c "tool --password ${pw}"`);
+  kept("docker run --name mysql -p3306:3306");
   kept(`tool --password \\"${pw}\\"`);
   for (const c of [".", ",", ":", "/", "?"]) kept(`tool --password ${pw}${c}x extra`);
   // Values that are not plain can remain wholly or partly.
@@ -624,12 +630,12 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
     gone(`tool --password${gap}"${pw}" extra`);
   }
   gone(`"--password ${pw}1"`);
-  // Anything else between them, and the value can remain even when quoted or holding a digit.
-  for (const value of [`${pw}1`, `"${pw}1"`, pw])
-    assert.ok(redactArtifactValue(`tool --password \\\n  ${value}`).includes(pw));
+  // A `\\` continuation and quoted list text are followed; other separators are not.
+  for (const value of [`${pw}1`, `"${pw}1"`, pw]) gone(`tool --password \\\n  ${value} extra`);
+  gone(`CMD ["tool", "--password", "${pw}1"]`);
+  gone(`["tool","--password","${pw}1"]`);
+  assert.ok(!redactArtifactValue(["tool", "--password", pw]).includes(pw));
   kept(`tool --password\n${pw}1`);
-  kept(`CMD ["tool", "--password", "${pw}1"]`);
-  kept(`["tool","--password","${pw}1"]`);
   kept(`"--password" "${pw}1"`);
   kept(`'--password' ${pw}1`);
   kept(`args:\n  - --password\n  - ${pw}1`);
