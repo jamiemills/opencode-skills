@@ -18,7 +18,11 @@
 //                                              publishOutput({ request, output, signal }) ->
 //                                              { outputArtifactRefs, evidence } must come from
 //                                              an .mjs config (a .json config cannot supply it);
-//                                              without it a run ends `no-artifacts`)
+//                                              without it a run ends `no-artifacts`.
+//                                              A .mjs config can pass
+//                                              createSandboxOutputPublisher({ artifactRoot }) from
+//                                              csm-orchestrate/lib/sandbox-output-publisher.mjs
+//                                              as publishOutput.)
 //            [--require-verified]  (--approach only: exit 0 only for VERIFIED, so a
 //                                              run ending REQUIRES_REVIEW exits 1)
 //            [--use-jev]  (T009: opt in to the provider-pluggable typed-decision layer;

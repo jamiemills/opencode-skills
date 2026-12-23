@@ -14,7 +14,9 @@ terminal receipt, evidence and review gates) stays with csm-orchestrate.
   owns no cursor/receipt/gate, and accepts no work. It is env-gated by
   `CSM_AGENT_SESSION_EXEC=1` and fail-closed when disabled or without a handler.
 - `scripts/lib/agent-session-executor.mjs` remains the out-of-process executor
-  for csm-build-owned skills.
+  for csm-build-owned skills. A complete, valid child output is accepted even
+  when the agent CLI then exits non-zero, because the output file is the
+  contract.
 - `scripts/run-orchestrator.mjs --verified-sandbox <config.json|config.mjs>`
   wires the tier-2 runtime from the driver (N1): the loaded config is passed
   through to `orchestrate()`'s `verifiedSandboxRuntime`, so a verified-sandbox
@@ -23,9 +25,51 @@ terminal receipt, evidence and review gates) stays with csm-orchestrate.
   a `.mjs` path default-exports the config so function fields (`provider`,
   `forward`, `sandboxExecutor`, `publishOutput`) can be supplied. An enabled
   config that cannot be constructed resolves fail-closed (never a silent
-  unmediated sandbox).
-- **Publishing a sandbox result.** `publishOutput({ request, output, signal })` returns
-  `{ outputArtifactRefs, evidence }` (both arrays). There is no default
+  unmediated sandbox). Failure messages that the driver prints to stderr, and
+  its crash line, pass through `redactTraceValue` and then `redactSecretValues`
+  (`csm-orchestrate/lib/telemetry.mjs`). Text that the run loop records or
+  returns passes through the same two.
+
+  `redactTraceValue` (`csm-orchestrate/lib/recovery.mjs`) looks, inside a
+  string, for these: tokens known by shape (for example `Bearer ...`, `sk-...`,
+  GitHub and npm tokens, AWS key ids, JWTs and private key blocks); a URL
+  password after a user name; the value after `Basic` in an `authorization`
+  header; the value after a `password` or `passphrase` name with `=` or `:`,
+  including an unquoted password or api_key value written after a colon; after
+  `pass=`; and the value that follows a `--token`, `--password`, `--secret` or
+  `--api-key` flag.
+
+  `redactSecretValues` looks for a few shapes with no name (`Bearer`, `sk-...`,
+  AWS key ids and private key blocks) and for an unquoted value after `=` or `:`
+  when the name is the whole word `token`, `secret`, `password`, `passwd`,
+  `api_key`, `apikey`, `authorization` or `credential`. It replaces the name and
+  the value with `[redacted]`, taking the value up to the first space, comma,
+  semicolon or quote.
+
+  Everything else is printed. For example, the driver's line prints `V` in
+  `access_token=V`, `GITHUB_TOKEN=V`, `client_secret: V`,
+  `AWS_SECRET_ACCESS_KEY=V`, `private_key=V`, `credentials=V`, `auth: V`,
+  `pwd=V`, `pass: V`, `cookie: V`, `session=V`, `jwt: V`, `token="V"`,
+  `{"token":"V"}`, the second word of `secret: ab V`, a URL token with no colon
+  (`https://<token>@host`) that has no known shape, and a URL password that
+  contains `/`.
+
+  `redactTraceValue` on its own, as other callers may use it, hides less, since
+  the second redactor does not run. Inside a string it keeps, for example:
+  `token=`, `token:`, `secret=` and `"token":` (the token and secret names are
+  read after a `--` flag, not as assignments, though a token of a known shape
+  such as `Bearer ...` is still hidden); a bare `pass:` and `pwd=`; in the
+  name-and-value forms, what lies past the first 4,096 characters of a value,
+  what follows the first space, `;`, `&`, quote or backslash of an unquoted
+  value, and a value with more than 8 spaces before it; run-together names such
+  as `dbpass=`, and `passcode`, `password_1` and `passwords`; a URL password
+  when the user name is empty or when the password contains `/` or is over 512
+  characters, and the part of a password after an `@`; and a URL token with no
+  colon (`https://<token>@host`) unless it has a known token shape. A value under
+  a credential-named object key is hidden whole.
+
+- **Publishing a sandbox result.** `publishOutput({ request, output, signal })`
+  returns `{ outputArtifactRefs, evidence }` (both arrays). There is no default
   publisher, and a `.json` config cannot supply one, so without it a sandbox run
   ends `no-artifacts`. It runs only for a `completed` sandbox result, after the
   drift, drop-capture and trust gates. `orchestrate()` validates the returned
@@ -34,7 +78,16 @@ terminal receipt, evidence and review gates) stays with csm-orchestrate.
   raced against both. A publisher that throws, returns a malformed value, is
   aborted or exceeds the bound gives status `failed` with
   `sandbox-publication-failed`, and the worker container is stopped. A
-  non-function value is refused with `verified-sandbox-config`.
+  `publishOutput` that is null or absent means no publisher; any other value
+  that is not a function is refused with `verified-sandbox-config`. An `.mjs`
+  config can pass `createSandboxOutputPublisher({ artifactRoot })` from
+  `csm-orchestrate/lib/sandbox-output-publisher.mjs` as `publishOutput`; it
+  writes the output and a host-published `csm-artifact/1` record of it under
+  `artifactRoot` and never overwrites either. `artifactRoot` must be absolute,
+  and the run's artifact resolver must be rooted there. The optional
+  `outputName` (default `ledger`) must be a `csm-artifact/1` artifact output
+  that the skill declares; a skill that declares another schema is refused. The
+  record holds what the sandbox worker reported: publishing does not verify it.
 
 ### Thin child entry packaging requirement (T005)
 
@@ -56,8 +109,9 @@ shipping the entry without this section being updated.
 ## Reconciling child artifacts
 
 On resume, a child artifact resolver that answers `missing` for a previously
-validated artifact makes the run `INCOMPLETE`. Only a resolver that declares `processLocal: true`, meaning it holds artifacts in its own process, falls
-back to the durable child response.
+validated artifact makes the run `INCOMPLETE`. Only a resolver that declares
+`processLocal: true`, meaning it holds artifacts in its own process, falls back
+to the durable child response.
 
 The native outputs of csm-scan (`csm-norms/1`) and csm-browse
 (`csm-browse-evidence/1`) cannot be reconciled directly. Neither record carries
@@ -129,7 +183,12 @@ export function wrapNativeRecord({ nativeBytes, path, owner, childRunId, artifac
 ```
 
 The `csm-browse` adapter's `capture` and `readLog` bindings must return a
-descriptor that points at such a wrapper; see `csm-orchestrate/SKILL.md`.
+descriptor that points at such a wrapper; see `csm-orchestrate/SKILL.md`. For
+`csm-browse`, the wrapper's `sourceRunId` follows the native record instead of
+the general rule above. The wrapper's
+`artifactId` must be `art-`, the native runId without `run-`, a hyphen and the
+evidenceId without `evidence-`, cut to 140 characters, and its `sourceRunId`
+must be the descriptor's runId.
 
 ## Isolation tiers
 
@@ -142,8 +201,18 @@ Tier-1 scrubs credential-shaped environment keys and kills the worker's process
 group on timeout, on abort and when the worker writes too much output. The
 process group also ends when the parent gets `SIGINT`, `SIGTERM` or `SIGHUP`,
 exits or is killed; a handler that never yields delays the last case, because
-the worker cannot notice that its parent has gone. Tier-2 is a build-shaped Docker sandbox (provider +
-re-attestation) that stages a repo copy into a tmpfs, runs a sustained
+the worker cannot notice that its parent has gone. An agent session is ended
+the same way through a separate watchdog process, so processes it moves into
+another process group, and a session whose watchdog is also killed, are not
+stopped. The worker's process group is ended on every outcome, success
+included, so a helper that must outlive the run has to leave the group itself.
+Tier-1 also drops names with a segment ending in PASS, apart from a short
+benign list such as BYPASS and COMPASS, and values that carry URL userinfo; the
+scrub is a denylist and is not complete, and a password made of up to five
+digits followed by a slash (or by `?` or `#`) cannot be told from a port.
+
+Tier-2 is a build-shaped Docker sandbox (provider + re-attestation) that stages
+a repo copy into a tmpfs, runs a sustained
 multi-round-trip NDJSON worker session, re-attests on a cadence through the live
 `createReattestationMonitor`, and fails closed on drift. Resource envelopes are
 versioned (`csm-orchestrate-docker-worker-policy/1` frozen; `/2` adds
@@ -158,12 +227,22 @@ back to `reattestationCadenceMs`, then a 60 s default). The monitor stops on
 teardown, and on drift or an inspect error it kills the worker, aborts the
 sandbox executor and the runtime surfaces a typed
 `verified-sandbox-attestation-drift` failure. Extra network interfaces,
-`Privileged`, `CapAdd` and `no-new-privileges:false` all count as drift. A failed
+`Privileged`, `CapAdd` and `no-new-privileges:false` all count as drift.
+Attestation also refuses a worker whose security options set seccomp or
+apparmor to unconfined; an unconfined default set for the whole Docker daemon
+is not visible there. A failed
 `docker rm` is reported as `worker-removal-failed`, with
 `teardown: { removed: false, reason }` on the result or error; egress resources
 are still released. The monitor is no
 longer library-only: the live dispatch path is now its production caller (the
 decision-gate probe is not the only caller).
+
+The `credentialsNone` control passes, under a harmless variable name, a URL
+holding a token with no colon (`https://<token>@host`) and a URL password
+containing `/`. The child environment scrub (`scrubChildEnv`) drops both from
+the host environment handed to child processes, except a password that starts
+with up to five digits and a `/`; it does not act on the container environment
+that the control reads.
 
 ## Egress and immutable logging
 
@@ -187,6 +266,8 @@ Configuration rules for a runtime built from a config:
   The file is bound to one run id (a later run with another id is refused as
   belonging to a different run) unless `ledgerRunId` is set. Without
   `ledgerKey`, a key is generated once per runtime.
+- A ledger file has one writer: two processes appending to the same file fork
+  the chain, and the next load refuses it.
 - `policy.limits.sessionTimeoutMs` is both the default and the ceiling for the
   worker session; a caller may only shorten it.
 - A relay bound beyond loopback requires a per-relay token, sent as an
@@ -202,9 +283,13 @@ Configuration rules for a runtime built from a config:
   `content-length`, `expect`, `forwarded`, `host`, `keep-alive`,
   `proxy-authorization`, `proxy-connection`, `te`, `trailer`,
   `transfer-encoding`, `upgrade` and `x-forwarded-host`.
-- Requests in flight when the session ends get `egressDrainTimeoutMs` (default 5000) to finish and are then aborted; each writes a `denied` / `session-closed`
-  ledger row. If one still does not settle after a second wait of the same
-  length, the run fails with `egress-drain-incomplete`.
+- Requests in flight when the session ends get `egressDrainTimeoutMs`
+  (default 5000) to finish and are then aborted; each writes a `denied` /
+  `session-closed` ledger row. If one still does not settle after a second wait
+  of the same length, the run fails with `egress-drain-incomplete`.
+- Without an entry `timeoutMs` or `forwardTimeoutMs`, a request's row is written
+  only when it settles or is aborted after the session, so a host process killed
+  meanwhile leaves no row.
 - HTTP upgrade and `CONNECT` replies are refused by the default forwarder. A response
   over the smaller of what the rule's `maxBytes` budget still allows and
   `forwardMaxBytes` is recorded `max-bytes-exceeded`.
@@ -368,7 +453,10 @@ requests. Real network-layer drops are sourced via a baked `NET_ADMIN` helper
 fails closed only when the policy requires it. The provider/broker are wired
 into `executeNode` behind a mode-aware effective-isolation gate (enabled by
 default; unknown isolation refused), preserving the trusted-in-process
-`csm-autoresearch` route. See the recorded decision gate at
+`csm-autoresearch` route. A report lowers the declared isolation tier, and with
+it the declared attestation requirement, only when it sets `required`
+explicitly; a report that only names a weaker isolation is held to the declared
+tier and refused. See the recorded decision gate at
 `.agents/evidence/dynamic-worker-runtime/decision-gate.json`.
 
 **Deterministic, freshness-explicit evidence (T004).** The checked-in

@@ -121,7 +121,11 @@ values too, but it does not redact password assignments inside strings.
 The existing `redactTraceValue` helper (`csm-orchestrate/lib/recovery.mjs`)
 redacts `token`/`secret`/`password`/`credential`/`authorization`/`cookie`/
 `api[-_]?key` keys, `pass`/`passphrase` keys, password assignments inside
-strings and `Authorization: Basic` values.
+strings and `Authorization: Basic` values. `redactTraceValue` also redacts,
+inside strings, a password or api_key value written after a colon without quotes
+and the value that follows a `--token` flag; ordinary words after such a name are
+redacted too. It does not by name redact `token: value`, `secret=value` or a
+bare `pass: value` inside a string.
 
 State sent to the provider (`decide`, shadow, `decideBatch`, consult and the
 one-off CLI) is redacted first by

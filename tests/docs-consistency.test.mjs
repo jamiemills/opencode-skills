@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { redactDecisionArtifact } from "../csm-orchestrate/lib/decision-adapter/artifact.mjs";
 import { reconcileChildArtifacts } from "../csm-orchestrate/lib/evidence-gates.mjs";
 import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
-import { redactPayload } from "../csm-orchestrate/lib/telemetry.mjs";
+import { redactPayload, redactSecretValues } from "../csm-orchestrate/lib/telemetry.mjs";
 import {
   DEFAULT_EGRESS_DRAIN_MS,
   DEFAULT_PUBLISH_TIMEOUT_MS,
@@ -193,7 +193,7 @@ test("X-D-1: cleanup, merge and reconcile docs match wt-session", () => {
 test("W29/doc-action-traces: redaction, torn tails and verifier arguments", () => {
   has(
     "docs/action-traces-and-cleanup.md",
-    /pattern-based/,
+    /trigger-based/,
     /tornTailBefore/,
     /incomplete/,
     /16 MiB/,
@@ -492,18 +492,36 @@ test("G102/redaction-list-doc: both redaction lists name pass keys and Basic val
   has("docs/typed-decisions.md", /artifact writer[^.]*does not[^.]*password assignments/i);
 });
 
-test("G104/merge-condition: the value-less shape is listed as not caught", () => {
-  has(
-    "docs/action-traces-and-cleanup.md",
-    /known not to catch[\s\S]*with no value, followed by a line such as `\+password: <value>`/,
-    /`\$env:API_KEY="<value>"`/,
-    /`"password" = "<value>"`/,
-  );
+test("G104/merge-condition: the shapes still written in clear are listed", () => {
+  const doc = "docs/action-traces-and-cleanup.md";
+  const clear = section(doc, "**Still written in clear:**", "If a previous write");
+  for (const shape of [
+    "A value with no name or trigger",
+    "`password is VALUE`",
+    "`cookie sid=VALUE`",
+    "`password -> VALUE`",
+    "`<password>VALUE</password>`",
+    "full-width colon",
+    "percent-encoded `%3D` or `%3A`",
+    '`"password" "VALUE"`',
+    "`maxTokens`",
+    "`privateKeys`",
+    "`session_id`",
+    "more than four dotted parts or more than 64 characters",
+    "`mysql -pVALUE`",
+    '`["curl", "-u", "VALUE"]`',
+    "lower-case `basic:`",
+    "a value placed before the header name",
+    "a secret used as a field name",
+    "a user token shorter than 16 characters",
+  ])
+    assert.ok(clear.includes(shape), `${doc} must list ${shape} as written in clear`);
+  has(doc, /the rest of that field is replaced with \[REDACTED\]/);
 });
 
 test("X-XREQ3-1: there is one redaction paragraph, with nothing lost", () => {
   const doc = read("docs/action-traces-and-cleanup.md");
-  assert.equal(doc.match(/Redaction is pattern-based/g)?.length, 1);
+  assert.equal(doc.match(/Redaction is trigger-based/g)?.length, 1);
   has(
     "docs/action-traces-and-cleanup.md",
     /URL userinfo/,
@@ -647,4 +665,48 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
   assert.deepEqual(familiesMatching(`tool --password "${long}"`), ["Generic Token"]);
   assert.deepEqual(familiesMatching(`tool --password "$${long}"`), ["Generic Token"]);
   assert.deepEqual(familiesMatching(`tool --password ${pw}1`), []);
+});
+
+const bothRedactors = (text) => redactSecretValues(redactTraceValue(text));
+
+test("FU-109: the documented trace redaction matches redactTraceValue", () => {
+  for (const rel of [
+    "docs/typed-decisions.md",
+    "docs/autonomy-guide.md",
+    "docs/dynamic-worker-runtime.md",
+  ])
+    has(rel, /written after a colon/);
+  // Built at run time, so that no secret-shaped literal is committed.
+  const value = "v".repeat(12);
+  const hidden = (text) => assert.ok(!redactTraceValue(text).includes(value), text);
+  for (const name of ["password", "api_key"]) hidden(`${name}: ${value}`);
+  hidden(`tool --token ${value}`);
+  // "ordinary words after such a name are redacted too"
+  assert.equal(redactTraceValue(["password", "required"].join(": ")), "password: [REDACTED]");
+  // The driver's console line runs both redactors, in this order.
+  has("docs/dynamic-worker-runtime.md", /`redactTraceValue` and then `redactSecretValues`/);
+  for (const text of [`password: ${value}`, `token=${value}`, `secret: ${value}`])
+    assert.ok(!bothRedactors(text).includes(value), text);
+  for (const text of [
+    ...["access_token", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "private_key"].map(
+      (name) => `${name}=${value}`,
+    ),
+    ...["credentials", "session"].map((name) => `${name}=${value}`),
+    ...["client_secret", "auth", "pass", "cookie", "jwt"].map((name) => `${name}: ${value}`),
+    `pwd=${value}`,
+    `token="${value}"`,
+    JSON.stringify({ token: value }),
+  ])
+    assert.equal(bothRedactors(text), text);
+  assert.ok(bothRedactors(`secret: ab ${value}`).endsWith(` ${value}`));
+  // The forms docs/typed-decisions.md names as not redacted.
+  has("docs/typed-decisions.md", /`token: value`, `secret=value` or a bare `pass: value`/);
+  for (const [name, separator] of [
+    ["token", ": "],
+    ["secret", "="],
+    ["pass", ": "],
+  ]) {
+    const text = `${name}${separator}${value}`;
+    assert.equal(redactTraceValue(text), text);
+  }
 });

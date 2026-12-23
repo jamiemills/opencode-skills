@@ -66,7 +66,7 @@ carries:
 
 `appendTrace(entry, { file })` and `recordDecision(entry, { file })` create the
 directory, validate that `ts` is UTC (throwing on a non-UTC timestamp), redact
-credential-shaped values, and append. Appends are **concurrency-safe**: each
+credentials (see below), and append. Appends are **concurrency-safe**: each
 record is serialized to one line and written with exactly one `write()` on an
 `O_APPEND` descriptor, which is atomic across processes on **local POSIX** (best
 effort elsewhere). A record whose line would be too large is **truncated with a
@@ -75,24 +75,89 @@ effort elsewhere). A record whose line would be too large is **truncated with a
 `## logs/` class in `.agents/README.md`; runtime traces live at the repo-root
 `.agents/logs/` (kept out of version control by `.gitignore`, not cloned).
 
-Redaction is pattern-based and best effort: a safety net, not a licence to pass
-secrets to the trace log. It covers `name=value` and `name: value` assignments
-(including `pwd`), secret flags and their values (also as neighbouring array
-elements), `Authorization` and `Bearer` credentials, and `Cookie`/`Set-Cookie`
-headers and `cookies` fields, URL userinfo and secret-named fields, in plain
-text and in JSON-escaped text. It errs
-towards redacting too much: a value or header can take a harmless neighbouring
-line that is joined to it by an escaped newline. Shapes it is known not to catch
-include a YAML sequence or mapping that puts a flag or name and its value on
-separate lines, Ruby hash rockets, JSON encoded three or more times, a name
-that directly follows an unusual escape (`\u000a`, `%0A`, a colour code), a
-`--token \` line continuation, a second secret after an unspaced `|` that
-follows a bare value, and a name, scheme or flag with no value, followed by a
-line such as `+password: <value>` (a diff line with no space after the plus),
-`$env:API_KEY="<value>"` or `"password" = "<value>"`. It reduces exposure but is
-not a guarantee, so callers must keep credentials out of trace fields. If a
-previous write left a torn tail, the next record closes that line and carries
-`tornTailBefore`.
+Redaction is trigger-based and best effort: a safety net, not a licence to pass
+secrets to the trace log. It is not a guarantee, so callers must keep
+credentials out of trace fields. After the first credential name, flag, header
+or scheme in a field, the rest of that field is replaced with [REDACTED],
+including any harmless text, so put evidence you need to read before it or in
+another field.
+
+**In text**, a string is kept up to the end of the first of these triggers, and
+everything after it, on any line, is replaced:
+
+1. A credential name followed by `:` or `=` (this covers `=>` and `==`), or a
+   quoted name followed by a comma. The names, in any case and also inside
+   longer names, are `token`, `secret`, `password`, `passwd`, `passphrase`,
+   `pwd`, `authorization`, `cookie`, `credential`, and `api`, `access`,
+   `private`, `secret`, `auth`, `client`, `ssh`, `signing`, `encryption`,
+   `account` or `master` followed by `key` (joined directly or by `_`, `.` or
+   `-`). The plurals `cookies`, `credentials`, `passwords`, `secrets` and
+   `apiKeys` count. A name running on into lower-case letters (`tokenizer`,
+   `tokens`) does not.
+2. The word `key` on its own, or as a camel-case `Key`, followed by the same
+   separators. Exempt are names ending in `primary`, `foreign`, `cache`,
+   `partition`, `sort`, `row`, `composite`, `surrogate`, `unique`, `index`,
+   `public` or `idempotency` followed by `key`, unless the name also contains
+   `secret`, `token`, `passw`, `auth`, `private` or `api`.
+3. A `--` flag containing one of the names in 1, with or without a value
+   separator.
+4. `Bearer` in any case, anywhere.
+5. `Basic` or `BASIC` followed by `:` or `=`, or at the end of a line.
+6. `credentials`, `api key`, `api_key` or `apikey` (or `api keys`) followed by a
+   space and more text on the same line.
+7. `curl` followed on the same line by a separate `-b`, `-p`, `-u` or `-U`.
+
+A whole string is replaced when a quoted `value` key comes before a quoted
+`name` or `key` that names a credential. URL userinfo is redacted too: URL
+passwords, and URL user tokens of 16 or more characters. A trigger followed only
+by whitespace, an empty value or one closing quote or bracket changes nothing.
+
+**In structured values**, one rule decides names in text and in fields, including
+secret-named fields: an object field's whole value is replaced when the text rule
+would cut after that field name followed by `:`. So `token`, `userPwd`,
+`credentials`, `passwordHash`, `tokenCount` and a field called `key` are
+replaced, while `primaryKey`, `cache_key`, `tokens`, `maxTokens` and `note` are
+not. Booleans and null stay. In an object whose `name` or `key` holds such a
+name, every other field is replaced too; the slot holding the name stays
+readable, as do the record's own fields (`ts`, `runId`, `actor`, `action`,
+`target`, `justification`, `outcome`, `kind`, `label`), which are redacted only
+as text. In an array, an element that is only such a name, or only such a flag,
+replaces every later element. Two consequences follow: a field called `key` is
+replaced even when it holds something harmless (`{"key": "Content-Type"}`); and
+for a name such as `secret-scan`, a list loses the entries after it, and an
+object that holds it as its `name` or `key` loses its other fields.
+
+**Still written in clear:**
+
+- A value with no name or trigger.
+- Prose without a separator: `the token, VALUE`, `password is VALUE`,
+  `password VALUE`, `password, VALUE`, `Authorization VALUE`,
+  `cookie sid=VALUE`.
+- Other separators: `password | VALUE`, `password -> VALUE`, XML
+  `<password>VALUE</password>`, a full-width colon, percent-encoded `%3D` or
+  `%3A`, and two quoted strings with no comma (`"password" "VALUE"`).
+- Names not listed, in text or as fields: `tokens` (also `TOKENS`) and
+  `maxTokens`, a name running into lower-case letters (`tokenvalue`), plurals
+  such as `passwds`, `keys` or `privateKeys`, the exempt key names
+  (`primaryKey`, `primary_key`, `public_key` and the like), `auth`, `pass`,
+  `passcode`, `pin`, `session_id`, `sig`, and a name with more than four dotted
+  parts or more than 64 characters after the credential word.
+- Flags: `--key`, `--auth`, `--pass`, `--tokens` in a string, and short flags
+  such as `-t` or `mysql -pVALUE`.
+- `curl`: an attached value (`-uUSER:VALUE`), bundled flags (`-su`), `--user`, a
+  flag on a continuation line, and an argument array
+  `["curl", "-u", "VALUE"]`.
+- Schemes: a standalone `Basic VALUE` or `Token VALUE`, and lower-case `basic:`.
+- Arrays: a value placed before the header name; the elements after
+  `["--token=x", ...]` or after a sentence element such as
+  `["curl", "-H", "Authorization: x", ...]`.
+- Objects: `{"Name": ..., "Value": ...}` with capital letters; unquoted
+  `value: VALUE, name: Cookie`; a secret used as a field name.
+- URLs: a user token shorter than 16 characters, a secret in the path, or a
+  query parameter with an unlisted name such as `?sig=`.
+
+If a previous write left a torn tail, the next record closes that line and
+carries `tornTailBefore`.
 
 > **Legacy location — no loss, never auto-deleted.** Before this default moved
 > to the repo root, traces were written to
@@ -167,13 +232,23 @@ process is alive, cleanup leaves the directory alone and lists it as skipped, in
 a dry run and with `--apply`. A directory kept on purpose (`pack --keep-staging`
 or `--release`) is also skipped after the process exits; remove it with
 `node scripts/wt-session.mjs cleanup --apply --remove-kept <dir>` (the flag may
-be repeated, and the directory must still be inside the temp allowlist). Skips
-are traced as `cleanup-skip` and do not change the exit code. Entries without an
-owner are removed as before.
+be repeated, and the directory must still be inside the temp allowlist). A
+`--remove-kept` path that names no registered temp dir exits 1, and
+`--remove-kept`, `--dir`, `--root` and `--managed-root` each require a value:
+one that is missing, empty or starts with `-` fails with
+`wt-session: <flag> needs a value`. A registered directory that is refused or
+skipped for another reason does not change the exit code.
+Skips are traced as `cleanup-skip` and do not change the exit code. Entries
+without an owner are removed as before.
 
 A lane that has not started is refused with "has no landed work of its own
 (not started)". The stale-resource sweep run by `create` leaves temporary
 directories alone, and `prune` skips and `nuke` refusals are traced too.
+The sweep run by `create` leaves, and reports, a lane that holds git-ignored
+files other than `node_modules/`; `cleanup --apply` and `nuke` remove it as
+before. A merged lane's worktree with no uncommitted changes and no such files
+is removed by the next `create`, even if another session is working in it; a
+lane whose only ignored files are in `node_modules/` directories is still swept.
 
 `nuke` refuses a worktree of the slug that is not on `wt/<slug>` (detached HEAD,
 a bisect, a stopped rebase, or another branch) and traces the refusal as
@@ -205,7 +280,9 @@ never mutates the run receipt or adds acceptance authority):
   `CSM_TRACE_ENFORCE=off`; only `--no-require-trace` opts out. A repo-controlled
   config file can never force enforcement off, only the host flag or environment
   can. `scripts/run-orchestrator.mjs` exits 0 for `--approach` only when the run
-  ends `VERIFIED` or `REQUIRES_REVIEW`.
+  ends `VERIFIED` or `REQUIRES_REVIEW`. With `--require-verified`, the driver
+  exits 0 only when the run ends `VERIFIED`. The flag applies to `--approach`
+  runs only; with `--plan` or `--request` it is refused before any dispatch.
 - **Verifier** — `node scripts/verify-traces.mjs --run-id <id> [--file <path>]`
   resolves the same log path the writer used, scans it, and exits `0` (ok), `2`
   (not-ok), or `1` (usage/read error). The gate's own `trace-verification-failed`
