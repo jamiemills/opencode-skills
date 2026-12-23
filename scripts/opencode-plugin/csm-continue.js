@@ -362,7 +362,7 @@ export async function CsmContinuePlugin({ client, directory } = {}) {
       trace(dir, record, "failed:client-unavailable", justification);
       return;
     }
-    const reserved = { continues: spent.continues + 1, lastDigest: digest };
+    const reserved = { continues: (spent.continues ?? 0) + 1, lastDigest: digest };
     remember(key, reserved);
     trace(dir, record, outcome, justification);
 

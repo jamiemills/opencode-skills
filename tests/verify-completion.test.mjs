@@ -274,3 +274,28 @@ test("E-09: blocked tasks cannot justify each other", () => {
       assert.deepEqual(verifyCompletion({ plan: looped, verdict }).missing, expected);
   }
 });
+
+const seen = (id, verdict = "complete") => ({ id, verdict, evidence: "seen" });
+
+test("FU-101: every failure of a /2 verdict is labelled /2", () => {
+  const anonymous = { tasks: plan.tasks };
+  const empty = { planId: "p1", tasks: [] };
+  const cases = [
+    ["verdict-schema-invalid", { extra: 1 }],
+    ["reviewers-not-independent", { reviewers: [seen("same"), seen("same")] }],
+    ["reviewer-incomplete", { reviewers: [seen("r1"), seen("r2", "incomplete")] }],
+    ["verdict-incomplete", { verdict: "incomplete" }],
+    ["plan-id-missing", {}, anonymous],
+    ["plan-id-mismatch", { planId: "other" }],
+    ["plan-digest-mismatch", { planDigest: digest({ planId: "p1" }) }],
+    ["duplicate-task-verdict", { tasks: [seen("T001"), seen("T001")] }],
+    ["tasks-incomplete", { tasks: [seen("T001")] }],
+    ["no-task-complete", { tasks: [], planDigest: digest(empty) }, empty],
+  ];
+  for (const [reason, over, against = plan] of cases) {
+    const result = verifyCompletion({ plan: against, verdict: bound(over) });
+    assert.equal(result.reason, reason);
+    assert.equal(result.ok, false, reason);
+    assert.equal(result.schema, "csm-completion-verdict/2", reason);
+  }
+});

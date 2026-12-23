@@ -1896,7 +1896,9 @@ function main() {
       check(true, `plan corpus ${rel} acceptance signals OK`);
     } else {
       for (const iss of signals.issues) {
-        check(false, `plan corpus ${rel} task ${iss.taskId} acceptance signal: ${iss.message}`);
+        // An issue about the plan as a whole names no task.
+        const task = "taskId" in iss ? ` task ${iss.taskId}` : "";
+        check(false, `plan corpus ${rel}${task} acceptance signal: ${iss.message}`);
       }
     }
   }

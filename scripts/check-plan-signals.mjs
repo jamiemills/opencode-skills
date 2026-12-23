@@ -218,7 +218,9 @@ export function lintJsonPlanSignals(plan) {
   const status = plan?.control?.status ?? plan?.status ?? null;
   const issues = [];
   if (status !== "ready" && status !== "in_progress") return { status, issues };
-  for (const task of plan.tasks ?? []) {
+  const tasks = plan?.tasks === undefined ? [] : plan.tasks;
+  if (!Array.isArray(tasks)) return { status, issues: [{ message: "tasks is not an array" }] };
+  for (const task of tasks) {
     const signal = task?.acceptanceSignal;
     if (typeof signal !== "string") continue;
     const found = lintSignalText(signal.replace(/`/g, " ")).filter((i) => i.kind !== "syntax");
@@ -256,7 +258,10 @@ function lintJsonPlanFile(file, name) {
   return {
     status,
     signals,
-    issues: issues.map((issue) => `task ${issue.taskId}: ${issue.message}`),
+    // An issue about the plan as a whole names no task.
+    issues: issues.map((issue) =>
+      "taskId" in issue ? `task ${issue.taskId}: ${issue.message}` : issue.message,
+    ),
   };
 }
 

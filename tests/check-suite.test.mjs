@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { splitLines, fenceMap } from "../scripts/lib/plan-validation.mjs";
 import { containsOutsideFences, githubAnchor, README_PATH_RE } from "../scripts/check-suite.mjs";
+import { lintJsonPlanSignals } from "../scripts/check-plan-signals.mjs";
 
 const REPO = path.resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CHECK_SUITE = path.join(REPO, "scripts", "check-suite.mjs");
@@ -997,4 +998,39 @@ test("X-L-1: check-suite never advises a pnpm install without --ignore-workspace
     .split("\n")
     .filter((line) => /pnpm (install|i|add)\b/.test(line) && !line.includes("--ignore-workspace"));
   assert.deepEqual(bare, []);
+});
+
+test("FU-102: a plan whose tasks is not an array is one issue and hides no later plan", (t) => {
+  for (const tasks of [5, {}, "abc", null]) {
+    const { issues } = lintJsonPlanSignals({ status: "ready", tasks });
+    assert.deepEqual(issues, [{ message: "tasks is not an array" }], JSON.stringify(tasks));
+  }
+  assert.deepEqual(lintJsonPlanSignals({ status: "ready" }).issues, []);
+  assert.deepEqual(lintJsonPlanSignals(null), { status: null, issues: [] });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-signals-tasks-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "a-csm.json"), JSON.stringify({ status: "ready", tasks: 5 }));
+  fs.writeFileSync(path.join(dir, "b-csm.json"), signalPlan("ready", "`for x in; do <run-id>`"));
+  const run = spawnSync(
+    process.execPath,
+    [path.join(REPO, "scripts", "check-plan-signals.mjs"), dir],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /FAIL a-csm\.json:\n  tasks is not an array\n/);
+  assert.match(run.stdout, /FAIL b-csm\.json:\n  task T001: /);
+});
+
+test("CO-15: the gate names no task for a plan-level signal issue", (t) => {
+  const dir = clonePristine();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rel = ".agents/plans/zz-tasks-csm.json";
+  write(dir, rel, JSON.stringify({ status: "ready", tasks: 5 }));
+  const r = assertGateFails(dir, /tasks is not an array/, "non-array tasks");
+  const line = combined(r)
+    .split("\n")
+    .find((text) => text.includes("tasks is not an array"));
+  assert.ok(line.includes(`plan corpus ${rel} acceptance signal: tasks is not an array`), line);
+  assert.doesNotMatch(line, /undefined/);
 });

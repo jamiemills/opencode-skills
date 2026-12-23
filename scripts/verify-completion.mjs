@@ -61,27 +61,27 @@ export function verifyCompletion({ plan, verdict } = {}) {
 
   const revision = verdict.schema === BOUND_VERDICT_SCHEMA ? BOUND_VERDICT_SCHEMA : VERDICT_SCHEMA;
   const valid = loadVerdictValidator(revision).validate(revision, verdict);
-  if (!valid.valid) return { schema: VERDICT_SCHEMA, ok: false, reason: "verdict-schema-invalid" };
+  if (!valid.valid) return { schema: revision, ok: false, reason: "verdict-schema-invalid" };
 
   const reviewers = verdict.reviewers ?? [];
   const distinct = new Set(reviewers.map((r) => r.id));
   if (reviewers.length < 2 || distinct.size < 2)
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "reviewers-not-independent" };
+    return { schema: revision, ok: false, reason: "reviewers-not-independent" };
   if (reviewers.some((r) => r.verdict !== "complete"))
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "reviewer-incomplete" };
+    return { schema: revision, ok: false, reason: "reviewer-incomplete" };
   if (verdict.verdict !== "complete")
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "verdict-incomplete" };
+    return { schema: revision, ok: false, reason: "verdict-incomplete" };
   if (typeof plan.planId !== "string" || plan.planId === "")
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-missing" };
+    return { schema: revision, ok: false, reason: "plan-id-missing" };
   if (verdict.planId !== plan.planId)
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "plan-id-mismatch" };
+    return { schema: revision, ok: false, reason: "plan-id-mismatch" };
   const planBound = revision === BOUND_VERDICT_SCHEMA;
   if (planBound && verdict.planDigest !== digest(plan))
     return { schema: revision, ok: false, reason: "plan-digest-mismatch" };
 
   const byId = new Map((verdict.tasks ?? []).map((t) => [String(t.id), t]));
   if (byId.size !== (verdict.tasks ?? []).length)
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "duplicate-task-verdict" };
+    return { schema: revision, ok: false, reason: "duplicate-task-verdict" };
   const done = (id) => byId.get(String(id))?.verdict === "complete";
   const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
   const circular = selfBlocked(tasks, byId);
@@ -107,11 +107,10 @@ export function verifyCompletion({ plan, verdict } = {}) {
     )
       missing.push(`${id}(unjustified-block)`);
   }
-  if (missing.length)
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "tasks-incomplete", missing };
+  if (missing.length) return { schema: revision, ok: false, reason: "tasks-incomplete", missing };
   // A plan with no tasks has had nothing done either.
   if (!tasks.some((task) => done(taskIdOf(task))))
-    return { schema: VERDICT_SCHEMA, ok: false, reason: "no-task-complete" };
+    return { schema: revision, ok: false, reason: "no-task-complete" };
   return { schema: revision, ok: true, reason: "ok", tasks: tasks.length, planBound };
 }
 

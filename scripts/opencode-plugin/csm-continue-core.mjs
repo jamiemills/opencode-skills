@@ -9,10 +9,12 @@ import { createHash } from "node:crypto";
 //
 // Precedence, highest first:
 //   1. kill switch          -> stop  (kill-switch)
-//   2. guard exitCode 0     -> stop  (no-work-remaining)
-//   3. blocked/paused       -> pause (blocked-or-paused)
-//   4. guard exitCode 2     -> budget/progress checks, else continue
-//   5. any other guard code -> stop  (guard-unrecognized; fail closed)
+//   2. unknown build-state
+//      schema revision      -> stop  (unknown-revision; fail closed)
+//   3. guard exitCode 0     -> stop  (no-work-remaining)
+//   4. blocked/paused       -> pause (blocked-or-paused)
+//   5. guard exitCode 2     -> budget/progress checks, else continue
+//   6. any other guard code -> stop  (guard-unrecognized; fail closed)
 
 // Documented placeholders used when the record/plan path is not supplied. They
 // are never executed; they force the caller to fill in the real paths.
@@ -21,6 +23,8 @@ export const PLAN_PATH_PLACEHOLDER = "<plan-path>";
 
 const TRUTHY_OFF = new Set(["", "0", "false", "no", "off", "null", "undefined"]);
 const PAUSING_STATES = new Set(["blocked", "paused"]);
+const BUILD_SCHEMA_PREFIX = "csm-build-state/";
+const KNOWN_BUILD_SCHEMAS = new Set(["csm-build-state/1", "csm-build-state/2"]);
 
 const normalize = (value) => String(value ?? "").toLowerCase();
 
@@ -48,6 +52,15 @@ function canonical(value) {
 // Stable, pure digest of a record (canonical JSON, sha256).
 export function recordDigest(record) {
   return `sha256:${createHash("sha256").update(canonical(record), "utf8").digest("hex")}`;
+}
+
+function isUnknownRevision(record) {
+  const schema = record?.schema;
+  return (
+    typeof schema === "string" &&
+    schema.startsWith(BUILD_SCHEMA_PREFIX) &&
+    !KNOWN_BUILD_SCHEMAS.has(schema)
+  );
 }
 
 function isBlockedOrPaused(record) {
@@ -169,11 +182,15 @@ const decision = (action, reason, command = null) => ({ action, reason, command 
 export function decideContinuation({ record, guard, budget, env } = {}) {
   if (isTruthy(env?.CSM_CONTINUE_KILL) || normalize(env?.CSM_CONTINUE_MODE) === "off")
     return decision("stop", "kill-switch");
+  if (isUnknownRevision(record)) return decision("stop", "unknown-revision");
   if (guard?.exitCode === 0) return decision("stop", "no-work-remaining");
   if (isBlockedOrPaused(record)) return decision("pause", "blocked-or-paused");
   if (guard?.exitCode !== 2) return decision("stop", "guard-unrecognized");
 
-  const continues = Number.isFinite(budget?.continues) ? budget.continues : 0;
+  // An absent count is a fresh budget; any other non-count cannot be trusted.
+  const continues = budget?.continues === undefined ? 0 : budget.continues;
+  if (!Number.isInteger(continues) || continues < 0)
+    return decision("stop", "budget-state-unreadable");
   if (Number.isFinite(budget?.maxContinues) && continues >= budget.maxContinues)
     return decision("stop", "budget-exhausted");
 

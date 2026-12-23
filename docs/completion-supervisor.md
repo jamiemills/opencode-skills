@@ -26,10 +26,12 @@ or to an absolute `CSM_TRACE_LOG`. With no run, nothing happens.
 The plugin decides, in precedence order (`decideContinuation`):
 
 1. kill switch: `stop` (`kill-switch`);
-2. readiness `exitCode === 0`: `stop` (`no-work-remaining`);
-3. `blocked`/`paused` record: `pause` (`blocked-or-paused`);
-4. any other readiness code: `stop` (`guard-unrecognized`, fail closed);
-5. otherwise budget and progress checks, else `continue` (`work-remaining`).
+2. a `csm-build-state/*` record of a revision other than `/1` or `/2`: `stop`
+   (`unknown-revision`, fail closed);
+3. readiness `exitCode === 0`: `stop` (`no-work-remaining`);
+4. `blocked`/`paused` record: `pause` (`blocked-or-paused`);
+5. any other readiness code: `stop` (`guard-unrecognized`, fail closed);
+6. otherwise budget and progress checks, else `continue` (`work-remaining`).
 
 A live build state whose plan cannot be read, or is not this run's plan, counts
 as work remaining. It is continued, within the same budget, with a prompt that
@@ -91,7 +93,8 @@ Two further bounds stop a run that is not making forward progress:
 The budget and last digest are held per run (its `runId`, else the tail of the
 record path) in `<dir>/.agents/state/csm-continue.json`, so they survive a
 restart; delete the file to reset them. A state file that exists but cannot be
-read stops the run (`budget-state-unreadable`). The budget is reserved before
+read, or whose continuation count is present but is not a non-negative integer,
+stops the run (`budget-state-unreadable`). The budget is reserved before
 the prompt is dispatched, and concurrent idles of one session are coalesced. A
 failed dispatch still spends budget, but may be retried. A missing
 `client.session.prompt` is traced and nothing is sent.
@@ -113,7 +116,7 @@ supervisor with the plugin installed and tracing enabled, and count
   supervisor decisions with `action: "stop"` whose reason is **not**
   `no-work-remaining` — i.e. premature stops: `budget-exhausted`,
   `no-progress`, `guard-unrecognized`, `record-unreadable`,
-  `budget-state-unreadable`, or `kill-switch`. A legitimate
+  `budget-state-unreadable`, `unknown-revision`, or `kill-switch`. A legitimate
   `no-work-remaining` stop is the expected terminal condition and is **not**
   counted. Record the run's decisions (from the plugin/trace output or by
   replaying `node scripts/csm-continue.mjs --record <record> --plan <plan>`),

@@ -2,7 +2,7 @@
 // a fixture build-state + plan prints a decision JSON and exits 0.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -191,3 +191,35 @@ test("E-15: CLI and plugin agree on a build state whose plan cannot be read", as
       assert.equal(await pluginPrompts(dir), action === "continue" ? 1 : 0, label);
     });
 });
+
+test("FU-099: an unknown build-state revision stops and says so", () =>
+  withTemp((dir) => {
+    const stop = { action: "stop", reason: "unknown-revision", command: null };
+    for (const [status, currentState, tasks] of [
+      ["in_progress", "SELECT"],
+      ["in_progress", "SELECT", [{ taskId: "T001", status: "pending" }]],
+      ["complete", "COMPLETE"],
+    ]) {
+      writeJson(dir, "state.json", {
+        ...buildState("csm-build-state/3", status, currentState),
+        ...(tasks ? { tasks } : {}),
+      });
+      assert.deepEqual(decide(dir, "--record", "state.json"), stop, `${status} ${tasks?.length}`);
+    }
+  }));
+
+test("CO-16: a stored entry without a count gets the whole budget", () =>
+  withTemp(async (dir) => {
+    const STATE = ".agents/state/csm-continue.json";
+    writeJson(dir, STATE, { schema: "csm-continue-state/1", runs: { r: {} } });
+    const stored = [];
+    let prompts = 0;
+    for (let step = 1; step <= 7; step += 1) {
+      // Progress between idles, so only the budget can stop the run.
+      writeJson(dir, ACTIVE, { runId: "r", status: "in_progress", tasks: [{ status: "p" }], step });
+      prompts += await pluginPrompts(dir);
+      stored.push(JSON.parse(readFileSync(path.join(dir, STATE), "utf8")).runs.r.continues);
+    }
+    assert.deepEqual(stored, [1, 2, 3, 4, 5, 5, 5]);
+    assert.equal(prompts, 5);
+  }));

@@ -197,3 +197,14 @@ test("evaluateReadiness matches evaluateLoopGuard exit codes across fixtures", (
     );
   }
 });
+
+test("FU-097: a continuation count that is not a non-negative integer stops", () => {
+  for (const continues of ["5", "99", "", -1, -100, 1.5, Number.NaN, Infinity, null])
+    assert.deepEqual(
+      decideContinuation({ ...BASE, budget: { continues, maxContinues: 5 } }),
+      { action: "stop", reason: "budget-state-unreadable", command: null },
+      `continues=${String(continues)}`,
+    );
+  for (const budget of [{ maxContinues: 5 }, { continues: 0, maxContinues: 5 }])
+    assert.equal(decideContinuation({ ...BASE, budget }).action, "continue");
+});
