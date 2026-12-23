@@ -334,3 +334,53 @@ test("X-Ib-1 the wider UNC forms stay linear", () => {
   });
   assert.ok(took < 5, `took ${took.toFixed(1)} s`);
 });
+
+// Time for 80,000 characters against 20,000, best of three each. Linear work
+// gives about 4; quadratic work gives about 16.
+function assertLinearRedaction(label, build) {
+  const best = (length, enough) => {
+    const text = build(length);
+    let least = Infinity;
+    for (let i = 0; i < 3 && least >= enough; i++)
+      least = Math.min(
+        least,
+        seconds(() => redactText(text)),
+      );
+    return least;
+  };
+  const small = best(20_000, 0);
+  const limit = 6 * Math.max(small, 0.005);
+  const large = best(80_000, limit);
+  assert.ok(large < limit, `${label}: ratio ${(large / small).toFixed(1)} for 4x the input`);
+}
+
+const run = (unit) => (length) => unit.repeat(Math.ceil(length / unit.length));
+const assignment = ["TOKEN", "value1"].join("=");
+
+test("CO-24 blank-line runs are redacted in linear time", () => {
+  for (const unit of ["\n", "\r\n", " \n", "\t\n", " \t \n\n"]) {
+    assertLinearRedaction(JSON.stringify(unit), run(unit));
+    assertLinearRedaction(
+      `${JSON.stringify(unit)} then an assignment`,
+      (length) => `${run(unit)(length)}${assignment}`,
+    );
+  }
+});
+
+test("CO-24 long names and repeated token prefixes are redacted in linear time", () => {
+  for (const unit of ["SECRET", "TOKEN_", "sk-", "-sk-", "a-sk-"])
+    assertLinearRedaction(unit, run(unit));
+});
+
+test("CO-24 assignments and prefixed tokens are redacted as before", () => {
+  const hidden = "<redacted-secret>";
+  assert.equal(redactText(`a\n\n  MY_SECRET_KEY\n= x\nb`), `a\n\n  MY_SECRET_KEY\n= ${hidden}\nb`);
+  assert.equal(
+    redactText("\r\n\r\nMY_SECRET_KEY\n=\n\nx y\r\nz"),
+    `\r\n\r\nMY_SECRET_KEY\n=\n\n${hidden}\r\nz`,
+  );
+  assert.equal(redactText("TOKEN=  \n\nnext"), `TOKEN=  \n\n${hidden}`);
+  const token = ["sk", "-", "abcdefgh-ijklmnop_qrstuvwX"].join("");
+  assert.equal(redactText(`(${token})`), `(${hidden})`);
+  assert.equal(redactText(`sk-short sk-${token}`), `sk-short ${hidden}`);
+});

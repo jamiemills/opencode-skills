@@ -373,7 +373,7 @@ test("W17 paths that yield nothing are never silent", () => {
 // Judges growth, not speed, so a slow or loaded machine does not fail it: an
 // input four times the size must not cost near the quadratic sixteen times.
 // Best of a few samples; the 30s ceiling only guards against a hang.
-async function assertLinear(label, size, measure) {
+async function assertLinear(label, size, measure, factor = 8) {
   const sample = async (length) => {
     const elapsed = await measure(length);
     assert.ok(elapsed < 30_000, `${label}: ${Math.round(elapsed)}ms`);
@@ -381,7 +381,7 @@ async function assertLinear(label, size, measure) {
   };
   let small = Infinity;
   for (let i = 0; i < 3; i++) small = Math.min(small, await sample(size));
-  const limit = 8 * Math.max(small, 25);
+  const limit = factor * Math.max(small, 25);
   let large = Infinity;
   for (let i = 0; i < 3 && large >= limit; i++) large = Math.min(large, await sample(4 * size));
   assert.ok(large < limit, `${label}: ${Math.round(small)}ms, then ${Math.round(large)}ms at 4x`);
@@ -423,6 +423,23 @@ test("FU-053 repeated Rust attribute openers are linear", async () => {
     "cli:clap:subcommand:Remove",
     "cli:clap:tool",
   ]);
+});
+
+// The enum is closed, so its body reaches the pattern that blanks attributes.
+// String literals keep every "#[" opener there without a closing bracket.
+test("FU-053 attribute openers inside a closed enum body are linear", async () => {
+  const build = (length) => `#[derive(Subcommand)] enum A { List, ${repeated('"#[a" ')(length)} }`;
+  assert.deepEqual(of(run("src/main.rs", build(40)), "cli_command"), ["cli:clap:subcommand:List"]);
+  await assertLinear("closed enum body", 2 ** 16, extraction("src/main.rs", build), 6);
+});
+
+// Timing cannot tell this class apart (the next derive closes the scan), so it
+// is pinned by what it reads: a visibility holds no second "(".
+test("FU-053 the visibility before a subcommand enum holds no nested opener", () => {
+  const commands = (visibility) =>
+    of(run("src/main.rs", `#[derive(Subcommand)] ${visibility} enum A { List }`), "cli_command");
+  assert.deepEqual(commands("pub(crate)"), ["cli:clap:subcommand:List"]);
+  assert.deepEqual(commands("pub((crate)"), []);
 });
 
 test("FU-060 dynamic-import receivers and spaced quoted job ids", async () => {
