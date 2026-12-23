@@ -45,6 +45,8 @@ const UNC_PATH_RE =
 // - a host name holding anything but letters, digits and _ . $ @ - (a lone "?"
 //   is accepted), such as "+", "~", "%", a space, a bracketed IPv6 address or a
 //   separate combining mark;
+// - a path directly after a letter or a digit (x\\srv\share), unless that
+//   letter ends a literal \n, \r or \t;
 // - a host with no share;
 // - a backslash written in another encoding, such as %5C, \u005c, \x5c,
 //   &#92; or the full-width character.

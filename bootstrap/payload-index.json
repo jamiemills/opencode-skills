@@ -128,8 +128,8 @@
       },
       {
         "path": "payload/skills/csm-autoresearch/lib/llm/index.mjs",
-        "sha256": "b7476a14286a63be22a11c6062ac5a195bd3637a76aa9fddd15303090ad3cb26",
-        "bytes": 12064,
+        "sha256": "6827c83c57b12d937493da06fd39d832f9500f7dfd65bbcc2b79a59b7f367e5f",
+        "bytes": 12146,
         "mode": "0644"
       },
       {
@@ -584,8 +584,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "fbf8aa92a902576b2ec4fd93cf9f3336f51d8140e23b98bc9ae2df33db56d338",
-        "bytes": 10651,
+        "sha256": "55b096746a39c1a07526110cc306649ab5dba81a86b8de61235ac54f5ec18a68",
+        "bytes": 10767,
         "mode": "0644"
       },
       {
@@ -1688,8 +1688,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/api/extractor.mjs",
-        "sha256": "26dcddbe820a1c8cef1c894c9b583a68f167fb49757351bd03dc97a39c5a18c4",
-        "bytes": 68433,
+        "sha256": "6077bdd5f15b948271b356b9a6e5adeaecdc982f3e8e9181e4d96924d327f5af",
+        "bytes": 68499,
         "mode": "0644"
       },
       {

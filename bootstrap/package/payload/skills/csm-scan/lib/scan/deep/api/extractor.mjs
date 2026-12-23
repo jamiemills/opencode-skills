@@ -1588,7 +1588,8 @@ function extractJavaScriptCli(text, path, spans) {
 function extractRustCli(text, path, spans) {
   const operations = [];
   const source = String(text ?? "");
-  // No class below runs past another `#[`, so repeated openers stay linear.
+  // No class in the patterns below runs past a `#[`, except `[^()]*`, which
+  // stops at the next parenthesis. Repeated openers stay linear.
   const namePattern = /#\[command\(((?:[^)#]|#(?!\[))*)\)\]/g;
   for (const match of matchesIn(source, namePattern, spans)) {
     const name = match[1].match(/\bname\s*=\s*"([^"]+)"/);
