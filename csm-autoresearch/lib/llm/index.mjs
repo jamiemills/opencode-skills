@@ -57,7 +57,8 @@ function limits(input = {}) {
 }
 // Only a slash that starts a path is redacted: one inside a word ("a/b", "1/2")
 // is ordinary text, and hiding it would merge proposals that differ after it.
-// An unknown root glued to a word and a punctuation mark (x-/data/k) is left as it is.
+// An unknown root glued to a word by one of % ) - . / < \ ] _ } is left as it is
+// (x-/data/k); glued by any other ASCII punctuation mark it is redacted (key=/data/k).
 const PATH_PATTERNS = [
   // Drive-letter and UNC paths first, so their prefix goes with them.
   /(?<![\p{L}\p{N}])[A-Za-z]:(?!\/\/)[\\/][^\s,;]*/gu,

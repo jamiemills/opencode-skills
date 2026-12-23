@@ -83,8 +83,10 @@ node scripts/wt-session.mjs merge <goal-slug> [--push] [--reconcile]
   the merged state and preserves the stash. Recover with
   `git stash apply <sha>`. A staged rename in main that would be overwritten is
   refused, and untracked collisions always refuse (untracked files are never
-  auto-stashed). The check and the apply or reset are separate git commands, so
-  an edit saved or staged to a stashed path between them
+  auto-stashed). The check and the apply or reset are separate git commands. An
+  edit saved to a stashed path between the check and the apply, and not staged,
+  makes `git stash apply` refuse, and the files are left as they are. An edit
+  staged in that time, or saved or staged between a conflicting apply and the reset,
   is not detected and a conflict reset can overwrite it; do not edit those paths
   while a `--reconcile` merge is running.
 - The branch is rebased onto local `main` when it is ahead of or equal to

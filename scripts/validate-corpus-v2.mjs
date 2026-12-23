@@ -22,7 +22,8 @@
 // (.agents/reviews/*-review.json). Each must declare its canonical schema and
 // pass it; the legacy files that do not are listed one by one below. Any other
 // tracked JSON under those two directories that declares one of these schemas is
-// held to it as well.
+// held to it as well, if `parseJson` reads it: a file that reader refuses, for a
+// duplicate key for one, is passed over without a message.
 //
 // Usage: node scripts/validate-corpus-v2.mjs [--quiet]
 import { execFileSync } from "node:child_process";

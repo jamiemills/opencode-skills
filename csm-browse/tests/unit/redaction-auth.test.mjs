@@ -853,13 +853,34 @@ const queried = ["Hn5Tq8", "Wz3Lc6"].join("");
 const diverging = JSON.stringify(`x sig='${quoted}' (${tokenKey}=${queried}) done`);
 
 test("CO-26 a JSON text nested past what calls can follow is still written", async () => {
-  for (const depth of [3000, 20000]) {
+  // What one level of nesting gives. A deeper text must give the same, level for level.
+  const inner = redactTelemetry(`[${diverging}]`).slice(1, -1);
+  assert.ok(inner.includes("done") && !inner.includes(quoted) && !inner.includes(queried));
+  // 2,500 levels are fewer than JSON.stringify can write, so the text stays
+  // readable. 20,000 are more than it writes on a default stack, and this text,
+  // which the two rule sets treat differently, is then the marker alone.
+  for (const depth of [2500, 20000]) {
     const text = "[".repeat(depth) + diverging + "]".repeat(depth);
+    const expected = depth === 2500 ? "[".repeat(depth) + inner + "]".repeat(depth) : M;
     const events = await written([consoleText(text), logged(text)]);
     assert.equal(events.length, 2, `${depth}: an event was dropped`);
-    for (const out of [...events, redactTelemetry(text)])
-      assert.ok(!out.includes(quoted) && !out.includes(queried), `${depth}: shown`);
+    const [shown, entry] = events.map((line) => JSON.parse(line).payload);
+    for (const out of [shown.args[0].value, entry.text, redactTelemetry(text)])
+      assert.ok(out === expected, `${depth}: ${String(out).slice(0, 60)}`);
   }
+});
+
+test("CO-26 withoutUnsettled follows a value nested past what calls can follow", () => {
+  // 50,000 levels are more than calls can follow on a default stack.
+  const depth = 50000;
+  const nested = (leaf) => {
+    let value = [leaf];
+    for (let at = 0; at < depth; at += 1) value = [value];
+    return value;
+  };
+  let out = withoutUnsettled(nested("a"), nested("b"));
+  for (let at = 0; at < depth; at += 1) out = out[0];
+  assert.deepEqual(out, [M]);
 });
 
 // A limit on one size: comparing whole subtrees at every level takes seconds

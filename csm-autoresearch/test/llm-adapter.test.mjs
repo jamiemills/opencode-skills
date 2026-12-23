@@ -93,6 +93,11 @@ test("I-32 only absolute paths are redacted, so proposals stay distinct", async 
     ["~/notes/key", `~${redacted}`],
   ])
     assert.deepEqual(await propose([input]), [expected], input);
+  // FU-088: the mark that glues an unknown root to a word decides which it is.
+  const left = Array.from("%)-./<\\]_}", (mark) => `tag${mark}/data/k`);
+  assert.deepEqual(await propose(left), left);
+  for (const mark of "!\"#$&'(*+,:;=>?@[^`{|~")
+    assert.deepEqual(await propose([`tag${mark}/data/k`]), [`tag${mark}${redacted}`], mark);
 });
 
 test("X-Ib-2 proposals that differ only in a redacted part are both kept", async () => {

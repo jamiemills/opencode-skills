@@ -62,9 +62,12 @@ const HOSTED_IMAGE = /^(?:ubuntu|macos|windows)-(?:latest|\d+(?:\.\d+)?)$/;
 const PINNED_RUNNER_WORKFLOW = "macos-portability.yml";
 
 // The runner checks below read lines, not YAML (there is no YAML dependency), so
-// a workflow must first keep to the block shape that reading assumes. A flow
-// mapping, another indent or an escaped key is refused, and so is a key not in
-// these lists (`strategy`, for one) until the list is extended on purpose.
+// a workflow must first keep to the block shape that reading assumes: `jobs:`
+// alone on its line, each job id alone on a line at two spaces, each job key at
+// four. A `jobs` map or a job written as a flow mapping, another indent or an
+// escaped key is refused, and so is a key not in these lists (`strategy`, for
+// one) until the list is extended on purpose. What follows a listed key on its
+// line is not held to a shape: a flow mapping or a flow list is accepted there.
 const TOP_KEY = /^(?:name|on|permissions|env|concurrency|defaults|jobs):(?: |$)/;
 const JOB_ID = /^ {2}[A-Za-z_][\w-]*:\s*(?:#.*)?$/;
 const JOB_KEY =
@@ -206,6 +209,15 @@ test("X3-ORCH-3: the runner allowlist refuses each way a job can reach a self-ho
   for (const image of ["ubuntu-24.04", "ubuntu-latest", "macos-15", "windows-2025"]) {
     assert.deepEqual(runnerViolations("ci.yml", job(`    runs-on: ${image}`)), [], image);
   }
+  // X4-ORCH-1: a flow mapping or a flow list after a listed key is accepted.
+  const flowValues = {
+    "job env": job("    runs-on: ubuntu-24.04\n    env: { A: b }"),
+    "top-level permissions": `permissions: { contents: read }\n${job("    runs-on: ubuntu-24.04")}`,
+    "top-level on": `on: { push: { branches: [main] } }\n${job("    runs-on: ubuntu-24.04")}`,
+    "job steps": 'jobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps: [{ run: "true" }]\n',
+  };
+  for (const [label, workflow] of Object.entries(flowValues))
+    assert.deepEqual(runnerViolations("ci.yml", workflow), [], label);
   // A comment that mentions a runner is not a selection.
   assert.deepEqual(
     runnerViolations("ci.yml", `# runs-on: self-hosted\n${job("    runs-on: ubuntu-24.04")}`),
