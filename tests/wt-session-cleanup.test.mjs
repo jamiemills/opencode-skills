@@ -681,3 +681,142 @@ test("D-20a: the create-time sweep leaves registered temp dirs to explicit clean
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Run the CLI from inside the throwaway repo, with the home directory (and so
+// the default managed root and trace configuration) isolated.
+function runIsolated(root, home, args) {
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, ".xdg") };
+  delete env.CSM_TRACE_LOG;
+  return spawnSync(process.execPath, [WT_SESSION, ...args], { cwd: root, encoding: "utf8", env });
+}
+
+test("FU-028: the create-time sweep keeps a landed lane that holds ignored files", () => {
+  const root = makeRepo();
+  const managedRoot = makeManagedRoot();
+  const home = tempDir("wt-cleanup-home-");
+  try {
+    fs.mkdirSync(path.join(root, "pkg"));
+    fs.writeFileSync(path.join(root, "pkg", "a.txt"), "a");
+    git(root, ["add", "pkg"]);
+    git(root, ["commit", "-m", "pkg"]);
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), "*.local\nnode_modules/\n");
+    // A user setting that hides untracked files must not hide ignored ones.
+    git(root, ["config", "status.showUntrackedFiles", "no"]);
+
+    const notes = makeMergedWorktree(root, managedRoot, "notes");
+    fs.writeFileSync(path.join(notes.dir, "notes.local"), "precious");
+    register({ kind: "worktree", path: notes.dir, branch: notes.branch }, root);
+    const deps = makeMergedWorktree(root, managedRoot, "deps");
+    for (const rel of ["node_modules/x.js", "pkg/node_modules/y.js"]) {
+      fs.mkdirSync(path.dirname(path.join(deps.dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(deps.dir, rel), "dep");
+    }
+    register({ kind: "worktree", path: deps.dir, branch: deps.branch }, root);
+
+    const run = runIsolated(root, home, [
+      "create",
+      "next",
+      "--no-setup",
+      "--root",
+      root,
+      "--managed-root",
+      managedRoot,
+    ]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(fs.existsSync(path.join(notes.dir, "notes.local")), "ignored file survives create");
+    assert.match(run.stdout, /sweep skipped worktree .*notes: holds ignored files/);
+    assert.ok(!fs.existsSync(deps.dir), "a lane with only node_modules/ is swept");
+
+    const swept = sweepStaleResources(root, { managedRoot });
+    assert.equal(swept.removed.length, 0);
+    assert.ok(swept.refused.some((r) => r.path === notes.dir && /holds ignored/.test(r.reason)));
+
+    const explicit = cleanup(root, { apply: true, managedRoot });
+    assert.ok(explicit.removed.some((r) => r.path === notes.dir));
+    assert.ok(!fs.existsSync(notes.dir), "explicit cleanup still removes it");
+  } finally {
+    fs.rmSync(managedRoot, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("FU-029: an unknown --remove-kept path and a flag without a value exit 1", () => {
+  const root = makeRepo();
+  const home = tempDir("wt-cleanup-home-");
+  const temp = makeAllowlistedTempDir();
+  const pinned = ["--root", root, "--managed-root", path.join(home, "managed")];
+  const run = (...args) => runIsolated(root, home, ["cleanup", ...pinned, ...args]);
+  try {
+    register({ kind: "tempdir", path: temp }, root);
+    const unknown = `${temp}-unregistered`;
+    const refused = run("--remove-kept", unknown);
+    assert.match(refused.stdout, /refused tempdir .*names no registered temp dir/);
+    assert.equal(refused.status, 1);
+
+    const cases = [
+      ["--remove-kept", "--apply"],
+      ["--apply", "--remove-kept"],
+      ["--apply", "--dir"],
+      ["--apply", "--root"],
+      ["--apply", "--managed-root"],
+      ["--apply", "--remove-kept", ""],
+    ];
+    for (const args of cases) {
+      const flag = args.find((a) => a !== "--apply" && a.startsWith("--"));
+      const result = run(...args);
+      assert.equal(result.status, 1, `${args.join(" ")}: ${result.stdout}`);
+      assert.equal(result.stderr, `wt-session: ${flag} needs a value\n`);
+      assert.equal(result.stdout, "", "nothing ran");
+      assert.ok(fs.existsSync(temp), "nothing removed");
+    }
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("FU-029: a registered temp dir refused for another reason is not called unknown", () => {
+  const root = makeRepo();
+  const temp = makeAllowlistedTempDir();
+  const original = process.cwd();
+  try {
+    register({ kind: "tempdir", path: temp }, root);
+    process.chdir(temp);
+    const result = cleanup(root, { apply: true, removeKept: [temp] });
+    assert.deepEqual(
+      result.refused.map((r) => r.reason),
+      ["current process directory"],
+    );
+    assert.deepEqual(result.unknownKept, []);
+  } finally {
+    process.chdir(original);
+    fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("FV-FV01-1: a linked root is refused as the current worktree, not the main checkout", () => {
+  const root = makeRepo();
+  const managedRoot = makeManagedRoot();
+  try {
+    const { dir, branch } = makeMergedWorktree(root, managedRoot, "linked-root");
+    register({ kind: "worktree", path: dir, branch }, root);
+    register({ kind: "worktree", path: root, branch: "wt/main" }, root);
+
+    const result = cleanup(dir, { apply: true, managedRoot });
+    const reason = (p) => result.refused.find((r) => r.path === p)?.reason ?? "";
+    assert.equal(reason(dir), "current worktree (run this from the main checkout)");
+    assert.equal(reason(root), "main checkout", "the real main checkout keeps its name");
+
+    assert.throws(
+      () => removeWorktree(dir, "linked-root", { managedRoot }),
+      /^Error: refusing to remove the current worktree \(run this from the main checkout\)$/,
+    );
+    assert.ok(fs.existsSync(dir));
+  } finally {
+    fs.rmSync(managedRoot, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

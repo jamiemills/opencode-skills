@@ -1064,3 +1064,39 @@ test(
     assert.ok(fs.existsSync(outside));
   }),
 );
+
+// FU-027: with local main behind, the S6 guard must compare against the ref the
+// lane is rebased onto, not the stale local main.
+test(
+  "FU-027: a guarded change only on origin/main is refused while local main is behind",
+  withRepo((root, base) => {
+    const remote = addOrigin(root, base);
+    const { dir } = createWorktree(root, "lane", base);
+    commitFile(dir, "csm-x/lane", "lane", "lane change");
+    advanceOrigin(remote, base, "csm-x/theirs");
+
+    const tips = () => [git(root, ["rev-parse", "main"]), git(dir, ["rev-parse", "HEAD"])];
+    const before = tips();
+    assert.throws(
+      () => mergeWorktree(root, "lane"),
+      /merge guard \(S6\): both origin\/main and wt\/lane changed/,
+    );
+    assert.deepEqual(tips(), before);
+  }),
+);
+
+test(
+  "FU-027: a lane already rebased onto origin/main merges while local main is behind",
+  withRepo((root, base) => {
+    const remote = addOrigin(root, base);
+    advanceOrigin(remote, base, "csm-x/theirs");
+    const { dir } = createWorktree(root, "lane", base);
+    git(root, ["fetch", "-q", "origin"]);
+    git(dir, ["rebase", "-q", "origin/main"]);
+    commitFile(dir, "csm-x/lane", "lane", "lane change");
+
+    capture(() => mergeWorktree(root, "lane"));
+    assert.ok(fs.existsSync(path.join(root, "csm-x", "lane")));
+    assert.ok(fs.existsSync(path.join(root, "csm-x", "theirs")));
+  }),
+);

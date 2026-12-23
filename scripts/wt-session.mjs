@@ -14,7 +14,9 @@
 //       Use --no-setup for a Git-only worktree. Before creating, it auto-sweeps
 //       stale managed resources with the same fail-closed policy as `cleanup`
 //       (never --force; refusals are reported, never guessed). A worktree is
-//       stale only once work committed on its branch has landed in main.
+//       stale only once work committed on its branch has landed in main. The
+//       sweep also keeps a worktree holding git-ignored files other than
+//       node_modules/ directories; `cleanup --apply` and `nuke` do not.
 //   node scripts/wt-session.mjs list [--root <repo>]
 //   node scripts/wt-session.mjs merge <goal-slug> [--push] [--reconcile] [--root <repo>]
 //       Merges only when the main checkout has no uncommitted changes to the
@@ -49,7 +51,8 @@
 // everything else is refused and skipped. A temp dir whose owner process is
 // still running is left alone, and so is one kept on purpose (pack
 // `--keep-staging`/`--release`) unless `--remove-kept <dir>` names it; neither
-// is a failure. See scripts/lib/temp-registry.mjs.
+// is a failure. A `--remove-kept` path that names no registered temp dir, or a
+// flag that lacks its value, exits 1. See scripts/lib/temp-registry.mjs.
 //
 // `prune` reaps worktree registrations the helper does not manage: detached
 // HEAD checkouts (e.g. safety holders left by history rewrites), foreign
@@ -242,9 +245,14 @@ function parseArgs(argv) {
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--dir") args.dir = argv[++i];
-    else if (a === "--root") args.root = argv[++i];
-    else if (a === "--managed-root") args.managedRoot = argv[++i];
+    const value = () => {
+      const next = argv[++i];
+      if (!next || next.startsWith("-")) throw new Error(`${a} needs a value`);
+      return next;
+    };
+    if (a === "--dir") args.dir = value();
+    else if (a === "--root") args.root = value();
+    else if (a === "--managed-root") args.managedRoot = value();
     else if (a === "--push") args.push = true;
     else if (a === "--force") args.force = true;
     else if (a === "--apply") args.apply = true;
@@ -252,7 +260,7 @@ function parseArgs(argv) {
     else if (a === "--strict") args.strict = true;
     else if (a === "--reconcile") args.reconcile = true;
     else if (a === "--no-setup") args.setup = false;
-    else if (a === "--remove-kept") args.removeKept.push(argv[++i]);
+    else if (a === "--remove-kept") args.removeKept.push(value());
     else rest.push(a);
   }
   args.action = rest[0] || null;
@@ -653,17 +661,18 @@ export function mergeWorktree(root, slug, { push = false, reconcile = false } = 
   if (push && !hasRemote) throw new Error("no origin remote — cannot push");
   const base = mergeBaseRef(root, hasRemote);
   // S6 guard — AFTER base resolution and BEFORE the rebase (which would mutate
-  // the wt history): when both main and wt/<slug> changed skill-source or
+  // the wt history): when both the base ref and wt/<slug> changed skill-source or
   // generated paths since their merge-base, the rebase + ff-only merge would
   // fight over derived trees. Abort deterministically with zero mutation.
-  // Using merge-base(base, branch) (the same base the rebase uses) prevents
-  // mis-fires when local main is behind origin/main, or ahead of it.
+  // Both sides are compared with merge-base(base, branch), and the main side is
+  // `base` itself: a local main behind origin/main would miss origin's changes,
+  // and would refuse a lane already rebased onto them.
   const mb = git(root, ["merge-base", base, branch]);
-  const mainTouchedGuard = gitDiffDirty(root, mb, "main", S6_GUARD_PATHS);
+  const baseTouchedGuard = gitDiffDirty(root, mb, base, S6_GUARD_PATHS);
   const wtTouchedGuard = gitDiffDirty(root, mb, branch, S6_GUARD_PATHS);
-  if (mainTouchedGuard && wtTouchedGuard)
+  if (baseTouchedGuard && wtTouchedGuard)
     throw new Error(
-      `merge guard (S6): both main and ${branch} changed ${S6_GUARD_PATHS_HELP} since ${mb} — refusing to merge (serialize-by-abort). Resolve in the worktree, then retry: git rebase ${base}, regenerate pack + capabilities + README matrix (node scripts/pack-bootstrap.mjs), commit`,
+      `merge guard (S6): both ${base} and ${branch} changed ${S6_GUARD_PATHS_HELP} since ${mb} — refusing to merge (serialize-by-abort). Resolve in the worktree, then retry: git rebase ${base}, regenerate pack + capabilities + README matrix (node scripts/pack-bootstrap.mjs), commit`,
     );
   // T010 clean-main precondition — BEFORE the rebase (zero mutation on refusal):
   // refuse a merge whose updated paths collide with uncommitted main edits, or
@@ -790,8 +799,10 @@ export function removeWorktree(
     }
     throw new Error(`no worktree for ${slug} found`);
   }
-  if (samePath(entry.dir, root) || samePath(entry.dir, worktreeRecords(root)[0].dir))
+  if (samePath(entry.dir, worktreeRecords(root)[0].dir))
     throw new Error("refusing to remove the main checkout");
+  if (samePath(entry.dir, root))
+    throw new Error("refusing to remove the current worktree (run this from the main checkout)");
   if (!fs.existsSync(entry.dir)) {
     // Registration exists but the directory is gone (pruned manually):
     // clean up the stale registration so `worktree remove` can proceed, then
@@ -927,6 +938,8 @@ export function pruneWorktrees(root, { force = false, managedRoot = MANAGED_WORK
 //      running, and that is not kept on purpose (or is named to be removed).
 // Everything else is REFUSED, never guessed. Removal uses no --force, tolerates
 // paths that already vanished, is idempotent, and traces each removal/refusal.
+// `keepIgnored` (the create-time sweep) also refuses a worktree holding ignored
+// files, which `git worktree remove` would delete without asking.
 
 const TEMP_DIR_ALLOWLIST = ["/tmp/csm-", "/tmp/opencode/csm-"];
 
@@ -960,6 +973,19 @@ export function isAllowlistedTempDir(target) {
   );
 }
 
+// True when the worktree holds git-ignored files other than node_modules/
+// directories, or when that cannot be established.
+function holdsIgnoredFiles(dir) {
+  const args = ["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"];
+  try {
+    return gitRaw(dir, args)
+      .split("\0")
+      .some((field) => field.startsWith("!! ") && !/(^|\/)node_modules\/$/.test(field.slice(3)));
+  } catch {
+    return true;
+  }
+}
+
 function worktreeRecords(root) {
   const lines = git(root, ["worktree", "list", "--porcelain"]).split("\n");
   const records = [];
@@ -977,7 +1003,13 @@ function worktreeRecords(root) {
 
 export function cleanup(
   root,
-  { apply = false, managedRoot = MANAGED_WORKTREE_ROOT, tempDirs = true, removeKept = [] } = {},
+  {
+    apply = false,
+    managedRoot = MANAGED_WORKTREE_ROOT,
+    tempDirs = true,
+    removeKept = [],
+    keepIgnored = false,
+  } = {},
 ) {
   const mainRoot = path.resolve(root);
   const mRoot = path.resolve(managedRoot);
@@ -1020,8 +1052,13 @@ export function cleanup(
     const target = path.resolve(entry.path);
 
     if (entry.kind === "worktree") {
-      if (samePath(target, mainRoot)) {
+      if (samePath(target, worktreeRecords(root)[0].dir)) {
         refuse(entry, target, "main checkout");
+        continue;
+      }
+      // `root` is the worktree the command runs from, which may be a linked one.
+      if (samePath(target, mainRoot)) {
+        refuse(entry, target, "current worktree (run this from the main checkout)");
         continue;
       }
       if (!isDirUnder(target, mRoot)) {
@@ -1066,6 +1103,10 @@ export function cleanup(
         refuse(entry, target, `branch ${entry.branch} has no landed work of its own (not started)`);
         continue;
       }
+      if (keepIgnored && holdsIgnoredFiles(target)) {
+        refuse(entry, target, "holds ignored files; remove it with cleanup --apply or nuke");
+        continue;
+      }
       if (!apply) {
         removed.push({ kind: "worktree", path: target, branch: entry.branch, planned: true });
         continue;
@@ -1090,6 +1131,8 @@ export function cleanup(
 
     // kind === "tempdir"
     if (!tempDirs) continue;
+    // A registered dir is not "unknown", even when refused below.
+    const named = namedKept.delete(canonicalPath(target));
     if (!isAllowlistedTempDir(target)) {
       refuse(entry, target, "not under temp allowlist (/tmp/csm-* or /tmp/opencode/csm-*)");
       continue;
@@ -1099,7 +1142,6 @@ export function cleanup(
       continue;
     }
     // Before the existence check: an owner registers its directory first.
-    const named = namedKept.delete(canonicalPath(target));
     let current = entry;
     if (!ownerAlive(current)) {
       // An owner marks what it keeps before it exits: look again once it has.
@@ -1136,10 +1178,11 @@ export function cleanup(
     appendSessionTrace(root, "cleanup-remove", target, "allowlisted temp dir", "removed");
   }
 
-  for (const dir of namedKept)
+  const unknownKept = [...namedKept];
+  for (const dir of unknownKept)
     refuse({ kind: "tempdir" }, dir, "--remove-kept names no registered temp dir");
 
-  return { apply, removed, refused, tolerated, skipped };
+  return { apply, removed, refused, tolerated, skipped, unknownKept };
 }
 
 // T008: `create` auto-sweeps stale managed worktrees before allocating a new
@@ -1147,7 +1190,7 @@ export function cleanup(
 // dirs are left to an explicit `cleanup`: a registered one may be in use by a
 // process that is still running.
 export function sweepStaleResources(root, { managedRoot = MANAGED_WORKTREE_ROOT } = {}) {
-  return cleanup(root, { apply: true, managedRoot, tempDirs: false });
+  return cleanup(root, { apply: true, managedRoot, tempDirs: false, keepIgnored: true });
 }
 
 // T008: READ-ONLY leftover check. Reports, and never deletes:
@@ -1221,8 +1264,8 @@ export function formatLeftovers(report) {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
   try {
+    const args = parseArgs(process.argv.slice(2));
     // F6.3: resolveRoot runs git, so it must sit inside the try/catch — a
     // non-git cwd must not produce an unhandled rejection and skip the flush.
     const root = resolveRoot(args.root);
@@ -1368,6 +1411,8 @@ async function main() {
         console.log("nothing to clean");
       if (!args.apply && result.removed.length > 0)
         console.log("dry run: re-run with --apply to remove");
+      // A mistyped path is the caller's error; other refusals are policy.
+      if (result.unknownKept.length > 0) process.exitCode = 1;
     } else if (args.action === "leftover") {
       const report = detectLeftovers(root, { managedRoot });
       for (const line of formatLeftovers(report)) console.log(line);
