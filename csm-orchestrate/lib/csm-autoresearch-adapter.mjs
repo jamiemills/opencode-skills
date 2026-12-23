@@ -338,7 +338,12 @@ function createCsmAutoresearchAdapter({ providers, optimizeRun = optimize, promo
         effects: [],
         artifacts: [],
         receipt: receipt(context, "incomplete"),
-        failure: failure("cancelled", "candidate dispatch became ambiguous"),
+        // Candidates were dispatched, so this outcome must not be retried blindly.
+        failure: {
+          class: "incomplete",
+          code: "reconciliation-required",
+          message: "candidate dispatch became ambiguous; reconcile before retry",
+        },
       };
     const artifactRoot = input.artifactRoot ?? ".agents/autoresearch";
     const artifacts = await nativeArtifacts(

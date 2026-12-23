@@ -9,18 +9,21 @@ import {
   createExecutorHandlers,
   executeSkill,
 } from "../csm-orchestrate/lib/skill-executor-handlers.mjs";
+import { retryDecision } from "../csm-orchestrate/lib/recovery.mjs";
 import { sharedRunId } from "../csm-autoresearch/lib/artifacts/index.mjs";
 import { hash } from "../csm-autoresearch/lib/ledger/index.mjs";
 import { writeFile } from "node:fs/promises";
 
-const limits = { timeoutMs: 1000, maxOutputBytes: 10000, maxWorkspaceBytes: 10000 };
+// No test here expects a real timeout, so the limits only need to outlast a loaded machine.
+const TIMEOUT_MS = 30_000;
+const limits = { timeoutMs: TIMEOUT_MS, maxOutputBytes: 10000, maxWorkspaceBytes: 10000 };
 const contractFor = (runId, mode = "registered") => ({
   format: "csm-autoresearch-contract/1",
   runId,
   source: { mode, id: "fixture", sourceHash: hash("fixture") },
   metric: { name: "score", unit: "points", direction: "maximize", aggregation: "max" },
   mutation: { mode: "diff", allowedPaths: ["src/target.mjs"], maxChangedBytes: 1000 },
-  budget: { maxTrials: 2, maxProposals: 2, timeoutMs: 1000 },
+  budget: { maxTrials: 2, maxProposals: 2, timeoutMs: TIMEOUT_MS },
   policy: {
     format: "csm-autoresearch-policy/1",
     mode: "hill-climb",
@@ -317,4 +320,35 @@ test("a candidate that declares an in-bounds change is evaluated and kept", asyn
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("FU-008: a cancel after dispatch requires reconciliation and is not retried", async () => {
+  const native = "cancelled-after-dispatch-run";
+  const controller = new AbortController();
+  let dispatched = false;
+  const adapter = createCsmAutoresearchAdapter({
+    providers: { registered: registeredProvider() },
+    optimizeRun: async () => {
+      dispatched = true;
+      controller.abort();
+      return {};
+    },
+  });
+  const result = await adapter.execute({
+    context: context(native),
+    signal: controller.signal,
+    input: { contract: contractFor(native) },
+  });
+  assert.equal(dispatched, true);
+  assert.equal(result.status, "incomplete");
+  assert.equal(result.failure.class, "incomplete");
+  assert.equal(result.failure.code, "reconciliation-required");
+  // A retry policy that would otherwise allow a second attempt.
+  const decision = retryDecision({
+    failure: result.failure,
+    retryability: "safe",
+    idempotencyMode: "natural",
+  });
+  assert.equal(decision.action, "stop");
+  assert.equal(decision.reason, "reconciliation-required");
 });

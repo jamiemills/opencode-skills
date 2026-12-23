@@ -166,6 +166,38 @@ for (const backend of backends) {
     });
   });
 
+  test(`[${label}] FU-007: a non-string outcome status is recorded as blocked`, async (t) => {
+    if (skip) return t.skip("node:sqlite unavailable");
+    await withStore(options, async (store) => {
+      const recorded = async (id, outcome) => {
+        await store.saveTerminalReceipt({
+          schema: "csm-orchestrate-receipt/2",
+          receiptId: `receipt-${id}`,
+          runId: `run-${id}`,
+          phaseId: `phase-${id}`,
+          childReceipts: [],
+          approval: null,
+          statuses: ["completed"],
+          outcome,
+          idempotencyKey: `${id}-key`,
+        });
+        return (await store.loadTerminalRecords(`run-${id}`))[0].status;
+      };
+      assert.equal(await recorded("status-number", { status: 1 }), "blocked");
+      assert.equal(await recorded("status-null", { status: null }), "blocked");
+      // Nor may statuses override an outcome that is itself neither text nor an object.
+      assert.equal(await recorded("outcome-number", 1), "blocked");
+      assert.equal(await recorded("outcome-zero", 0), "blocked");
+      assert.equal(await recorded("outcome-true", true), "blocked");
+      assert.equal(await recorded("outcome-false", false), "blocked");
+      assert.equal(await recorded("outcome-string", "REJECTED"), "failed");
+      // Receipts that declare no outcome status still take it from statuses.
+      assert.equal(await recorded("status-absent", { accepted: true }), "completed");
+      assert.equal(await recorded("outcome-absent", undefined), "completed");
+      assert.equal(await recorded("outcome-null", null), "completed");
+    });
+  });
+
   test(`[${label}] UNKNOWN reconciliation blocks dispatch until resolved`, async (t) => {
     if (skip) return t.skip("node:sqlite unavailable");
     await withStore(options, async (store) => {
