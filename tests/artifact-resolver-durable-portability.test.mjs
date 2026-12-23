@@ -179,6 +179,88 @@ test("C-03: a reclaimer that died holding its ticket does not wedge the lock", a
   );
 });
 
+// Makes chosen identity reads of one path fail with EIO. Only inspectLock stats with `bigint`, so
+// the path validation that precedes it is left alone.
+function failIdentityReads(t, lockPath, fails) {
+  const realLstat = fsp.lstat;
+  const injected = { reads: 0, failures: 0 };
+  const restore = () => {
+    fsp.lstat = realLstat;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  fsp.lstat = async (path, options) => {
+    if (path === lockPath && options?.bigint && fails((injected.reads += 1))) {
+      injected.failures += 1;
+      throw Object.assign(new Error("i/o error"), { code: "EIO" });
+    }
+    return realLstat(path, options);
+  };
+  syncBuiltinESMExports();
+  return { injected, restore };
+}
+
+for (const [when, read] of [
+  ["on first inspection", 1],
+  ["on the re-check under the reclaim ticket", 2],
+])
+  test(`FU-020: an lstat failure ${when} is not treated as a vanished lock`, async (t) => {
+    const directory = await realpath(await scratch());
+    const path = join(directory, "state.lock");
+    await writeFile(path, deadOwner());
+    // A reclaimer that died holding its ticket: its ticket must outlive the failure.
+    const predecessor = await durable.reclaimTicketPath(path, 0);
+    await writeFile(predecessor, deadOwner());
+    const { injected, restore } = failIdentityReads(t, path, (n) => n === read);
+    await assert.rejects(() => durable.acquireLock(path), { code: "EIO" });
+    restore();
+    assert.equal(injected.failures, 1);
+    assert.equal(await readFile(path, "utf8"), deadOwner());
+    assert.deepEqual(
+      (await readdir(directory)).toSorted(),
+      ["state.lock", predecessor.slice(directory.length + 1)].toSorted(),
+    );
+    const lock = await durable.acquireLock(path);
+    await lock.release();
+  });
+
+test("FU-020: a failed identity read while waiting still reports durable-locked", async (t) => {
+  const directory = await realpath(await scratch());
+  const path = join(directory, "events.jsonl");
+  const lockPath = `${path}.append-lock`;
+  const holder = await durable.acquireLock(lockPath);
+  t.after(() => holder.release());
+  // The clock moves only with identity reads, so each read below is the same one on any machine.
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const failRead = (failing) =>
+    failIdentityReads(t, lockPath, (n) => {
+      now += 50;
+      return n === failing;
+    });
+  // With no time to wait, read 1 is the attempt itself and read 2 names the holder at the deadline.
+  const atDeadline = failRead(2);
+  await assert.rejects(() => durable.appendDurableJsonLine(path, {}, { waitMs: 0 }), {
+    code: "durable-locked",
+  });
+  atDeadline.restore();
+  assert.equal(atDeadline.injected.failures, 1);
+
+  // Record the holder as stuck, then fail the read that asks whether it is still the same one.
+  const waitMs = 200;
+  const recording = failRead(0);
+  await assert.rejects(() => durable.appendDurableJsonLine(path, {}, { waitMs }), {
+    code: "durable-locked",
+  });
+  recording.restore();
+  const stuckCheck = failRead(2);
+  await assert.rejects(() => durable.appendDurableJsonLine(path, {}, { waitMs }), {
+    code: "durable-locked",
+  });
+  stuckCheck.restore();
+  assert.equal(stuckCheck.injected.failures, 1);
+});
+
 test("C-13: an ownerless lock left by a crash ages out by mtime", async () => {
   const directory = await realpath(await scratch());
   const path = join(directory, "state.lock");
@@ -243,18 +325,43 @@ test("C-12b: a refused exclusive write leaves no copy of the rejected content", 
 // to be long enough: a loaded machine can take several times the delay before the holder releases.
 const PATIENT_WAIT_MS = 5000;
 
-test("C-14: appends behind a stuck lock share one wait instead of each waiting", async () => {
+test("C-14: appends behind a stuck lock share one wait instead of each waiting", async (t) => {
   const directory = await realpath(await scratch());
   const path = join(directory, "events.jsonl");
+  const lockPath = `${path}.append-lock`;
   const waitMs = 400;
-  const stuck = await durable.acquireLock(`${path}.append-lock`);
-  const started = Date.now();
-  for (let n = 0; n < 8; n += 1)
+  const stuck = await durable.acquireLock(lockPath);
+  // Every lock attempt links one claim onto the lock path, so links count attempts. The clock moves
+  // only with those attempts, so the counts do not depend on how fast the machine is.
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now);
+  const realLink = fsp.link;
+  const restore = () => {
+    clock.mock.restore();
+    fsp.link = realLink;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  let attempts = 0;
+  fsp.link = async (source, target) => {
+    if (target === lockPath) {
+      attempts += 1;
+      now += waitMs / 4;
+    }
+    return realLink(source, target);
+  };
+  syncBuiltinESMExports();
+  const perAppend = [];
+  for (let n = 0; n < 8; n += 1) {
+    attempts = 0;
     await assert.rejects(() => durable.appendDurableJsonLine(path, { n }, { waitMs }), {
       code: "durable-locked",
     });
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < waitMs * 3, `8 appends took ${elapsed} ms with waitMs ${waitMs}`);
+    perAppend.push(attempts);
+  }
+  restore();
+  assert.ok(perAppend[0] > 1, `the first append did not wait: ${perAppend}`);
+  assert.deepEqual(perAppend.slice(1), [1, 1, 1, 1, 1, 1, 1], `attempts per append: ${perAppend}`);
   // Once the stuck holder is gone, appends land again and a new holder is waited for.
   await stuck.release();
   await durable.appendDurableJsonLine(path, { n: 8 }, { waitMs });

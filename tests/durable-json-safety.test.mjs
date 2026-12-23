@@ -1,5 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -153,4 +166,72 @@ for (const [kind, plant] of [
     await appendDurableJsonLine(path, { ok: true }, { waitMs });
     await released;
     assert.deepEqual(await readJsonLines(path), [{ ok: true }]);
+  });
+
+// Runs `operation` through the Linux branch of openContained, on any host. With `swap`, the parent
+// directory becomes a symlink to `victim` just before the first open of a matching path, which is
+// after the module has validated it. Off Linux there is no /proc, so the kernel's name for a handle
+// is taken from the path at the moment it was opened.
+async function asLinux(t, operation, swap) {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  const realOpen = fsp.open;
+  const realReadlink = fsp.readlink;
+  const opened = new Map();
+  let swapped = false;
+  const restore = () => {
+    Object.defineProperty(process, "platform", realPlatform);
+    fsp.open = realOpen;
+    fsp.readlink = realReadlink;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  fsp.open = async (path, ...rest) => {
+    if (swap && !swapped && swap.matches(String(path))) {
+      swapped = true;
+      await rename(swap.parent, `${swap.parent}.moved`);
+      await symlink(swap.victim, swap.parent);
+    }
+    const handle = await realOpen(path, ...rest);
+    opened.set(`/proc/self/fd/${handle.fd}`, realpathSync(path));
+    return handle;
+  };
+  if (realPlatform.value !== "linux")
+    fsp.readlink = async (path, ...rest) => opened.get(path) ?? realReadlink(path, ...rest);
+  Object.defineProperty(process, "platform", { ...realPlatform, value: "linux" });
+  syncBuiltinESMExports();
+  try {
+    await operation();
+    if (swap) assert.equal(swapped, true, "the parent directory was never swapped");
+  } finally {
+    restore();
+  }
+}
+
+const writers = [
+  ["atomicWrite", "state.json", ".tmp-", (path) => atomicWrite(path, "content\n")],
+  ["appendDurableJsonLine", "events.jsonl", "", (path) => appendDurableJsonLine(path, { n: 1 })],
+  ["acquireLock", "state.lock", ".claim-", async (path) => (await acquireLock(path)).release()],
+];
+
+for (const [name, file, suffix, write] of writers)
+  test(`FU-022: on Linux ${name} writes nothing through a directory swapped in before the open`, async (t) => {
+    const directory = await realpath(await root());
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const parent = join(directory, "parent");
+    const victim = join(directory, "victim");
+    await mkdir(parent);
+    await mkdir(victim);
+    const path = join(parent, file);
+    const matches = (candidate) =>
+      suffix ? candidate.startsWith(`${path}${suffix}`) : candidate === path;
+
+    // The same operation succeeds through the Linux branch when nothing is swapped.
+    await asLinux(t, () => write(path));
+    await asLinux(t, () => assert.rejects(() => write(path), { code: "symlink" }), {
+      parent,
+      victim,
+      matches,
+    });
+    for (const entry of await readdir(victim))
+      assert.equal(await readFile(join(victim, entry), "utf8"), "", `${entry} has content`);
   });

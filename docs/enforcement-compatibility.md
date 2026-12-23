@@ -94,7 +94,9 @@ is never coordinated through a process-global mutex or a shared lock file.
   runtime, `appendDurableJsonLine`'s `${path}.append-lock`, sits beside the
   target JSONL artifact being appended, not in the skills directory, and the
   packer's `.pack-lock` sits in the pack output root. Neither is touched by plan
-  or build enforcement.
+  or build enforcement. A process killed with SIGKILL can leave .claim-,
+  .release-, .reclaim- and .abandoned- files beside a lock; nothing removes them
+  and they do not affect exclusion.
 - **No module-level mutable state.** The exported contract constants
   (`EVALUATOR_CONTRACT`, `PLAN_SCHEMAS`, `BUILD_SCHEMAS`, `BUILD_STATES`) are
   frozen, and the compatibility modules export no lock, mutex, or semaphore.
