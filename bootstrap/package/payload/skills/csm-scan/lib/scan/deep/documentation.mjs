@@ -117,7 +117,8 @@ function countSections(content) {
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
       if (marker && marker[1].startsWith(fence) && marker[2].trim() === "") fence = null;
-    } else if (marker) {
+    } else if (marker && !(marker[1].startsWith("`") && marker[2].includes("`"))) {
+      // A backtick in a backtick fence's info string means it is not a fence.
       fence = marker[1];
       paragraph = false;
     } else if (/^#{1,3}\s/.test(line)) {
@@ -394,14 +395,14 @@ const LICENSE_SIGNATURES = [
   ["Unlicense", /\bunlicen[cs]e\b|free and unencumbered software released into the public domain/],
   ["MPL", /\bmozilla public license\b/],
   ["CC", /\bcreative commons\b/],
-  ["BUSL-1.1", /\bbusiness source license\b/],
 ];
 
 function classifyLicense(content) {
   const head = content.slice(0, 2000).toLowerCase().replace(/\s+/g, " ");
   // A Business Source License names the permissive licence it later changes to,
-  // often before its own title (X-G2a-5).
+  // often before its own title (X-G2a-5). Naming it at all outranks the rest.
   if (head.includes("change date") && head.includes("change license")) return "BUSL-1.1";
+  if (/\bbusiness source license\b|\bbusl-1\.1\b/.test(head)) return "BUSL-1.1";
   let name = "Other (see file)";
   let first = Infinity;
   for (const [candidate, re] of LICENSE_SIGNATURES) {

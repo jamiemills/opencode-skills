@@ -1081,8 +1081,8 @@ function httpClientNames(source, spans) {
   return names;
 }
 
-// Local names that come from another module: `import` and plain `require`
-// bindings, as `local -> { specifier, name }`.
+// Local names that come from another module: `import`, plain `require` and
+// destructured `await import()` bindings, as `local -> { specifier, name }`.
 function importedBindings(source, spans) {
   const bindings = new Map();
   const bind = (local, specifier, name) => {
@@ -1109,6 +1109,11 @@ function importedBindings(source, spans) {
   for (const [, whole, list, , specifier] of matchesIn(source, required, spans)) {
     if (whole) bind(whole, specifier, "default");
     else bindList(list, specifier, /\s*:\s*/);
+  }
+  const awaited =
+    /(?<![\w$.])(?:const|let|var)\s+\{([^{}]*)\}\s*=\s*await\s+import\(\s*(['"])([^'"\n]+)\2\s*\)(?!\s*[.(])/g;
+  for (const [, list, , specifier] of matchesIn(source, awaited, spans)) {
+    bindList(list, specifier, /\s*:\s*/);
   }
   return bindings;
 }
@@ -1583,7 +1588,8 @@ function extractJavaScriptCli(text, path, spans) {
 function extractRustCli(text, path, spans) {
   const operations = [];
   const source = String(text ?? "");
-  const namePattern = /#\[command\(([^)]*)\)\]/g;
+  // No class below runs past another `#[`, so repeated openers stay linear.
+  const namePattern = /#\[command\(((?:[^)#]|#(?!\[))*)\)\]/g;
   for (const match of matchesIn(source, namePattern, spans)) {
     const name = match[1].match(/\bname\s*=\s*"([^"]+)"/);
     if (name) {
@@ -1599,14 +1605,16 @@ function extractRustCli(text, path, spans) {
     }
   }
   const pairs = bracketPairs(source, spans);
+  // The attribute skipper also stops at the next Subcommand derive, which gets
+  // its own match.
   const subcommandPattern =
-    /#\[derive\([^)]*Subcommand[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Za-z_]\w*[^{};]*\{/g;
+    /#\[derive\((?=[^()]*Subcommand)[^()]*\)\]\s*(?:#\[(?!derive\((?=[^()]*Subcommand))(?:[^\]#]|#(?!\[))*\]\s*)*(?:pub(?:\([^()]*\))?\s+)?enum\s+[A-Za-z_]\w*(?!\w)(?:[^{};#]|#(?!\[))*\{/g;
   for (const match of matchesIn(source, subcommandPattern, spans)) {
     const open = match.index + match[0].length - 1;
     const close = pairs.get(open);
     if (close === undefined) continue;
     // Variant payloads and attribute arguments are blanked at this level.
-    const body = outerLevel(source, open, close, pairs).replace(/#\[[^\]]*\]/g, " ");
+    const body = outerLevel(source, open, close, pairs).replace(/#\[(?:[^\]#]|#(?!\[))*\]/g, " ");
     for (const item of body.split(",")) {
       const variant = item.match(/^\s*([A-Z][A-Za-z0-9_]*)\b/);
       if (variant === null) continue;
@@ -1864,30 +1872,36 @@ export function extractApiSurface({ path, text, value, format, ecosystem, resolv
   const diagnostics = [];
   if (ecosystem === "javascript" || ecosystem === "typescript") {
     const routes = extractJavaScriptRoutes(source, path, constants, spans, resolveImport);
-    operations.push(...routes.operations);
-    diagnostics.push(...routes.diagnostics);
-    operations.push(...extractEvents(source, path, spans));
-    operations.push(...extractCliCommands(source, path, ecosystem, spans));
-    operations.push(...extractPublicExports(source, path, ecosystem, spans));
+    append(operations, routes.operations);
+    append(diagnostics, routes.diagnostics);
+    append(operations, extractEvents(source, path, spans));
+    append(operations, extractCliCommands(source, path, ecosystem, spans));
+    append(operations, extractPublicExports(source, path, ecosystem, spans));
   } else if (ecosystem === "python") {
     const routes = extractPythonRoutes(source, path, constants, spans);
-    operations.push(...routes.operations);
-    diagnostics.push(...routes.diagnostics);
+    append(operations, routes.operations);
+    append(diagnostics, routes.diagnostics);
     const django = djangoPatterns(source, path, spans);
-    operations.push(...django.operations);
-    diagnostics.push(...django.diagnostics);
-    operations.push(...extractCliCommands(source, path, ecosystem, spans));
-    operations.push(...extractPublicExports(source, path, ecosystem, spans));
+    append(operations, django.operations);
+    append(diagnostics, django.diagnostics);
+    append(operations, extractCliCommands(source, path, ecosystem, spans));
+    append(operations, extractPublicExports(source, path, ecosystem, spans));
   } else if (ecosystem === "rust") {
     const routes = extractRustRoutes(source, path, constants, spans);
-    operations.push(...routes.operations);
-    diagnostics.push(...routes.diagnostics);
-    operations.push(...extractCliCommands(source, path, ecosystem, spans));
-    operations.push(...extractPublicExports(source, path, ecosystem, spans));
+    append(operations, routes.operations);
+    append(diagnostics, routes.diagnostics);
+    append(operations, extractCliCommands(source, path, ecosystem, spans));
+    append(operations, extractPublicExports(source, path, ecosystem, spans));
   } else {
     diagnostics.push(diagnostic(path, "unsupported", "UNSUPPORTED"));
   }
   return finalize(operations, diagnostics, path);
+}
+
+// One element at a time: spreading a list the scanned file sizes into `push`
+// overflows the call stack.
+function append(target, items) {
+  for (const item of items) target.push(item);
 }
 
 function splitResult(result) {
