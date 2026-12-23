@@ -105,7 +105,7 @@ The three source modes are intentionally different:
 Require the run contract, target, metric, mutation boundary, validation partition, and bounded budget.
 `budget.timeoutMs` is the time available for trials: no new trial starts once it
 is spent, and each evaluation is bounded by the execution limits.
-`budget.timeoutMs` covers the whole run across resumes; time spent on a trial that was cut off before anything was recorded for it (for example a killed process) is not counted.
+`budget.timeoutMs` covers the whole run across resumes. A resume counts a trial's time only if the run that spent it went on to record the trial's decision or quarantine, or that its validator threw. The time of a trial cut off before that (for example by a killed process) is not counted, even when its evaluation or validation was already recorded.
 `budget.maxCost` is refused because no evaluator reports cost. The mutation
 boundary is checked against the `changedPaths`, `paths`, `changedBytes` and
 `diff` that a candidate declares.

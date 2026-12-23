@@ -24,8 +24,8 @@
     "skills": [
       {
         "path": "payload/skills/csm-autoresearch/SKILL.md",
-        "sha256": "90354d9f18103047df848847369b14f2e01a47776f88108bbbe92b51f7593d51",
-        "bytes": 11132,
+        "sha256": "4e0acde3130b0b2887fc5ffd1e062b7819945fc0e9835fa82fcd9c13faa66d68",
+        "bytes": 11305,
         "mode": "0644"
       },
       {
@@ -36,8 +36,8 @@
       },
       {
         "path": "payload/skills/csm-browse/SKILL.md",
-        "sha256": "686a7281ced6a651da8b56887eac725b810b87d290eb65ec8b3994e15e321217",
-        "bytes": 23535,
+        "sha256": "a30a63a6f695a93f83b8c9262ad275fd9de1910f11611510686a049b6c95ac54",
+        "bytes": 25730,
         "mode": "0644"
       },
       {
@@ -800,7 +800,7 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/capabilities.json",
-        "sha256": "9966aaf3f6cbb41541dd36cf9e1573473515e1b8d0437a9eef80a1670c35c54b",
+        "sha256": "6a220e9c3fc641bf6749a77a76f785cae9df9730e562d7c4b26d9fce3fc2f033",
         "bytes": 26286,
         "mode": "0644"
       },
@@ -986,8 +986,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/docker-worker-provider.mjs",
-        "sha256": "fff07b28bcc95d38b6cfc2665c31f6021ed5271ec611ab7efe8b16aa74618fcd",
-        "bytes": 42809,
+        "sha256": "ccf5ed3f9a503971bd69dfd2016b986595fa261d2d76e20f274f3fdfcaec6333",
+        "bytes": 43258,
         "mode": "0644"
       },
       {
@@ -1064,8 +1064,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/recovery.mjs",
-        "sha256": "02296ab0c620ac0faee6818462563012a47cfa6d819414a198e55023d6548cd8",
-        "bytes": 28352,
+        "sha256": "95fccc4f8127bf0e40450c71dec678617a573bebba46a670cff8bf21038ccf1a",
+        "bytes": 29425,
         "mode": "0644"
       },
       {
@@ -2423,8 +2423,8 @@
       },
       {
         "path": "payload/lib/durable-json/index.mjs",
-        "sha256": "62ebd6378be06285fc9ddd51fbe0780e05d583fe8e7ed2b6928c478044b45bb4",
-        "bytes": 19874,
+        "sha256": "24b644c900e9da9c6e4d2f9c1cffdf7bc270be43c8fa4d5a5380ca8f78c5198c",
+        "bytes": 19957,
         "mode": "0644"
       },
       {
