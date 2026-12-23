@@ -203,7 +203,10 @@ const CREDENTIAL_ENV_SUBSTRINGS = [
   "pgpass",
   "kubeconfig",
 ];
-const URL_USERINFO_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+:[^/@\s]+@/i;
+// Unanchored, so that `jdbc:postgresql://` and a URL after other text match. One
+// scheme character is enough there. The user name may be empty (`redis://:pw@`)
+// and stops at the first colon, which keeps the scan linear on long values.
+const URL_USERINFO_RE = /[a-z0-9+.-]:\/\/[^/@\s:]*:[^/@\s]+@/i;
 
 function envEntryHasCredential(entry) {
   const raw = String(entry);
@@ -232,6 +235,9 @@ function noNewPrivilegesSet(securityOpt) {
   const declared = securityOpt.filter((opt) => String(opt).startsWith("no-new-privileges"));
   return declared.length > 0 && declared.every((opt) => NO_NEW_PRIVILEGES_RE.test(String(opt)));
 }
+
+// Either separator form turns the daemon's default confinement profile off.
+const UNCONFINED_RE = /^(seccomp|apparmor)[=:]unconfined$/;
 
 // Extract the `sha256:...` portion of a `name@sha256:...` RepoDigest reference.
 function repoDigestValue(digestRef) {
@@ -328,6 +334,7 @@ export function attestDockerWorker(
       (inspect.capAdd ?? []).length === 0 &&
       inspect.privileged !== true,
     noNewPrivileges: noNewPrivilegesSet(inspect.securityOpt),
+    confinementDefault: !inspect.securityOpt.some((opt) => UNCONFINED_RE.test(String(opt))),
     credentialsNone: inspect.envReadable !== false && !inspect.env.some(envEntryHasCredential),
     reapingInit: inspect.init === true,
     resourceEnvelope:

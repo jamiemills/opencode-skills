@@ -986,8 +986,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/docker-worker-provider.mjs",
-        "sha256": "188d02214afa729721159a80cdb5f9a8f75467bd725714705a7968ba10d2efad",
-        "bytes": 42344,
+        "sha256": "fff07b28bcc95d38b6cfc2665c31f6021ed5271ec611ab7efe8b16aa74618fcd",
+        "bytes": 42809,
         "mode": "0644"
       },
       {
@@ -1118,8 +1118,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/skill-executor-preflight.mjs",
-        "sha256": "e73417a7a10056c0464dbe8d6c3009a79d935bde34a173bb711106f49a47e04e",
-        "bytes": 15981,
+        "sha256": "850fc56d7b73113f308e8fba482900f7e15dc39d5dfe0efac135d8fbadc2bcb8",
+        "bytes": 16086,
         "mode": "0644"
       },
       {
