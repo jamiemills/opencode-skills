@@ -453,7 +453,7 @@ function detectSecurityTools(repoPath, overview, auditMatches) {
   if (!banditConfig && hasFile(repoPath, overview, "pyproject.toml")) {
     // F-022/F-023: bounded, contained read of the well-known config name.
     const txt = readBoundedFile(join(repoPath, "pyproject.toml"), { containmentRoot: repoPath });
-    if (txt != null && /^\s*\[tool\.bandit\]/m.test(txt)) {
+    if (txt != null && /^[^\S\r\n\u2028\u2029]*\[tool\.bandit\]/m.test(txt)) {
       pushUnique("bandit config");
       banditConfig = true;
     }
@@ -679,11 +679,15 @@ function parseGitleaksAllowlist(content) {
 }
 
 function extractTomlArray(block, key) {
-  const re = new RegExp(`\\b${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`);
-  const match = block.match(re);
-  if (!match) return [];
+  // The closing bracket is searched for once: a lazy `[\s\S]*?\]` rescans the
+  // rest of the block from every unclosed `key = [`.
+  const opening = new RegExp(`\\b${key}\\s*=\\s*\\[`).exec(block);
+  if (!opening) return [];
+  const start = opening.index + opening[0].length;
+  const end = block.indexOf("]", start);
+  if (end < 0) return [];
   const entries = [];
-  for (const quoted of match[1].matchAll(/'''([\s\S]*?)'''|"([^"]*)"|'([^']*)'/g)) {
+  for (const quoted of block.slice(start, end).matchAll(/'''([\s\S]*?)'''|"([^"]*)"|'([^']*)'/g)) {
     const value = quoted[1] ?? quoted[2] ?? quoted[3];
     const trimmed = value.trim();
     if (trimmed && entries.length < GITLEAKS_PATH_LIMIT) entries.push(trimmed);

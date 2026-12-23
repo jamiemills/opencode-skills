@@ -142,6 +142,10 @@ function walkPath(obj, segments) {
   return cur;
 }
 
+// Leading indentation of one line. `^\s*` under the m flag also spans line
+// breaks, so it rescans a blank-line run from every line in it.
+const INDENT = "[^\\S\\r\\n\\u2028\\u2029]*";
+
 // A TOML section is "present" if either (a) the parsed object contains the
 // dotted path, or (b) the raw text has an exact `[section]` / `[[section]]`
 // header line. The text fallback covers INI-ish files (e.g. setup.cfg) that
@@ -152,7 +156,7 @@ function tomlSectionPresent(parsed, raw, section) {
   }
   if (raw == null) return false;
   const escaped = section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("^\\s*\\[+" + escaped + "\\]+\\s*(?:#.*)?$", "m");
+  const re = new RegExp("^" + INDENT + "\\[+" + escaped + "\\]+\\s*(?:#.*)?$", "m");
   return re.test(raw);
 }
 
@@ -233,8 +237,11 @@ function validateMarker(ctx, spec, config) {
 function editorConfigHasShell(ctx) {
   const text = readTextCached(ctx, ".editorconfig");
   if (text == null) return false;
-  if (/^\s*shell_variant\s*=/m.test(text)) return true;
-  for (const m of text.matchAll(/^\s*\[([^\]]*)\]/gm)) {
+  if (new RegExp(`^${INDENT}shell_variant\\s*=`, "m").test(text)) return true;
+  // A section header is one line, so an unclosed `[` stops at the line end.
+  for (const m of text.matchAll(
+    new RegExp(`^${INDENT}\\[([^\\]\\r\\n\\u2028\\u2029]*)\\]`, "gm"),
+  )) {
     if (/\b(?:sh|bash|zsh)\b/i.test(m[1])) return true;
   }
   return false;
@@ -558,7 +565,7 @@ function detectCI(repoPath) {
     const content = readBoundedFile(join(workflowsDir, f), { containmentRoot: repoPath });
     if (content == null) continue;
     for (const job of extractJobNames(normalizeYamlIndent(content))) jobs.add(job);
-    for (const m of content.matchAll(/^\s*name:\s*(.+)$/gm)) {
+    for (const m of content.matchAll(new RegExp(`^${INDENT}name:\\s*(.+)$`, "gm"))) {
       if (
         !m[1].includes("CI") &&
         !m[1].includes("Build") &&
@@ -651,18 +658,18 @@ function readSectionValue(ctx, file, section, key) {
   }
   if (raw == null) return undefined;
   const escapedSection = section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const headerRe = new RegExp("^\\s*\\[+" + escapedSection + "\\]+\\s*(?:#.*)?$", "m");
+  const headerRe = new RegExp("^" + INDENT + "\\[+" + escapedSection + "\\]+\\s*(?:#.*)?$", "m");
   const header = headerRe.exec(raw);
   if (!header) return undefined;
   const body = raw.slice(header.index + header[0].length).split(/\r?\n/);
   const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const keyRe = new RegExp("^\\s*" + escapedKey + "\\s*=\\s*(.*?)\\s*$");
+  const keyRe = new RegExp("^\\s*" + escapedKey + "\\s*=([\\s\\S]*)$");
   for (const line of body) {
     if (/^\s*\[/.test(line)) break;
     const match = keyRe.exec(line);
     if (match) {
       return match[1]
-        .replace(/[#].*$/, "")
+        .replace(/#[\s\S]*$/, "")
         .trim()
         .replace(/^['"]|['"]$/g, "");
     }
