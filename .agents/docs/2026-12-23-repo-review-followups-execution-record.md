@@ -431,7 +431,7 @@ Lane `fu-docs-inventory`, commit `fa1511d`.
 
 FU-024 and FU-110 were found closed at triage and belong to no task.
 
-The plan holds 138 item entries in its tasks, CO-4 and CO-17 included. By outcome: 88 fixed, 30 accepted and documented, 13 partly fixed, 4 opt-in, 3 already fixed. One label differs from the plan: FU-089 was planned as fixed and is partly fixed. The checks that are still open can change a label. An entry such as "E-04, E-19" counts once; counted singly, and without CO-17, they are the 139 items named in the goal of the plan.
+The plan holds 138 item entries in its tasks, CO-4 and CO-17 included. By outcome: 88 fixed, 30 accepted and documented, 13 partly fixed, 4 opt-in, 3 already fixed. One label differs from the plan: FU-089 was planned as fixed and is partly fixed. An entry such as "E-04, E-19" counts once; counted singly, and without CO-17, they are the 139 items named in the goal of the plan.
 
 ## Items added during the build
 
@@ -1412,6 +1412,7 @@ These tests of earlier work no longer assert the words they did, because the tex
 - While checking `1529495` the primary first ran V11c's script in a scratch folder that was not a git repository. `appendTrace` then wrote two test lines into a new folder under the state directory of the home folder. The primary looked at the file, removed it and its three empty folders, and left the other folders there untouched. The second run used a scratch git repository.
 - The primary pushed `3d845c4` with the growth test of csm-browse green only on the development machine, and CI on Linux failed. The primary had known of the slow URL shape and had put its repair off to a later step.
 - At about 12:33Z a message of the primary to a lane was rejected on the owner's side, with a notice to stop and wait. The owner wrote "continue" at about 12:35Z, and the primary sent the message again (stated by the primary).
+- One sentence of this record was out of date in the commit that added it, which was pushed at 21:25Z. After the counts of outcomes under "Integration and closing tasks" it said that checks still open could change a label. No such check was open. The agent that prepared this record had reported the sentence by 21:20Z; the primary committed the record at 21:19Z and read the report only after the push. A following commit deletes that sentence and adds this line, and changes nothing else. The close-out run checks a commit that holds this correction.
 
 ## Decisions taken without the owner's individual confirmation
 
