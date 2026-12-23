@@ -237,7 +237,7 @@ test("browse evidence source-digest divergence fails closed", async () => {
 });
 
 // The real resolver: a stub cannot show what a binding has to return.
-async function captureThroughResolver(t, wrap) {
+async function captureThroughResolver(t, wrap, wrappedAs = {}) {
   const dir = await mkdtemp(join(tmpdir(), "csm-browse-resolver-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = await realpath(dir);
@@ -252,9 +252,18 @@ async function captureThroughResolver(t, wrap) {
   };
   delete body.descriptorDigest;
   const raw = { ...body, descriptorDigest: digest(body) };
-  const native = wrap
-    ? await persistJsonEvidence({ root, path: "artifacts/capture.json", native: raw })
-    : raw;
+  let native = raw;
+  if (wrap) {
+    // `wrappedAs` changes what the wrapper is built from, not what the binding reports.
+    const wrapped = await persistJsonEvidence({
+      root,
+      path: "artifacts/capture.json",
+      native: { ...raw, ...wrappedAs },
+    });
+    const descriptor = { ...wrapped, evidenceId: raw.evidenceId };
+    delete descriptor.descriptorDigest;
+    native = { ...descriptor, descriptorDigest: digest(descriptor) };
+  }
   const adapter = createCsmBrowseAdapter({
     ensureSession: async ({ sid }) => state(sid),
     cleanupSession: async () => {},
@@ -286,4 +295,21 @@ test("G107/browse-adapter-raw-file: a wrapped capture completes", async (t) => {
   const result = await captureThroughResolver(t, true);
   assert.equal(result.status, "completed", JSON.stringify(result));
   assert.equal(result.evidence[0].source.path, "artifacts/capture.json");
+});
+
+test("X3-G201-1: a wrapper with a different artifactId is refused and told the rule", async (t) => {
+  const result = await captureThroughResolver(t, true, { evidenceId: "evidence-other" });
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(result.failure.code, "invalid-artifact");
+  assert.match(result.failure.message, /identity-mismatch/);
+  assert.ok(
+    result.failure.message.includes(
+      "artifactId must be art-<native runId without 'run-'>-<evidenceId without 'evidence-'> cut to 140 characters",
+    ),
+    result.failure.message,
+  );
+  assert.ok(
+    result.failure.message.includes("sourceRunId the descriptor's runId"),
+    result.failure.message,
+  );
 });

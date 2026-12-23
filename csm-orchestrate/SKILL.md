@@ -76,7 +76,10 @@ approach, an explicitly injected executor, capability metadata, and edge-bound a
   resolver, so the host's `capture` and `readLog` bindings must return a
   descriptor whose `path` and `digest` are those of a JSON artifact wrapper
   (`csm-artifact/1`) under the resolver root, with `sourceDigest` naming the
-  digest of the raw file. A raw-file descriptor is refused with
+  digest of the raw file. The wrapper's `artifactId` must be
+  `art-<native runId without 'run-'>-<evidenceId without 'evidence-'>` cut to
+  140 characters, and its `sourceRunId` the descriptor's `runId`. A raw-file
+  descriptor is refused with
   `invalid-artifact` (see `docs/dynamic-worker-runtime.md`, "Reconciling child
   artifacts").
 

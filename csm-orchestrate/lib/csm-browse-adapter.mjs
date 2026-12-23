@@ -226,12 +226,15 @@ async function runCdpOperation(
 }
 
 const BINDING_CONTRACT =
-  "the capture and readLog binding must return a descriptor whose path and digest are those of a csm-artifact/1 JSON artifact wrapper under the resolver root, with sourceDigest naming the raw file's digest";
+  "the capture and readLog binding must return a descriptor whose path and digest are those of a csm-artifact/1 JSON artifact wrapper under the resolver root, with sourceDigest naming the raw file's digest; the wrapper's artifactId must be art-<native runId without 'run-'>-<evidenceId without 'evidence-'> cut to 140 characters, and its sourceRunId the descriptor's runId";
 
 // The `capture` and `readLog` bindings return a csm-browse-evidence/1
 // descriptor. Its `path` and `digest` are those of a JSON artifact wrapper
 // (csm-artifact/1) under the resolver root, not of the raw file; the wrapper's
 // and the descriptor's `sourceDigest` name the raw file's digest.
+// The wrapper's `artifactId` is `art-<native runId without 'run-'>-<evidenceId
+// without 'evidence-'>`, cut to 140 characters, and its `sourceRunId` is the
+// descriptor's `runId`.
 export function createCsmBrowseAdapter({
   ensureSession,
   cleanupSession,
