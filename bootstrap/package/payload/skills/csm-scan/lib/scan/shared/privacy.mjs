@@ -312,7 +312,18 @@ const RETINA_LIKE_ADDRESS = new RegExp(
 const RETINA_SPANS = Object.freeze([...ARTIFACT_SPANS, [RETINA_LIKE_ADDRESS, redacted]]);
 
 // Several patterns backtrack quadratically and repository strings are
-// unbounded, so no single match sees more than one segment.
+// unbounded. So a long string is cut into segments of whole lines, at most
+// SEGMENT characters each, and a longer line is replaced outright. The seam
+// check also reads the whole lines on both sides of each boundary.
+//
+// Measured cost (three or more runs each, best taken, loaded laptop, so read
+// the figures as rough). Time grows in step with the number of lines. It grows
+// faster than the line length up to the bound: in the worst shapes found
+// (`a-`, `sk-`, `http://` repeated), 4 times the line length took about 12 to
+// 15 times as long for one line, and about 32 times for 25 or 100 lines, where
+// 25 lines of 8,000 characters took 1 to 4 s. Against the code before the floor
+// rules and their leak check were added, the same input took from 0.9 to about
+// 9 times as long (median 1.9); the high end is text dense with redactions.
 const SEGMENT = 8192;
 // Cross-line matches (`password:` then the value) are checked this far either
 // side of a segment boundary.
