@@ -68,13 +68,16 @@ async function startAndStop(client, outName, frames = 0) {
   return recorder.stopRecorder(client, SESSION_ID, sessionDir);
 }
 
-async function waitForFile(path, timeoutMs = 2000) {
+// The stub is a fresh Node process, which can take many seconds to start on a
+// loaded machine. The long limit only delays a failure; polling with a timer
+// leaves the CPU to that process.
+async function waitForFile(path, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       if ((await stat(path)).size > 0) return;
     } catch {}
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`timed out waiting for non-empty file: ${path}`);
 }

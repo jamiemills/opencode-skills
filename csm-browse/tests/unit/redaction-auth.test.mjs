@@ -210,3 +210,246 @@ test("W23 large inputs of the further forms are redacted in linear time", () => 
   for (const input of inputs) redactTelemetry(input);
   assert.ok(performance.now() - started < 10000, "rescanning");
 });
+
+test("FU-074 a credential after a credential word in prose is redacted", () => {
+  for (const line of [
+    `x got token ${secret}`,
+    `x the password is ${secret} today`,
+    `x the secret was ${secret}`,
+    `x api key ${secret}`,
+    `x X-Api-Key ${secret}`,
+    `x access_token ${secret}`,
+    `[Authorization] Custom ${secret}`,
+    `x headers[authorization] ${secret}`,
+  ]) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked: ${out}`);
+    assert.match(out, /REDACTED/);
+    assert.equal(redactTelemetry(out), out, "a second pass changes nothing");
+  }
+  for (const line of [
+    "the token is expired",
+    "Exit code: 1",
+    "token count 12",
+    "password is required for authentication_backends",
+    "[Authorization] header is missing",
+  ]) {
+    assert.equal(redactTelemetry(line), line);
+  }
+});
+
+test("FU-074 a 200 KB repeated input is redacted in linear time", () => {
+  const units = [
+    "token ",
+    "password is ",
+    `token ${"a".repeat(40)} `,
+    "api key is was ",
+    "[Authorization] ",
+    "authorization] x ",
+  ];
+  const inputs = units.map((u) => u.repeat(Math.ceil(200000 / u.length)));
+  inputs.push(`token${" ".repeat(200000)}x`, `token ${"a".repeat(200000)}`);
+  inputs.push(`authorization]${" ".repeat(200000)}x`);
+  for (const input of inputs) {
+    const started = performance.now();
+    redactTelemetry(input);
+    assert.ok(performance.now() - started < 2000, `slow: ${input.slice(0, 40)}`);
+  }
+});
+
+const amp = "\\u0026";
+
+test("FU-077 escaped ampersands and quoted signature values are redacted", () => {
+  for (const line of [
+    `https://h.invalid/a?x=1${amp}sig=${secret}`,
+    `//h.invalid/a?x=1${amp}sig=${secret}`,
+    `x a${amp}token=${secret}`,
+    `x a${amp.toUpperCase()}sig=${secret}${amp}b=1`,
+    `x a${amp}token=${secret}${amp}b=1`,
+    `https://h.invalid/a?token=1&x=1${amp}sig=${secret}`,
+    `x sig='${secret}'`,
+    `x sig="${secret}"`,
+    `x signature: "${secret}"`,
+    `Error: sig='${secret}'`,
+    `?sig="${secret}"`,
+    `x ?sig='${secret}'`,
+    `x ?code="${secret}"`,
+    `https://h.invalid/a?sig="${secret}"`,
+    `x https://h.invalid/a?code='${secret}' y`,
+    `x ?next="/cb?sig=${secret}"`,
+    `x &a='/cb?code=${secret}'`,
+  ]) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked from ${line}: ${out}`);
+    assert.match(out, /REDACTED/);
+    assert.ok(!redactTelemetry(out).includes(secret));
+  }
+  // The pair after a redacted value survives.
+  assert.match(redactTelemetry(`x a${amp}token=${secret}${amp}b=1`), /b=1$/);
+  for (const line of [
+    `/list?keynote=1${amp}codes=2`,
+    "/list?keynote=abc",
+    "/list?codes='abc'",
+    "Exit code: '1'",
+    'state="ready"',
+    "key='value'",
+  ]) {
+    assert.equal(redactTelemetry(line), line);
+  }
+});
+
+test("CO-5 a harmless pair directly before a credential pair does not hide it", () => {
+  for (const line of [
+    `x Error: token=${secret}`,
+    `x Error: status: token=${secret}`,
+    `x one: two: three: password: ${secret}`,
+    `x note=token=${secret}`,
+    `x a=b=token=${secret}`,
+    `x a:b:token=${secret}`,
+    `x Error:\ntoken=${secret}`,
+    `x Error:\r\n  api_key = ${secret}`,
+    `x url: password: "${secret}"`,
+    `x msg="token=${secret}"`,
+    `x msg: 'secret: ${secret}'`,
+    `x note: "see token=${secret}" end`,
+    `x a: "b" c: session='${secret}'`,
+  ]) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked from ${JSON.stringify(line)}: ${out}`);
+    assert.match(out, /REDACTED/);
+    assert.ok(!redactTelemetry(out).includes(secret));
+  }
+  assert.ok(!redactUrl(`https://h.invalid/p#a=b=token=${secret}`).includes(secret));
+  for (const line of [
+    "Error: status: failed",
+    "note: exit code: 1",
+    "a=b=c and level: info: state=ready",
+    'msg="status: ok" next: done',
+    '<input aria-label="Password:" type="text">',
+    "see http://h.invalid:8080/a:b now",
+  ]) {
+    // "x " keeps a line that starts "Error:" from being parsed as a URL.
+    assert.equal(redactTelemetry(`x ${line}`), `x ${line}`);
+  }
+});
+
+function bestTime(input) {
+  let best = Infinity;
+  for (let run = 0; run < 3; run++) {
+    const started = performance.now();
+    redactTelemetry(input);
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
+test("CO-5 the pair scan grows linearly with a repeated input", () => {
+  const units = ["a:", "a=", "a: ", 'a="', "a: 'x ", "token:", 'x="token="', "a:b.", "w \n"];
+  for (const unit of units) {
+    const small = `x ${unit.repeat(Math.ceil(50000 / unit.length))}`;
+    const large = `x ${unit.repeat(Math.ceil(400000 / unit.length))}`;
+    // Eight times the input: about 8 when linear, about 64 when quadratic. The
+    // constant keeps timer noise on very fast cases out of the ratio.
+    const ratio = bestTime(large) / (bestTime(small) + 2);
+    assert.ok(ratio < 24, `${JSON.stringify(unit)} grew ${ratio.toFixed(1)}x`);
+  }
+});
+
+const tokenKey = ["to", "ken"].join("");
+const passKey = ["pass", "word"].join("");
+const M = "[REDACTED]";
+
+test("CO-7 quoted keys and bracketed pairs inside other text are redacted", () => {
+  for (const wrap of [
+    (v) => `body: {"${tokenKey}": "${v}"}`,
+    (v) => `resp {"data":{"access_${tokenKey}":"${v}","n":1}}`,
+    (v) => `{'${passKey}': '${v}'}`,
+    (v) => `x "${tokenKey}"=${v} done`,
+    (v) => `x \\"${tokenKey}\\": \\"${v}\\" done`,
+    (v) => `x {\\\\\\"${tokenKey}\\\\\\": \\\\\\"${v}\\\\\\"}`,
+    (v) => `call(${tokenKey}=${v}) done`,
+    (v) => `x a|${tokenKey}=${v}|b`,
+    (v) => `x [${tokenKey}=${v}]`,
+    (v) => `x {${tokenKey}: ${v}}`,
+    (v) => `x (${passKey}="${v}") done`,
+    (v) => `x "x-api-key": ${v}}`,
+  ]) {
+    const line = wrap(secret);
+    assert.equal(redactTelemetry(line, "text"), wrap(M), line);
+    assert.equal(redactTelemetry(wrap(M), "text"), wrap(M), "a second pass changes nothing");
+  }
+  // A quoted value ends at its closing quote, not at a quote escaped inside it.
+  assert.equal(
+    redactTelemetry(`x {"${passKey}": "a b\\"c ${secret}", "n": 1}`),
+    `x {"${passKey}": "${M}", "n": 1}`,
+  );
+  // With no closing quote, nothing proves where the value ends.
+  assert.equal(
+    redactTelemetry(`x "${tokenKey}": "a ${secret}\nnext`),
+    `x "${tokenKey}": "${M}\nnext`,
+  );
+  // An unquoted value holding a quote is removed whole.
+  assert.ok(!redactTelemetry(`x (${passKey}=ab"${secret})`).includes(secret));
+});
+
+test("CO-7 ordinary quoted keys, calls and stack frames are left alone", () => {
+  for (const line of [
+    'x {"name": "x", "count": 3}',
+    "x f(count=3) and a|b=c [state=ready] {code: 1}",
+    "x at run (auth.js:12:5)",
+    "x at [session-store.mjs:40]",
+    'x input[type="password"] is "hidden"',
+    `x "${tokenKey}": {"n": 1}`,
+    `x "${tokenKey}": ""`,
+  ]) {
+    assert.equal(redactTelemetry(line), line);
+  }
+});
+
+test("CO-7 the wrapped pair scan grows linearly with a repeated input", () => {
+  const units = [
+    "\\",
+    '"',
+    "'a",
+    '"a":',
+    `"${tokenKey}":`,
+    `"${tokenKey}":"`,
+    `\\"${tokenKey}\\": \\"x `,
+    `(${tokenKey}=`,
+    "(a=",
+    "|a:",
+    `{${tokenKey}: "`,
+    `"${tokenKey}"=a"`,
+    "%5Cu0026a%3D",
+    "?sig='",
+    "%20'",
+  ];
+  for (const unit of units) {
+    const small = `x ${unit.repeat(Math.ceil(50000 / unit.length))}`;
+    const large = `x ${unit.repeat(Math.ceil(400000 / unit.length))}`;
+    const ratio = bestTime(large) / (bestTime(small) + 2);
+    assert.ok(ratio < 24, `${JSON.stringify(unit)} grew ${ratio.toFixed(1)}x`);
+  }
+});
+
+test("CO-7 the extra scans do not take away the word a later rule needs", () => {
+  // The scheme word is all that marks the value after it. A URL cut at a space
+  // is redacted before that rule runs.
+  for (const prefix of ["#n=", "#a:b:", "#(x=1&n=", "#(", "#a|"]) {
+    const line = `x https://h.invalid/p${prefix}${tokenKey}=Bearer ${secret}`;
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked from ${prefix}: ${out}`);
+  }
+  // The same for a quoted or escaped-ampersand rule of ours.
+  for (const line of [
+    `x sig='authorization='${secret}'`,
+    `x sig='authorization: '${secret}'`,
+    `x https://h.invalid/p?q=1${amp}${tokenKey}=Bearer ${secret}`,
+    `x https://h.invalid/p?q=1${amp}code=Bearer ${secret}`,
+    `x https://h.invalid/p#a${amp}${tokenKey}=Bearer ${secret}`,
+    `x {"${tokenKey}":"[sig="${secret}"`,
+  ]) {
+    const out = redactTelemetry(line);
+    assert.ok(!out.includes(secret), `leaked from ${line}: ${out}`);
+  }
+});

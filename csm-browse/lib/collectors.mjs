@@ -97,7 +97,18 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     await client.send(`${d}.enable`, {}, sessionId);
   }
 
-  client.on("Runtime.consoleAPICalled", (params) => {
+  // A throw inside a CDP event handler would end the daemon: an event that
+  // cannot be recorded is counted as a dropped write instead.
+  const on = (event, handle) =>
+    client.on(event, (params) => {
+      try {
+        handle(params);
+      } catch {
+        droppedWrites += 1;
+      }
+    });
+
+  on("Runtime.consoleAPICalled", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "console",
@@ -109,7 +120,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     });
   });
 
-  client.on("Runtime.exceptionThrown", (params) => {
+  on("Runtime.exceptionThrown", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "exception",
@@ -117,7 +128,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     });
   });
 
-  client.on("Log.entryAdded", (params) => {
+  on("Log.entryAdded", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "log",
@@ -129,7 +140,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     });
   });
 
-  client.on("Network.requestWillBeSent", (params) => {
+  on("Network.requestWillBeSent", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "network",
@@ -142,7 +153,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     });
   });
 
-  client.on("Network.responseReceived", (params) => {
+  on("Network.responseReceived", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "network",
@@ -156,7 +167,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     });
   });
 
-  client.on("Network.loadingFinished", (params) => {
+  on("Network.loadingFinished", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "network",
@@ -168,7 +179,7 @@ export async function collectorsHook(client, sessionId, sessionDir) {
     });
   });
 
-  client.on("Network.loadingFailed", (params) => {
+  on("Network.loadingFailed", (params) => {
     enqueue({
       ts: new Date().toISOString(),
       type: "network",

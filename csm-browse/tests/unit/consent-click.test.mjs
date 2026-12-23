@@ -177,3 +177,20 @@ test("X-H-2 banners with absolutely placed parts are still accepted", () => {
   ];
   assert.equal(clicks("Accept all", banner(body)), true, "the banner text itself");
 });
+
+const shellAround =
+  (...inner) =>
+  (button) =>
+    new El("div", { class: "app has-cookie-banner", position: "fixed" }, [
+      words("Manage cookies in the footer"),
+      inner[0](button),
+    ]);
+
+test("X-H-2 static, relative and sticky popups in a marked shell are not clicked", () => {
+  for (const position of ["static", "relative", "sticky"]) {
+    for (const label of ["OK", "Yes", "Allow", "Continue"]) {
+      const popup = box({ position }, words("Delete your account?"));
+      assert.equal(clicks(label, shellAround(popup)), false, `${position} ${label}`);
+    }
+  }
+});

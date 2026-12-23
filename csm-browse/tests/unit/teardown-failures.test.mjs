@@ -110,3 +110,30 @@ for (const [name, layer] of [
     assert.equal(existsSync(dir), false);
   });
 }
+
+for (const [name, sid, layer, expected] of [
+  [
+    "the container dir cannot be removed",
+    "orphan-dir",
+    { execInContainer: down },
+    /removeContainerSession: spawn docker ENOENT/,
+  ],
+  ["the gate search fails", "orphan-gate", { hostPgrep: down }, /killGate: spawn docker ENOENT/],
+]) {
+  test(`FU-078 sweep reports an orphan chromium as failed when ${name}`, async () => {
+    setExecLayerForTests({
+      ...working,
+      pgrepMatch: async () => [
+        {
+          pid: 77,
+          cmd: `chromium --user-data-dir=/config/csm-browse/sessions/${sid}/ --remote-debugging-port=9224`,
+        },
+      ],
+      ...layer,
+    });
+    const result = await sweep({ containerName: "chromium-vnc", ip: "" });
+    assert.ok(!result.swept.some((e) => e.includes(sid)), result.swept.join());
+    const entry = result.failed.find((e) => e.includes(`sid=${sid}`));
+    assert.match(entry ?? "", expected, JSON.stringify(result.failed));
+  });
+}

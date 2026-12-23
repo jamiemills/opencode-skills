@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { chmod } from "node:fs/promises";
+import { chmod, readFile } from "node:fs/promises";
 
 import { join } from "node:path";
 import { test } from "node:test";
@@ -37,5 +37,29 @@ test("collector flush failures are counted in stats, not dropped silently", asyn
   } finally {
     await chmod(dir, 0o700).catch(() => {});
     await removeRoot(root);
+  }
+});
+
+test("FU-075 an event that cannot be redacted is one dropped write, not a crash", async () => {
+  const root2 = await freshSessionsRoot("csm-browse-throwing-");
+  const dir = join(root2, "throwing-events");
+  try {
+    const client = fakeClient();
+    const handle = await collectorsHook(client, "tab", dir);
+    const params = {
+      get exceptionDetails() {
+        throw new Error("unreadable");
+      },
+    };
+    assert.doesNotThrow(() => client.emit("Runtime.exceptionThrown", params));
+    assert.equal(handle.stats().droppedWrites, 1);
+    client.emit("Log.entryAdded", { entry: { source: "test", level: "info", text: "after" } });
+    await handle.drain();
+    const lines = (await readFile(join(dir, "events.jsonl"), "utf-8")).trim().split("\n");
+    assert.equal(lines.length, 1);
+    assert.equal(JSON.parse(lines[0]).payload.text, "after");
+    await handle.detach();
+  } finally {
+    await removeRoot(root2);
   }
 });
