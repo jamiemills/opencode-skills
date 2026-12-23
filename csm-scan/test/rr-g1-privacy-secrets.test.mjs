@@ -526,3 +526,200 @@ test("FU-050 Env Secret Assignment stays linear on repeated key words", () => {
     assertLinear(JSON.stringify(unit), make, (text) => re.test(text));
   }
 });
+
+// R-V3-1: a command-line rule takes one word as the password. When that word is
+// the label of another secret, the secret must not be left behind.
+const LABELS = [
+  "token: ",
+  "password: ",
+  "secret: ",
+  "session: ",
+  "api_key: ",
+  "token = ",
+  "password:\n  ",
+  "token:\r\n",
+  "token:\t",
+  "Authorization: Bearer ",
+];
+
+test("R-V3-1 a labelled secret after a --password line continuation is redacted", () => {
+  for (const option of ["--password \\\n  ", "--password=\\\n", "--password \\\r\n\t"]) {
+    for (const label of LABELS) {
+      for (const value of [FAKE, WORD]) {
+        for (const text of [
+          `tool ${option}${label}${value}`,
+          `tool ${option}${label}${value} -v`,
+        ]) {
+          assertGone(text, value);
+          assert.throws(() => assertArtifactRedacted(text), { code: "SENSITIVE_VALUE" });
+        }
+      }
+    }
+  }
+  assert.equal(
+    redactArtifactValue(`tool --password \\\n  token: ${FAKE} -v`),
+    "tool --password \\\n  [redacted] [redacted] -v",
+  );
+});
+
+test("R-V3-1 a label taken as an attached or quoted value does not expose its secret", () => {
+  for (const text of [
+    `mysqlsh -pAuthorization: Bearer ${FAKE}`,
+    `mysql -u r \\\n  -pAuthorization: Bearer ${FAKE}`,
+    `mysqlsh -p_token:'${FAKE}`,
+    `mysqlsh -p--password ${FAKE}`,
+    `Authorization: ApiKey MY_PASSWORD="${FAKE}"`,
+    `--password x_token:\n  auth_token =${FAKE}`,
+    `mysqlimport --password \\\n  secret: ${FAKE}, then run`,
+  ]) {
+    assertGone(text, FAKE);
+    assert.throws(() => assertArtifactRedacted(text), { code: "SENSITIVE_VALUE" }, text);
+  }
+});
+
+test("R-V3-1 tracing what was hidden stays linear on long hostile text", () => {
+  for (const unit of [
+    "--password \\\n token: ",
+    "mysqlsh -pAuthorization: Bearer ",
+    '"--password", "token:" ',
+    'Authorization: ApiKey MY_PASSWORD="',
+    "--password x1_token: ",
+  ]) {
+    // Lines of one length, so that only the number of lines grows.
+    const line = `${unit.repeat(Math.floor(2000 / unit.length))}\n`;
+    const make = (size) => line.repeat(Math.ceil(size / line.length));
+    assertLinear(JSON.stringify(unit), make, redactArtifactValue);
+  }
+});
+
+// R-V3-2: what SKILL.md says a lower-case password assignment leaves in clear.
+const named = (value) => ["my_password", "db_pwd", "app_secret"].map((n) => `${n}=${value}`);
+
+test("R-V3-2 the stated exceptions of a lower-case password assignment are kept", () => {
+  for (const value of [
+    "$OTHER",
+    "get_password()",
+    "form.password",
+    "form?.password",
+    "Vault::password",
+    "cfg->password",
+    "None",
+    "null",
+    "nil",
+    "true",
+    "false",
+    "undefined",
+    // Unquoted, with a comma, bracket or brace, or starting with `<`.
+    `ab,${FAKE}`,
+    `ab(${FAKE}`,
+    `ab)${FAKE}`,
+    `ab[${FAKE}`,
+    `ab]${FAKE}`,
+    `ab{${FAKE}`,
+    `ab}${FAKE}`,
+    `(${FAKE})`,
+    `[${FAKE}]`,
+    `{${FAKE}}`,
+    `${FAKE}{1}`,
+    `<${FAKE}`,
+    `=${FAKE}`,
+    `ab<${FAKE}`,
+    `ab>${FAKE}`,
+    // Quoted, starting with `$`, `<` or `{{`.
+    `"$${FAKE}"`,
+    `"<${FAKE}"`,
+    `"{{${FAKE}"`,
+    `'$${FAKE}'`,
+    // No closing quote.
+    `"${FAKE}`,
+  ])
+    for (const text of named(value)) assertKept(text);
+  // An unquoted value ends at these; what follows stays.
+  for (const end of [" ", ";", "&", "|", '"', "'", "`"]) {
+    const out = redactArtifactValue(`my_password=ab${end}${FAKE}`);
+    assert.equal(out, `my_password=[redacted]${end}${FAKE}`);
+  }
+  // Spaces around `=` need a quote; `:` is not an assignment here.
+  for (const text of [
+    `my_password = ${FAKE}`,
+    `my_password= ${FAKE}`,
+    `my_password: ${FAKE}`,
+    `my_password := "${FAKE}"`,
+  ])
+    assertKept(text);
+  // Upper-case `*_PWD` names.
+  for (const value of [
+    `$${FAKE}`,
+    `<${FAKE}`,
+    `{${FAKE}`,
+    `[${FAKE}`,
+    `($${FAKE})`,
+    `("${FAKE}")`,
+    `((${FAKE}))`,
+    `(keys[${FAKE}])`,
+    `(read(${FAKE}))`,
+    `(env.${FAKE})`,
+  ])
+    assertKept(`A_PWD=${value}`);
+});
+
+// R-V3-3: the shapes SKILL.md lists as still written in clear.
+test("R-V3-3 the listed credential shapes are still in clear", () => {
+  const at = "@";
+  for (const value of [
+    ["mysql", `-p${FAKE}`],
+    `["mysql","-p${FAKE}"]`,
+    { "--password": FAKE },
+    { password: FAKE },
+    `{"password": "${FAKE}"}`,
+    ...[
+      "--passwd",
+      "--pass",
+      "--pwd",
+      "--db-password",
+      "--token",
+      "--secret",
+      "--api-key",
+      "-password",
+      "--PASSWORD",
+    ].map((option) => `tool ${option} ${FAKE}`),
+    `tool --pass=${FAKE}`,
+    `tool --pwd=${FAKE}`,
+    ...[
+      "pwd",
+      "pass",
+      "DB_PASS",
+      "dbPassword",
+      "My_Password",
+      "my_passwd",
+      "my_api_key",
+      "secret_key",
+      "private_key",
+      "aws_secret_access_key",
+      "db_password_prod",
+    ].map((name) => `${name}=${FAKE}`),
+    `my_password: ${FAKE}`,
+    // Only the first word after a label is hidden.
+    `password => "${FAKE}"`,
+    `password: str = "${FAKE}"`,
+    `password: "horse ${FAKE}"`,
+    `Authorization: AWS4 ${FAKE}`,
+    `MY_PASSWORD = "${FAKE}"`,
+    `MY_PASSWORD: ${FAKE}`,
+    `Authorization: Digest ${FAKE}`,
+    `Authorization: ${FAKE}`,
+    `'Authorization' => 'Bearer ${FAKE}'`,
+    `${FAKE}${at}localhost`,
+    `${FAKE}${at}[192.0.2.1]`,
+    `${FAKE}${at}ex\u00e4mple.com`,
+    `${FAKE}%40example.com`,
+    `mysqld -p${FAKE}`,
+    `sshpass -p ${FAKE}`,
+    `curl -u admin:${FAKE} x`,
+    `redis-cli -a ${FAKE}`,
+    `<password>${FAKE}</password>`,
+  ]) {
+    const out = redactArtifactValue(value);
+    assert.ok(JSON.stringify(out).includes(FAKE), `hidden: ${JSON.stringify(value)}`);
+  }
+});
