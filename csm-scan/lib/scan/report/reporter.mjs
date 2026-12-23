@@ -1,23 +1,22 @@
 // Sanitized reporter and error boundary — T224.
 //
-// Owned by T224. Provides the privacy-safe diagnostic surface for the CLI and
-// the canonical pipeline: every line written to stdout/stderr passes the T206
-// privacy redaction policy before it reaches a sink, and errors are formatted
-// without raw paths, identities, or secret values.
+// Owned by T224. The diagnostic surface for the CLI and the canonical pipeline.
 //
-// Guarantees:
-//   - `sanitizeText` redacts absolute paths (POSIX/Windows/UNC), emails, URL
-//     credentials, secret assignments, private keys, owner handles, and known
-//     token shapes. The result is validated against the T206 `assertPrivacySafe`
-//     gate and any residual hazard is collapsed to `[redacted]`.
-//   - `createReporter` writes only sanitized lines; its `error` method is the
-//     only stderr surface and never echoes raw exception text.
-//   - `installSanitizedStdio` wraps `process.stdout.write` / `process.stderr.write`
-//     so even third-party writes (for example the survey banner) are sanitized
-//     before reaching a terminal or a captured pipe. It returns a restore
-//     function and is a no-op when the target streams are already guarded.
-//   - `formatError` renders a typed failure without a stack trace and without
-//     sensitive values.
+//   - `sanitizeText` applies the `REDACTIONS` patterns, then the T206
+//     `assertPrivacySafe` gate, and returns `[redacted]` for a result the gate
+//     rejects. Patterns can miss a value.
+//   - `createReporter` passes each line through `sanitize`; its `error` and
+//     `warning` methods write to stderr.
+//   - `installSanitizedStdio` wraps `process.stdout.write` and
+//     `process.stderr.write` with `sanitize`, so later calls to those two
+//     (for example the survey banner) pass through it. It returns a restore
+//     function.
+//   - `printCliError` in `scripts/scan.mjs` holds the stderr write saved before
+//     the guard and goes round it. It prints the argument, path and
+//     configuration errors and the `--verbose` notices, the trace path among
+//     them.
+//   - `formatError` gives the error name and the sanitized message, without the
+//     stack.
 //
 // ESM only. Zero npm deps. node: builtins only. The module never performs
 // filesystem, network, or child-process access itself.

@@ -11,6 +11,9 @@ import {
   redactArtifactValue,
 } from "../lib/scan/shared/privacy.mjs";
 import { SECRET_TOKEN_FAMILIES } from "../lib/scan/shared/token-families.mjs";
+import { analyzeCommitStyle } from "../lib/scan/deep/git.mjs";
+import { extractAssuranceArtifact } from "../lib/scan/deep/assurance/parsers.mjs";
+import { assertFindingsPrivacy } from "../lib/scan/pipeline/run.mjs";
 
 // Secret-shaped values are assembled at run time so none is committed.
 const PW = `hunter2${"pass"}`;
@@ -1024,7 +1027,7 @@ function falseExamples(text) {
 function undeclared(text) {
   const sentence = /^The definition is (.+)$/m.exec(text)?.[1];
   assert.ok(sentence, "no sentence names the code");
-  const names = [...sentence.matchAll(/`([A-Za-z_]+)`/g)].map((match) => match[1]);
+  const names = [...sentence.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`/g)].map((match) => match[1]);
   assert.ok(names.length > 1, "the sentence names no symbols");
   const source = read("../lib/scan/shared/privacy.mjs");
   return names.filter(
@@ -1100,4 +1103,140 @@ test("R4-S3 a false example or an unknown symbol is noticed", () => {
     "NO_SPANS",
   ]);
   assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `SEGMNT`."), ["SEGMNT"]);
+  assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `NO_SPANS2`."), [
+    "NO_SPANS2",
+  ]);
+});
+
+// R6: what the Privacy paragraph states, by the inputs it names.
+const stated = (sentence) =>
+  assert.ok(skill().includes(sentence), `SKILL.md no longer says: ${sentence}`);
+
+test("R6-S1 analyzeCommitStyle returns what SKILL.md states for three logs", () => {
+  const prefixed =
+    "Conventional-style prefixes dominate: 1 of 1 commits (feat 1); task-identified prefixes 0";
+  const plain = "No conventional-style or task-identified prefixes: 2 commits (plain 2)";
+  stated(
+    `For the log line \`1a2b3c4 feat: <word>\`, \`analyzeCommitStyle\` returns \`${prefixed}\``,
+  );
+  stated(`for two lines \`1a2b3c4 <word>\`, \`${plain}\`; for an empty log, \`unknown\``);
+  const random = seeded(20261223);
+  for (let draw = 0; draw < DRAWS; draw += 1) {
+    const { input } = expand("1a2b3c4 feat: <word>", random, draw);
+    assert.equal(analyzeCommitStyle([input]), prefixed, input);
+    const lines = [0, 1].map(() => expand("1a2b3c4 <word>", random, draw).input);
+    assert.equal(analyzeCommitStyle(lines), plain, lines.join());
+  }
+  assert.equal(analyzeCommitStyle([]), "unknown");
+});
+
+const LEGACY = [
+  "structure",
+  "stack",
+  "config",
+  "testing",
+  "conventions",
+  "git",
+  "architecture",
+  "documentation",
+  "security",
+  "operations",
+];
+const ENFORCED = [
+  "api",
+  "data",
+  "deployment",
+  "maintainability",
+  "governance",
+  "assurance",
+  "practices",
+];
+const gate = (dimension, text, extra = {}) =>
+  assertFindingsPrivacy({
+    repos: [{ deep: [{ dimension, findings: { note: text } }], ...extra }],
+    global: null,
+  });
+
+test("R6-S3 assertFindingsPrivacy rejects what SKILL.md says and no more for these inputs", () => {
+  stated("a legacy finding `password=<value>` passes it");
+  stated("not a repository's `overview` or `crossObservations`");
+  const random = seeded(20261223);
+  for (let draw = 0; draw < DRAWS; draw += 1) {
+    const { input } = expand("password=<value>", random, draw);
+    for (const dimension of LEGACY) assert.doesNotThrow(() => gate(dimension, input), input);
+  }
+  const path = ["", "home", "someone"].join("/");
+  const secret = expand("password=<value>", random, DRAWS).input;
+  for (const dimension of LEGACY) assert.throws(() => gate(dimension, path), /legacy scanner/);
+  for (const dimension of ENFORCED) assert.throws(() => gate(dimension, secret), /prohibited/);
+  assert.doesNotThrow(() =>
+    gate("git", "clean", {
+      overview: { name: path },
+      crossObservations: [{ description: `${secret} ${path}` }],
+    }),
+  );
+  assert.throws(() => assertFindingsPrivacy({ repos: [], global: { note: secret } }), /global/);
+});
+
+const sarifOf = (name, ruleId) => ({
+  version: "2.1.0",
+  runs: [{ tool: { driver: { name } }, results: [{ ruleId }] }],
+});
+const sbomOf = (component) => ({
+  bomFormat: "CycloneDX",
+  specVersion: "1.6",
+  components: [component],
+});
+const extract = (path, value) =>
+  extractAssuranceArtifact({ path, value, format: "json", text: JSON.stringify(value) });
+
+test("R6-S3 the four inputs SKILL.md names give PROJECTION_FAILED and no record", () => {
+  stated(
+    "for a document with the tool name `two words`, the rule id `two words`, the component name `two words` or the license expression `MIT OR Apache-2.0`",
+  );
+  for (const [path, value] of [
+    ["result.sarif", sarifOf("two words", "RULE-1")],
+    ["result.sarif", sarifOf("safe-tool", "two words")],
+    ["bom.cdx.json", sbomOf({ name: "two words" })],
+    ["bom.cdx.json", sbomOf({ name: "pkg", licenses: [{ expression: "MIT OR Apache-2.0" }] })],
+  ]) {
+    const result = extract(path, value);
+    assert.deepEqual(result.records, [], JSON.stringify(value));
+    assert.deepEqual(
+      result.diagnostics.map(({ reason }) => reason),
+      ["PROJECTION_FAILED"],
+    );
+  }
+  // The same documents without the named value give a record.
+  assert.ok(extract("result.sarif", sarifOf("safe-tool", "RULE-1")).records.length > 0);
+  assert.ok(extract("bom.cdx.json", sbomOf({ name: "pkg" })).records.length > 0);
+});
+
+test("R6-S2 the CLI bullet and the usage text point to the redaction section", () => {
+  const section = "What span redaction hides, and what it does not";
+  assert.ok(skill().includes(`\n### ${section}\n`), "the section is gone");
+  const bullet = skill()
+    .split("\n")
+    .find((line) => line.startsWith("- **Privacy** "));
+  assert.ok(bullet.includes(`[${section}](#`), bullet);
+  const cli = fileURLToPath(new URL("../scripts/scan.mjs", import.meta.url));
+  const help = spawnSync(process.execPath, [cli, "--help"], { encoding: "utf8" }).stdout;
+  assert.ok(help.replaceAll("\n", " ").includes(`see SKILL.md, section "${section}"`), help);
+  for (const text of [bullet, help]) assert.ok(text.includes("can miss a value"), text);
+});
+
+// A clear example asks only that the value stays readable. These name a path on
+// the host, so the whole input has to come back as it was.
+test("R6-A the clear examples that hold a host path are written as they are", () => {
+  const paths = exampleLists(skill())
+    .filter(({ kind }) => kind === "clear")
+    .flatMap(({ examples }) => examples)
+    .filter((example) => /(?:\/(?:home|Users|share|server)\/|\\Users\\)<word>/.test(example));
+  assert.equal(paths.length, 36);
+  const random = seeded(20261223);
+  for (const example of paths)
+    for (let draw = 0; draw < DRAWS; draw += 1) {
+      const { input } = expand(example, random, draw);
+      assert.equal(redactArtifactValue(input), input, example);
+    }
 });
