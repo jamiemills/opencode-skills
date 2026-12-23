@@ -2282,8 +2282,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/shared/privacy.mjs",
-        "sha256": "cc25877523ab51a442dd45f94ef2cf70ccf644e39ed3bc60d0af1e79aac58c94",
-        "bytes": 33767,
+        "sha256": "3a38460526ef773ff96d02d403c5db4e42fa04fcdd1565661b067193d8ec0a02",
+        "bytes": 34490,
         "mode": "0644"
       },
       {
