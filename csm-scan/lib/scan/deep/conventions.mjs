@@ -863,7 +863,7 @@ function estimateCommentDensity(repoPath, overview, files) {
 
   if (totalLines === 0) return null;
   const density = ((commentLines / totalLines) * 100).toFixed(1);
-  return `${density}% (${commentLines} comment lines / ${totalLines} total lines sampled)`;
+  return `${density}% (${commentLines} comment lines / ${totalLines} total lines)`;
 }
 
 // ---------------------------------------------------------------------------

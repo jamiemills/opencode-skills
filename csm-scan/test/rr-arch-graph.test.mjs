@@ -335,3 +335,35 @@ test("X-G1-1: a main.rs inside a library module does not stop super", async () =
   });
   assert.deepEqual(deps(graph, "src/cli/run.rs"), ["src/a.rs"]);
 });
+
+test("FU-071 crate:: in an auto-discovered binary resolves in that binary", async () => {
+  const graph = await graphOf("rr-rustautocrate", {
+    "Cargo.toml": '[package]\nname = "r"\n',
+    "src/lib.rs": "mod m;\nmod util;\n",
+    "src/util.rs": "",
+    "src/m.rs": "use crate::util::a;\n",
+    "src/bin/tool/main.rs": "mod util;\nuse crate::util::a;\nfn main() {}\n",
+    "src/bin/tool/util.rs": "",
+    "src/bin/tool/deep/x.rs": "use crate::util::a;\n",
+    "src/bin/one.rs": "use crate::util::a;\nfn main() {}\n",
+    "src/bin/two.rs": "use crate::shared::a;\nfn main() {}\n",
+    "src/bin/shared/mod.rs": "use crate::util::a;\n",
+  });
+  assert.deepEqual(deps(graph, "src/bin/tool/main.rs"), ["src/bin/tool/util.rs"]);
+  assert.deepEqual(deps(graph, "src/bin/tool/deep/x.rs"), ["src/bin/tool/util.rs"]);
+  assert.deepEqual(deps(graph, "src/bin/one.rs"), []);
+  assert.deepEqual(deps(graph, "src/bin/two.rs"), ["src/bin/shared/mod.rs"]);
+  assert.deepEqual(deps(graph, "src/bin/shared/mod.rs"), []);
+  assert.deepEqual(deps(graph, "src/m.rs"), ["src/util.rs"]);
+});
+
+test("FU-071: a src/bin directory that is a library module keeps the library root", async () => {
+  const graph = await graphOf("rr-rustbinlib", {
+    "Cargo.toml": '[package]\nname = "r"\n',
+    "src/lib.rs": "mod bin;\nmod util;\n",
+    "src/util.rs": "",
+    "src/bin/mod.rs": "mod x;\n",
+    "src/bin/x.rs": "use crate::util::a;\n",
+  });
+  assert.deepEqual(deps(graph, "src/bin/x.rs"), ["src/util.rs"]);
+});

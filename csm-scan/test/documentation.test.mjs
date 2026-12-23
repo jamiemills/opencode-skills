@@ -159,7 +159,7 @@ test("T111 cross-scanner: documentation commentRatio === conventions commentDens
     const cd = conv.findings.commentDensity;
     assert.ok(cd, "conventions should report a commentDensity string");
 
-    // conventions density format: "P% (C comment lines / T total lines sampled)"
+    // conventions density format: "P% (C comment lines / T total lines)"
     const m = cd.match(/^([\d.]+)% \((\d+) comment lines \/ (\d+) total/);
     assert.ok(m, `unexpected density format: ${cd}`);
     const expRatio = parseFloat(m[1]);

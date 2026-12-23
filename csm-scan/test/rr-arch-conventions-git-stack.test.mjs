@@ -1,7 +1,7 @@
 // Regression tests for G1-16 (git), G1-17 (conventions) and G1-21(b) (stack).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { withFixture } from "./harness.mjs";
 import { scan as scanConventions } from "../lib/scan/deep/conventions.mjs";
 import { analyzeCommitStyle, scan as scanGit } from "../lib/scan/deep/git.mjs";
@@ -244,4 +244,140 @@ test("G1-17: rustdoc above a long multi-line attribute still counts", async () =
   ].join("\n");
   const findings = await conventionsOf("rr-rustdoclong", { "src/lib.rs": src }, ["Rust"], ["rust"]);
   assert.match(findings.docstrings.coverage.Rust, /\(1\/1 items/);
+});
+
+// Scans one repository in a child process: a super-linear regular expression
+// blocks the event loop, so only killing the process can bound a regression.
+// The timeout is a hang guard, not the measure of linearity.
+function childScan(module, dir, overview) {
+  const script = [
+    `const { scan } = await import(${JSON.stringify(new URL(`../lib/scan/deep/${module}.mjs`, import.meta.url).href)});`,
+    "const [dir, overview] = JSON.parse(process.argv[1]);",
+    "const start = performance.now();",
+    "const { findings } = await scan(dir, overview);",
+    "process.stdout.write(JSON.stringify({ ms: performance.now() - start, findings }));",
+  ].join("\n");
+  const child = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script, JSON.stringify([dir, overview])],
+    { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 },
+  );
+  assert.equal(child.status, 0, `${module} scan did not finish: ${child.signal || child.stderr}`);
+  return JSON.parse(child.stdout);
+}
+
+// Scans `build(n)` at a quarter of the full size and at the full size. Linear
+// work grows about 4 times between them and quadratic work about 16 times.
+// Times under 200ms are mostly noise, so they count as 200ms.
+async function assertLinearScan(module, name, build, overview) {
+  const measure = (size) => {
+    const files = build(size);
+    return withFixture(name, files, async (dir) =>
+      childScan(module, dir, { ...overview, files: Object.keys(files).toSorted() }),
+    );
+  };
+  const small = await measure(50000);
+  const large = await measure(200000);
+  assert.ok(
+    large.ms < 10 * Math.max(small.ms, 200),
+    `${module} scan of ${name} grew from ${Math.round(small.ms)}ms to ${Math.round(large.ms)}ms`,
+  );
+  return large.findings;
+}
+
+// Long space runs and unclosed brackets, in shapes that reach other patterns.
+const spaceRuns = (n) => ({
+  "setup.cfg": `[mypy]\nstrict = a${" ".repeat(n)}b\n`,
+  ".editorconfig": "[\n".repeat(n / 2),
+  "a.sh": "x\n",
+});
+
+// Every blank run ends in a line the searched pattern does not match: a run
+// that ends in a match is consumed by the first attempt, however written.
+// A dotted key declares the mypy section to the TOML parser but not to the
+// header pattern, so the strictness lookup searches the whole file.
+const blankConfigs = (n) => {
+  const blank = "\n".repeat(n);
+  return {
+    "pyproject.toml": `[tool]\nmypy.pretty = true\n[tool.ruff]\n${blank}y = 1\n`,
+    "setup.cfg": `${blank}x = 1\n`,
+    ".editorconfig": `${blank}x = 1\n`,
+    ".github/workflows/a.yml": `on: push\n${blank}x: 1\n`,
+    "a.sh": "x\n",
+  };
+};
+
+const blankAudit = (n) => ({
+  "pyproject.toml": `[project]\nname = "x"\n${"\n".repeat(n)}x = 1\n`,
+  ".gitleaks.toml": `[allowlist]\n${"paths = [\n".repeat(n / 2)}`,
+});
+
+const hostileImports = (n) => ({
+  "pyproject.toml": '[project]\nname = "x"\n',
+  "pkg/__init__.py": "",
+  "pkg/a.py": "'\\".repeat(n / 2),
+  "pkg/b.py": '"\\'.repeat(n / 2),
+  "pkg/c.py": `import${" ".repeat(n)}a!\n`,
+  "pkg/d.py": `x = 1${" ".repeat(n)}y\n`,
+  // Quoted parens and '#' neither open a group nor start a comment, and an
+  // unclosed quote leaves the rest of its line as code.
+  "pkg/m.py": `S = "(#"; T = '\\')'\nfrom pkg import (  # )\n    a,\n    b,\n)\n`,
+  "pkg/n.py": "x = f( '\n)\nfrom pkg import (\n    c,\n    d,\n)\n",
+  "pkg/e.py": `from ${".".repeat(n)} import\n`,
+  "pkg/g.py": `from pkg import b${" ".repeat(n)}c\n`,
+  "pkg/h.py": `from pkg import${" ".repeat(n)}b\u2028c\n`,
+  "pkg/i.py": `from . import${" ".repeat(n)}b\u2028c\n`,
+  "pkg/f.py": `${"\u2028".repeat(n)}x\n`,
+  "tool.sh": `. ./lib.sh\n${"\n".repeat(n)}x\n`,
+  "lib.sh": "\n",
+});
+
+test("FU-056 blank runs and unclosed quotes are linear", async () => {
+  const python = {
+    languages: ["Python"],
+    ecosystems: { primary: "python", all: ["python", "shell"] },
+  };
+
+  await assertLinearScan("config", "rr-runconfig", spaceRuns, python);
+
+  const config = JSON.stringify(
+    await assertLinearScan("config", "rr-blankconfig", blankConfigs, python),
+  );
+  for (const name of ["ruff", "mypy"]) assert.ok(config.includes(`"${name}"`), name);
+
+  const security = await assertLinearScan("security", "rr-blanksecurity", blankAudit, python);
+  assert.ok(!JSON.stringify(security).includes("bandit config"));
+
+  // An indented header after blank lines is still found.
+  const headers = {
+    "pyproject.toml": `[project]\nname = "x"\n\n\n  [tool.bandit]\n`,
+    ".editorconfig": "root = true\n\n\n  [*.sh]\n",
+    "a.sh": "x\n",
+  };
+  await withFixture("rr-headers", headers, async (dir) => {
+    const overview = { ...python, files: Object.keys(headers).toSorted() };
+    const found = (module) => JSON.stringify(childScan(module, dir, overview).findings);
+    assert.ok(found("security").includes("bandit config"));
+    assert.ok(found("config").includes('"shfmt"'));
+  });
+
+  const { importGraph } = await assertLinearScan(
+    "architecture",
+    "rr-quotes",
+    hostileImports,
+    python,
+  );
+  assert.deepEqual(importGraph.graph["pkg/m.py"].toSorted(), ["pkg/a.py", "pkg/b.py"]);
+  assert.deepEqual(importGraph.graph["pkg/n.py"].toSorted(), ["pkg/c.py", "pkg/d.py"]);
+  assert.deepEqual(importGraph.graph["tool.sh"], ["lib.sh"]);
+});
+
+test("FU-063 comment density does not claim sampling", async () => {
+  const findings = await conventionsOf(
+    "rr-density",
+    { "a.js": "// x\nlet a;\n" },
+    ["JavaScript"],
+    ["javascript"],
+  );
+  assert.match(findings.commentDensity, /total lines\)$/);
 });

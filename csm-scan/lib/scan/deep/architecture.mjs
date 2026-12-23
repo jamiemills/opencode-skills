@@ -423,17 +423,60 @@ function splitNames(spec) {
     .map((s) =>
       s
         .trim()
-        .replace(/\s+as\s+.*$/i, "")
+        // The lookbehind starts the match only at the head of a space run.
+        .replace(/(?<!\s)\s+as\s+[\s\S]*$/i, "")
         .trim(),
     )
     .filter(Boolean);
 }
 
+// Cut at the first `marker` after the last CR or U+2028/U+2029, as the pattern
+// `marker.*$` does, without rescanning from every marker on the line.
+function cutFrom(line, marker) {
+  const lastBreak = Math.max(...["\r", "\u2028", "\u2029"].map((c) => line.lastIndexOf(c)));
+  const at = line.indexOf(marker, lastBreak + 1);
+  return at < 0 ? line : line.slice(0, at);
+}
+
 function stripComment(line) {
-  return line
-    .replace(/#.*$/, "")
-    .replace(/\/\/.*$/, "")
-    .replace(/\s+$/, "");
+  return cutFrom(cutFrom(line, "#"), "//").trimEnd();
+}
+
+// Index of the quote closing the one at `open`, or -1.
+function closingQuote(line, open) {
+  for (let i = open + 1; i < line.length; i++) {
+    if (line[i] === "\\") i++;
+    else if (line[i] === line[open]) return i;
+  }
+  return -1;
+}
+
+// One pass over a physical line: `text` is the line without its comment, `code`
+// is `text` without its string literals. An unclosed quote is ordinary text.
+// Once one quote character has no closing partner no later one can have, so
+// that search runs at most once per character.
+function splitPythonLine(line) {
+  const unclosed = new Set();
+  let code = "";
+  let copied = 0;
+  let end = line.length;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "#") {
+      end = i;
+      break;
+    }
+    if ((ch !== "'" && ch !== '"') || unclosed.has(ch)) continue;
+    const close = closingQuote(line, i);
+    if (close < 0) {
+      unclosed.add(ch);
+      continue;
+    }
+    code += line.slice(copied, i);
+    copied = close + 1;
+    i = close;
+  }
+  return { text: line.slice(0, end), code: code + line.slice(copied, end) };
 }
 
 // Collapse physical lines inside unbalanced `(...)` so multi-line parenthesized
@@ -447,13 +490,12 @@ function joinParenLines(content) {
   for (const physicalLine of physical) {
     // Comments are removed line by line: once lines are joined, a `#` would
     // otherwise swallow every name that follows it.
-    const raw = physicalLine.replace(/('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|#.*$/g, "$1");
-    const noStr = raw.replace(/(?:#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")/g, "");
-    for (const ch of noStr) {
+    const { text, code } = splitPythonLine(physicalLine);
+    for (const ch of code) {
       if (ch === "(") depth++;
       else if (ch === ")") depth = Math.max(0, depth - 1);
     }
-    buf = buf ? `${buf} ${raw}` : raw;
+    buf = buf ? `${buf} ${text}` : text;
     if (depth <= 0) {
       out.push(buf);
       buf = "";
@@ -696,10 +738,35 @@ function rustModuleBaseDir(file, crateRoots) {
   return stem ? (dir ? `${dir}/${stem}` : stem) : dir;
 }
 
+// The directory of the auto-discovered binary crate holding `file`:
+// src/bin/<name>/ when that has a main.rs, else src/bin (a binary `<name>.rs`,
+// or a module shared between them). Null outside src/bin, or when the
+// directory is a module of an outer crate.
+function rustAutoBinDir(file, repoPath) {
+  const match = /^((?:.*\/)?src\/bin)\/(?:([^/]+)\/)?/.exec(toPosix(file));
+  if (!match) return null;
+  const [, bin, name] = match;
+  const has = (path) => existsSync(join(repoPath, path));
+  const isModule = (dir) => has(join(dir, "mod.rs")) || has(`${dir}.rs`);
+  if (isModule(bin)) return null;
+  const own = name && `${bin}/${name}`;
+  return own && has(join(own, "main.rs")) && !isModule(own) ? own : bin;
+}
+
+// The directory `crate::` paths in `file` start from: the deeper of its declared
+// crate root's and its auto-discovered binary's. Null when neither is known.
+function rustCrateDirFor(file, crateRoots, repoPath) {
+  const root = rustCrateRootFor(file, crateRoots);
+  const declared = root && dirnameOf(root);
+  const auto = rustAutoBinDir(file, repoPath);
+  if (auto === null || (declared !== null && declared.length > auto.length)) return declared;
+  return auto;
+}
+
 function resolveRustCrate(segs, file, crateRoots, repoPath) {
-  const crateRoot = rustCrateRootFor(file, crateRoots);
-  if (!crateRoot) return [];
-  const rootAbs = join(repoPath, dirnameOf(crateRoot));
+  const crateDir = rustCrateDirFor(file, crateRoots, repoPath);
+  if (crateDir === null) return [];
+  const rootAbs = join(repoPath, crateDir);
   for (let i = segs.length; i >= 1; i--) {
     const sub = segs.slice(0, i).join("/");
     const f1 = join(rootAbs, sub) + ".rs";
@@ -948,13 +1015,15 @@ function parseImports(filePath, ecosystem, ctx) {
   };
 
   if (ecosystem === "python") {
-    const absRe = desc.importSyntax.absolute;
-    const relRe = desc.importSyntax.relative;
+    // Each logical line is matched from its start only: under the descriptor's
+    // m flag, `^\s*` rescans a run of U+2028 from every position in it.
+    const absRe = new RegExp(desc.importSyntax.absolute.source);
+    const relRe = new RegExp(desc.importSyntax.relative.source);
     for (const raw of joinParenLines(content)) {
       const line = stripComment(raw);
       if (!line.trim()) continue;
       if (relRe.test(line)) {
-        const m = line.match(/^\s*from\s+(\.+)([\w.]*)\s+import\s+(.+)$/);
+        const m = line.match(/^\s*from\s+(\.+)(?!\.)([\w.]*)\s+import\s+(?!\s)(.+)$/);
         if (m) {
           const names = splitNames(m[3].replace(/[()]/g, ""));
           for (const t of resolvePythonRelative(
@@ -969,7 +1038,7 @@ function parseImports(filePath, ecosystem, ctx) {
         continue;
       }
       if (absRe.test(line)) {
-        let m = line.match(/^\s*from\s+([\w.]+)\s+import\s+(.+)$/);
+        let m = line.match(/^\s*from\s+([\w.]+)\s+import\s+(?!\s)(.+)$/);
         if (m) {
           const names = splitNames(m[2].replace(/[()]/g, ""));
           for (const t of resolvePythonAbsolute(
@@ -982,7 +1051,7 @@ function parseImports(filePath, ecosystem, ctx) {
             if (t !== filePath) add(t, "from-import");
           continue;
         }
-        m = line.match(/^\s*import\s+([\w.,\s]+)$/);
+        m = line.match(/^\s*import\s+(?!\s)([\w.,\s]+)$/);
         if (m) {
           for (const mod of splitNames(m[1])) {
             for (const t of resolvePythonAbsolute(mod, [], ctx.topPackages, ctx.repoPath))
@@ -1045,7 +1114,8 @@ function parseImports(filePath, ecosystem, ctx) {
       if (root) add(root, "use-bare");
     }
   } else if (ecosystem === "shell") {
-    const re = new RegExp(desc.importSyntax.source.source, "gm");
+    // The descriptor's `source` pattern, anchored on indentation only.
+    const re = /^[^\S\r\n\u2028\u2029]*(?:source|\.)\s+([\w./-]+)/gm;
     let m;
     while ((m = re.exec(content)))
       add(resolveShellRelative(filePath, m[1], ctx.repoPath), "source");
