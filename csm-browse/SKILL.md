@@ -128,20 +128,43 @@ Before `screenshot` and `screencast-start`, known consent frameworks are removed
 
 An unrecognized verb prints `Unknown verb: <verb> — see SKILL.md verb table` to stderr and exits non-zero, so the verb table above is the authoritative reference for valid verbs.
 
-### What redaction does not catch
+### What redaction hides, and what it does not
 
-Redaction covers captured events (`events.jsonl`, read by `console` and `network`) and `daemon.log`. `text`, `html` and `eval` print page content as it is. Redaction matches known names and shapes, so treat redacted output as still sensitive. Among the shapes written in clear (`V` is the secret):
+Redaction covers captured console, exception and log events, network URLs (`events.jsonl`, read by `console` and `network`) and `daemon.log`, which is redacted one line at a time. `text`, `html` and `eval` print page content as it is. Treat redacted output as still sensitive.
 
-- Names it does not know. It looks for `pass`, `token`, `secret`, `api_key` (also `apikey`, `api-key`), `auth`, `cookie`, `credential` and `session`, so `pwd=V`, `private_key=V` and `pin=V` stay. `code`, `key`, `sig`, `signature`, `mac`, `jwt`, `sid` and `state` count only as URL query or fragment parameters (`sig` and `signature` also before a quoted value).
-- A known name written another way in text: `--token=V`, `-token=V`, `@token=V`, `$token=V`, `_token=V`, `a+token=V`, `a/token=V`, `a.b.token=V` (one dot, as in `cfg.token=V`, is hidden), `**password**: V`, `cfg["token"]="V"`, `["token"]="V"`.
-- In JSON inside other text, keys such as `"$token"`, `"@token"`, `"a/token"` or `"my token"`, and HTML-entity (`&quot;`, `&#39;`), `\u0022` or curly quotes around key and value.
+A **known name** is a name that contains `pass`, `token`, `secret`, `api_key`, `apikey`, `api-key`, `auth`, `cookie`, `credential` or `session`, in any case. A **URL name** is exactly `code`, `key`, `sig`, `signature`, `x-amz-signature`, `x-goog-signature`, `mac`, `jwt`, `sid` or `state`, in any case. Redaction hides these (`V` is the secret). Each holds for text with no other credential word in front of it; see the note after the list.
+
+- In event data (objects): a string under a key that is a known name; the `value` beside a `name` that is a known name; and the second item of a two-item array whose first is `authorization`, `proxy-authorization`, `cookie` or `set-cookie`. A string that is valid JSON as a whole (an object or array) is read as objects.
+- In text, `name=V` or `name: V` with a known name, at the start or after a space, `&`, `#`, `;`, `,` or `?`. The name starts with a letter, holds letters, digits, `_` and `-`, and may hold one `.` or `:`. A quoted value is hidden to the next quote of the same kind. An unquoted value is hidden up to the first space, `&`, `#`, `;`, `,` or `?`.
+- The same pair straight after `(`, `[`, `{` or `|`. Here an unquoted value also ends at `)`, `]`, `}` or `|`, and a quoted one at the end of its line. A dotted name with a line number, as in `(auth.js:12)`, is left, and so is an unquoted value that starts with `[` or `{`.
+- A quoted known name of letters, digits, `_`, `.`, `:` and `-`, then `:` or `=`, as in JSON inside other text (`"token": "V"`). The value is one quoted string on one line, or one unquoted word of letters and digits.
+- After `authorization:` or `proxy-authorization:` (or `=`): the rest of the line. A quoted value, or a quoted header, is hidden up to its closing quote.
+- After `cookie:` or `set-cookie:` followed by `name=value`: the rest of the line, up to a quote.
+- After the word `Bearer` or `Basic`: a value of 8 or more letters, digits or `._~+/-`, when it holds a digit, one of `_~+/`, a capital after a small letter, or a dot before a letter.
+- In prose, after `token`, `password`, `secret` or `api key` (also with `is` or `was`) and a space: a value of 16 or more letters, digits or `._~+/=-` that holds a digit in its first 256 characters.
+- A quoted value after `sig` or `signature` and `=` or `:`.
+- In an `http`, `https`, `ws`, `wss` or `ftp` URL that parses, alone or inside text, and in a `scheme://` URL that is the whole string: the user name and password, and the value of a query or fragment parameter with a known name or a URL name. Inside text, a URL ends at a space, a quote, `<` or `>`.
+- A value after `?`, `&` or `#` and a URL name with `=`, up to a space, quote or separator.
+
+Note: the rules run one after another. Earlier text that holds a known name, `Bearer`, `Basic`, `sig` or a URL can make a later rule miss its value, and then `V` is written. For example: `token: password: V`, `token: {"token": "V"}` and `basic password=V`.
+
+Everything else is written in clear. For example:
+
+- The rest of an unquoted value: `password: correct V`, `password=ab;V`, or after `&`, `,`, `#` or `?`.
+- Other names: `pwd=V`, `private_key=V`, `pin=V`, `otp=V`, and in prose `code=V` or `sig=V`.
+- A known name written another way: `--token=V`, `-token=V`, `@token=V`, `$token=V`, `_token=V`, `a+token=V`, `a/token=V`, `a.b.token=V`, `**password**: V`, `*token*: V`, a name in backticks, `cfg["token"]="V"`, `["token"]="V"`.
+- A pair straight after a quote, a backtick or `>`: `"token=V"`, `>token=V`.
+- In JSON inside other text: keys such as `"$token"`, `"@token"`, `"a/token"` or `"my token"`, and HTML-entity (`&quot;`, `&#39;`), `\u0022` or curly quotes.
 - `token -> V` and `token => V`.
-- In prose with no `:` or `=`, only a value of 16 or more token characters holding a digit is hidden, after `token`, `password`, `secret` or `api key`. A shorter or digit-less value stays, as does a quoted, bracketed or next-line one (`token "V"`, `password is 'V'`, `token (V)`) and one after another word (`credential V`, `secret key V`).
-- `;sig=V`, and the same after `\x26`, `&#38;` or `&#x26;`, for any of the URL-only names above.
-- The second line of a quoted value, when its key is quoted or the pair follows a bracket: `{"password": "ab<newline>V"}` or `(password="ab<newline>V")` inside other text.
-- A password in the userinfo of a URL inside other text, unless its scheme is `http`, `https`, `ws`, `wss` or `ftp`: `postgres://u:V@host`. A `jdbc:` URL keeps it even on its own.
+- Markup: `<token>V</token>`, `<input name="token" value="V">`.
+- A value in a URL path: `https://host/token/V`.
+- A value with no name beside it, such as a bare JWT or an `sk-` key. No token is hidden by its shape alone.
+- Prose with a short or digit-less value, or `token "V"`, `password is 'V'`, `token (V)`, a value on the next line after `token`, `credential V`, `secret key V`.
+- `;sig=V`, and the same after `\x26`, `&#38;` or `&#x26;`, for the other URL names too.
+- The second line of a quoted value: `{"password": "ab<newline>V"}` or `(password="ab<newline>V")` inside other text.
+- A URL password in other schemes inside other text (`postgres://u:V@host`), and in a `jdbc:` URL even on its own.
 - A credential inside an encoded nested URL: `?next=%2Fcb%3Ftoken%3DV`.
-- Values that are not a plain string under a credential name: `"token": ["V"]`, `"token": {"v": "V"}`, a number; and a value logged as a separate `console` argument from its name.
+- In event data: `"token": ["V"]`, `"token": {"v": "V"}`, a number under a known name (inside other text the number is hidden), `["token", "V"]`, `{"key": "token", "value": "V"}`, a pair used as an object key, and a value logged as a separate `console` argument from its name.
 
 ## Login composition example
 

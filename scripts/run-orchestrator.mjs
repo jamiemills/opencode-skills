@@ -899,6 +899,17 @@ const MAX_CONSOLE_MESSAGE = 500;
 // first leaves alone. The run loop redacts an approach run's text before it gets
 // here, but a plan run's failure comes straight from the agent session, so this
 // is then the only layer. Exported so that a test can prove it on its own.
+// Hidden here: tokens known by shape (`Bearer ...`, `sk-...`, GitHub, GitLab,
+// npm, Slack, AWS key id, Google key, JWT, private key block); a URL password
+// after a user name (no `/`, at most 512 characters); the value after password,
+// passphrase or api_key with `=` or `:`, after `pass=`, after `authorization:
+// Basic`, and after a `--token`, `--secret`, `--password` or `--api-key` flag
+// (up to 8 spaces away); an unquoted value after token, secret, passwd,
+// credential or authorization with `=` or `:`, when no letter, digit or `_` is
+// just before the name. A value may be hidden only up to its first space, comma,
+// quote or other separator, or its 4,096th character. Everything else is
+// printed, for example `access_token=V`, `GITHUB_TOKEN=V`, `client_secret: V`,
+// `pwd=V`, `token="V"` and the V in `secret: ab V`.
 export function consoleLine(text) {
   const flat = text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
   const line = redactSecretValues(redactTraceValue(flat));

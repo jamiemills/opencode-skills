@@ -93,9 +93,17 @@ require that command.
 The completion-evidence check fails closed on a command it cannot recognise,
 such as a subshell, a variable used as the program, or an unlisted program named
 beside a listed one with no option or "run" wording to mark it as a command.
-It always recognises a quoted command whose program is in its `PROGRAMS` list or
-is a script path that starts `./`, `scripts/` or `bin/`, or ends `.sh` or `.bash`;
-write the signal with one of those.
+It recognises a quoted command when the first word, not counting `!` and
+`NAME=value` words, is a program in its `PROGRAMS` list, or a script path that
+starts `./`, `scripts/` or `bin/`, or ends `.sh` or `.bash`. It splits words at
+spaces and does not read shell quoting, so a leading assignment with a quoted
+space (`FOO="a b" make t`) can hide the program. A subshell (`(make t)`), a
+quoted program name (`"make" t`) or punctuation stuck to the program
+(`make; echo ok`) also does not meet that rule, and neither does a path or a
+wrapper before a listed program (`/usr/bin/make t`, `env make t`); the check may
+refuse these. Write each command in its own pair of backticks, start it with the
+program or script path, keep spaces out of leading assignments, and put no
+backtick inside it.
 
 ### Deterministic loop guard (the fallback)
 

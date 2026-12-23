@@ -618,6 +618,13 @@ test("CO-9: the driver's own console line is on one line, redacted, then cut", (
   assert.ok(!line.includes(value), "the fake value is not printed");
   assert.equal(line.length, 503, "500 characters and the cut marker");
   assert.ok(line.endsWith("x..."));
+  // Each redactor hides one of these that the other leaves, so removing either
+  // one fails here: the URL password by the first, the `token=` pair by the second.
+  const name = ["to", "ken"].join("");
+  assert.equal(
+    driver.consoleLine(`${name}=${value} at https://user:${value}@example.test/x`),
+    "[redacted] at https://user:[REDACTED]@example.test/x",
+  );
   // A value that the cut would split is redacted first, so no part of it is left.
   const late = driver.consoleLine(`${"y".repeat(490)} ${word}: ${value}`);
   assert.ok(!late.includes(value.slice(0, 6)), late.slice(480));
