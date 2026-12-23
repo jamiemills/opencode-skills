@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRollbackController } from "../../lib/rollout/rollback.mjs";
 import {
   createRolloutStack,
   healthyMetrics,
@@ -245,4 +246,48 @@ test("rollback: an active bad version restores the version it replaced, not the 
   const record = rollback.execute(status.canaryId, "bad");
   assert.equal(record.lastKnownGoodVersionId, v1.versionId);
   assert.equal(versionRegistry.getActiveVersionId(), v1.versionId);
+});
+
+test("rollback: restores the most recently active known-good version, not the last registered (FU-023)", () => {
+  const { versionRegistry, canary, rollback } = createRolloutStack();
+  const a = versionRegistry.register({ v: "a" });
+  const b = versionRegistry.register({ v: "b" });
+  const x = versionRegistry.register({ v: "x" });
+  versionRegistry.markKnownGood(a.versionId);
+  versionRegistry.markKnownGood(b.versionId);
+  versionRegistry.activate(b.versionId);
+  versionRegistry.activate(a.versionId);
+  versionRegistry.activate(x.versionId);
+  const status = canary.start({ v: "bad" });
+  versionRegistry.activate(status.configVersion);
+  triggerStop(canary);
+  const record = rollback.execute(status.canaryId, "bad");
+  assert.equal(record.activeVersionIdAfter, a.versionId);
+  assert.equal(record.lastKnownGoodVersionId, a.versionId);
+  assert.equal(versionRegistry.getActiveVersionId(), a.versionId);
+  assert.equal(versionRegistry.getLastKnownGood().versionId, b.versionId);
+});
+
+test("rollback: falls back to the last known good when no known-good version was ever active (FU-023)", () => {
+  const { versionRegistry, canary, rollback } = createRolloutStack();
+  const good = versionRegistry.register({ v: "good" });
+  versionRegistry.markKnownGood(good.versionId);
+  const status = canary.start({ v: "bad" });
+  versionRegistry.activate(status.configVersion);
+  assert.equal(versionRegistry.getMostRecentlyActiveKnownGood(), null);
+  triggerStop(canary);
+  const record = rollback.execute(status.canaryId, "bad");
+  assert.equal(record.activeVersionIdAfter, good.versionId);
+});
+
+test("rollback: a registry lacking a method the controller calls is refused at construction (CO-19)", () => {
+  const { versionRegistry, canary } = createRolloutStack();
+  const good = seedActiveGoodVersion(versionRegistry);
+  const { getMostRecentlyActiveKnownGood: _omitted, ...partial } = versionRegistry;
+  assert.throws(
+    () => createRollbackController({ canary, versionRegistry: partial }),
+    (error) =>
+      error.code === "invalid-options" && error.message.includes("getMostRecentlyActiveKnownGood"),
+  );
+  assert.equal(versionRegistry.get(good.versionId).state, "active");
 });
