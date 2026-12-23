@@ -3,6 +3,8 @@
 // T018: child processes inherit the host environment; scrub credential-shaped
 // keys so a compromised worker cannot read deployment secrets. Kept in the
 // packaged `lib/` tree so it has a closed payload import graph.
+// scrubChildEnv and the patterns below are the definition of what is dropped;
+// examples are in docs/dynamic-worker-runtime.md.
 // Matched against the name, ignoring case. A "segment" is a run of letters and
 // digits between other characters, so GIT_AUTHOR_NAME does not match "auth".
 const SENSITIVE_ENV_PATTERNS = Object.freeze([
@@ -40,8 +42,7 @@ const BENIGN_ENV_NAMES = new Set(["PWD", "OLDPWD"]);
 // "://" before it started, so no character is scanned twice.
 const URL_USERINFO = /[a-z0-9+.-]:\/\/[^/?#@\s]+@/i;
 // The start of a password containing "/", "?" or "#". Digits followed by one of
-// those are a port, so that "host:4873/@scope" stays; a password of that shape
-// stays too.
+// those are read as a port, so that "host:4873/@scope" stays.
 const URL_PASSWORD_START = /[a-z0-9+.-]:\/\/[^/?#@\s:]*:(?!\d{1,5}(?:[/?#]|$))/i;
 
 // Whether an "@" follows such a start with no whitespace between. Only the first

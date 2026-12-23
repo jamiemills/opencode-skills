@@ -173,10 +173,10 @@ before they reach the file. The telemetry redactor does not cover
 `pass`/`passphrase` keys, password assignments inside strings (worker events
 excepted, for `password=` and `passwd=`) or `Authorization: Basic` values, so
 keep them out of payloads. The orchestrator's trace redactor
-(`redactTraceValue`) redacts all three. It also redacts, inside strings, an
-unquoted password or api_key value written after a colon and the value that
-follows a `--token` flag. The decision artifact writer redacts the
-keys and the Basic values. Telemetry failures never break a run. Rotate or prune
+(`redactTraceValue`) has its own key and string rules. Inside a string it hides
+`password: <value>`, for example, and leaves `token: <value>`; more examples are
+in [What the redactors replace](dynamic-worker-runtime.md#what-the-redactors-replace).
+The decision artifact writer redacts the keys and the Basic values. Telemetry failures never break a run. Rotate or prune
 old `*.jsonl` files on a schedule — the transport appends durably but does not rotate.
 
 ## Git checkpoint and rollback

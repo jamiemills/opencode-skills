@@ -683,3 +683,75 @@ test("CO-9: the crash line is printed on one line, redacted and truncated", asyn
     assert.ok(!(result.stdout + result.stderr).includes(value), "the fake value is not printed");
   });
 });
+
+// Built at run time so that no secret-shaped literal is committed.
+const co29Value = ["fake", "value", "c29"].join("-");
+const co29Text = `${["pass", "word"].join("")}: ${co29Value}`;
+
+test("CO-29: the final error line is redacted and on one line", async () => {
+  await withSandbox(async (dir) => {
+    await writeFile(join(dir, "approach.json"), JSON.stringify(scanApproach("run-rr-co29-load")));
+    await writeFile(
+      join(dir, "host.mjs"),
+      `export default () => { throw new Error(${JSON.stringify(`no host, ${co29Text}\nsecond line`)}); };\n`,
+    );
+    const args = ["--approach", "approach.json", "--host", "host.mjs", "--allow-host-dispatch"];
+    const result = await runDriver(dir, args);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /^no host, .*\[REDACTED\] second line$/im);
+    assert.ok(
+      !(result.stdout + result.stderr).includes(co29Value),
+      "the fake value is not printed",
+    );
+  });
+});
+
+test("CO-29: the printed reason is redacted", async () => {
+  await withSandbox(async (dir) => {
+    await writeFile(join(dir, "approach.json"), JSON.stringify(scanApproach("run-rr-co29-code")));
+    await writeFile(
+      join(dir, "host.mjs"),
+      `export default () => ({ async invokeSiblingSkill() {
+  return { status: "failed", failure: { class: "child", code: ${JSON.stringify(co29Text)}, message: "tests failed" } };
+} });\n`,
+    );
+    const args = ["--approach", "approach.json", "--host", "host.mjs", "--allow-host-dispatch"];
+    const result = await runDriver(dir, [...args, "--quiet-progress"]);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /^reason: \[REDACTED\]$/im, result.stdout);
+    assert.ok(
+      !(result.stdout + result.stderr).includes(co29Value),
+      "the fake value is not printed",
+    );
+  });
+});
+
+const dataUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+
+// Nothing the driver's caller passes can make the decision adapter's setup
+// throw, so a load hook swaps in a key resolver that does.
+test("CO-29: the --use-jev disabled line is redacted and on one line", async () => {
+  const resolver = `export async function resolveApiKey() {
+  throw new Error(${JSON.stringify(`no key, ${co29Text}\nsecond line`)});
+}`;
+  const hooks = `export async function load(url, context, nextLoad) {
+  if (!url.endsWith("/decision-adapter/key-resolution.mjs")) return nextLoad(url, context);
+  return { format: "module", shortCircuit: true, source: ${JSON.stringify(resolver)} };
+}`;
+  const register = `import { register } from "node:module"; register(${JSON.stringify(dataUrl(hooks))});`;
+  await withSandbox(async (dir) => {
+    const { env } = await bypassSandbox(dir);
+    env.CSM_AGENT_SESSION_APPROVED = "1";
+    await writeFile(join(dir, "plan.json"), JSON.stringify(plan("run-rr-co29-jev")));
+    const result = await runDriver(dir, ["--plan", "plan.json", "--use-jev"], {
+      ...env,
+      AGENT_MODE: "silent",
+      NODE_OPTIONS: `--import=${dataUrl(register)}`,
+    });
+    assert.match(result.stderr, /^--use-jev disabled: no key, .*\[REDACTED\] second line /im);
+    assert.ok(
+      !(result.stdout + result.stderr).includes(co29Value),
+      "the fake value is not printed",
+    );
+  });
+});

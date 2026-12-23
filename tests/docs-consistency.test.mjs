@@ -16,6 +16,9 @@ import { redactDecisionArtifact } from "../csm-orchestrate/lib/decision-adapter/
 import { reconcileChildArtifacts } from "../csm-orchestrate/lib/evidence-gates.mjs";
 import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
 import { redactPayload, redactSecretValues } from "../csm-orchestrate/lib/telemetry.mjs";
+import { attestDockerWorker } from "../csm-orchestrate/lib/docker-worker-provider.mjs";
+import { scrubChildEnv } from "../csm-orchestrate/lib/env-scrub.mjs";
+import { consoleLine } from "../scripts/run-orchestrator.mjs";
 import {
   DEFAULT_EGRESS_DRAIN_MS,
   DEFAULT_PUBLISH_TIMEOUT_MS,
@@ -670,12 +673,24 @@ test("X3-ORCH-2: the command-line password limits match the redactor", () => {
 const bothRedactors = (text) => redactSecretValues(redactTraceValue(text));
 
 test("FU-109: the documented trace redaction matches redactTraceValue", () => {
-  for (const rel of [
-    "docs/typed-decisions.md",
-    "docs/autonomy-guide.md",
-    "docs/dynamic-worker-runtime.md",
-  ])
-    has(rel, /written after a colon/);
+  // The other two documents quote one example of each kind from the checked
+  // lists and point to them.
+  const lists = exampleLists(read("docs/dynamic-worker-runtime.md"), "dynamic-worker-runtime");
+  const listed = (kind, example) =>
+    lists.some(
+      (list) =>
+        list.id === "redactTraceValue" && list.kind === kind && list.examples.includes(example),
+    );
+  for (const rel of ["docs/typed-decisions.md", "docs/autonomy-guide.md"]) {
+    has(rel, /dynamic-worker-runtime\.md#what-the-redactors-replace/);
+    for (const [kind, example] of [
+      ["hidden", "password: <value>"],
+      ["clear", "token: <value>"],
+    ]) {
+      has(rel, new RegExp(`\`${example}\``));
+      assert.ok(listed(kind, example), `${example} is not a checked ${kind} example`);
+    }
+  }
   // Built at run time, so that no secret-shaped literal is committed.
   const value = "v".repeat(12);
   const hidden = (text) => assert.ok(!redactTraceValue(text).includes(value), text);
@@ -699,8 +714,7 @@ test("FU-109: the documented trace redaction matches redactTraceValue", () => {
   ])
     assert.equal(bothRedactors(text), text);
   assert.ok(bothRedactors(`secret: ab ${value}`).endsWith(` ${value}`));
-  // The forms docs/typed-decisions.md names as not redacted.
-  has("docs/typed-decisions.md", /`token: value`, `secret=value` or a bare `pass: value`/);
+  // Forms that redactTraceValue leaves inside a string.
   for (const [name, separator] of [
     ["token", ": "],
     ["secret", "="],
@@ -709,4 +723,116 @@ test("FU-109: the documented trace redaction matches redactTraceValue", () => {
     const text = `${name}${separator}${value}`;
     assert.equal(redactTraceValue(text), text);
   }
+});
+
+// Documents that show what a redactor or filter does as example lists. Each list
+// is read from the document and run, so that none of it can drift from the code.
+const REDACTION_EXAMPLE_DOCS = ["docs/dynamic-worker-runtime.md"];
+// Whether each id's function hid the placeholder values, or left the last one.
+const textOutcome = (redact) => (input, values) => {
+  const output = redact(input);
+  return {
+    hidden: values.every((value) => !sharesRun(output, value)),
+    clear: values.length > 0 && output.includes(values.at(-1)),
+  };
+};
+const flagOutcome = (removed) => (input, values) => {
+  const hidden = removed(input, values);
+  return { hidden, clear: !hidden };
+};
+const envName = (input) => input.slice(0, input.indexOf("="));
+const CONTAINER = {
+  mounts: [],
+  repoDigests: [],
+  network: "none",
+  networks: [],
+  capDrop: ["ALL"],
+  capAdd: [],
+  securityOpt: ["no-new-privileges"],
+  init: true,
+  rootFilesystem: "read-only",
+};
+const REDACTION_IDS = {
+  consoleLine: textOutcome(consoleLine),
+  redactTraceValue: textOutcome((text) => redactTraceValue(text)),
+  redactSecretValues: textOutcome(redactSecretValues),
+  "redactTraceValue.key": flagOutcome((key) => redactTraceValue({ [key]: "v" })[key] !== "v"),
+  scrubChildEnv: flagOutcome((input) => {
+    const name = envName(input);
+    return !Object.hasOwn(scrubChildEnv({ [name]: input.slice(name.length + 1) }), name);
+  }),
+  credentialsNone: flagOutcome(
+    (input) => attestDockerWorker({ ...CONTAINER, env: [input] }).credentialsNone === false,
+  ),
+};
+
+const PLACEHOLDER =
+  /<(?:value|(\d+) (letters and digits|capital letters and digits|hex digits|digits))>/g;
+const ALPHABETS = {
+  "letters and digits": "q7Zk2Wm9Xv4Rt6Yb",
+  "capital letters and digits": "Q7ZK2WM9XV4RT6YB",
+  "hex digits": "9f3a7c1e5b8d2064",
+  digits: "8530174926",
+};
+
+// Built at run time, so that no secret-shaped literal is committed. Each
+// placeholder of an example gets its own stretch of the alphabet.
+function expand(example) {
+  const values = [];
+  const input = example.replace(PLACEHOLDER, (_, length, kind = "letters and digits") => {
+    const alphabet = ALPHABETS[kind];
+    const size = Number(length ?? 12);
+    const from = values.length * 5;
+    const value = alphabet
+      .repeat(Math.ceil((from + size) / alphabet.length))
+      .slice(from, from + size);
+    values.push(value);
+    return value;
+  });
+  return { input, values };
+}
+
+// True when any four characters in a row of the value are still in the output.
+function sharesRun(output, value) {
+  for (let at = 0; at + 4 <= value.length; at += 1)
+    if (output.includes(value.slice(at, at + 4))) return true;
+  return false;
+}
+
+function exampleLists(text, rel) {
+  const lists = [
+    ...text.matchAll(
+      /^<!-- redaction-examples: (\S+) (hidden|clear) -->\n([\s\S]*?)^<!-- \/redaction-examples -->$/gm,
+    ),
+  ];
+  const markers = text.split("<!-- redaction-examples").length - 1;
+  assert.equal(lists.length, markers, `${rel}: a redaction-examples marker is malformed`);
+  return lists.map(([, id, kind, body]) => {
+    const lines = body.split("\n").filter((line) => line.trim() !== "");
+    const examples = lines
+      .filter((line) => !/^\s/.test(line))
+      .map((line) => {
+        const item = /^- `([^`]+)`/.exec(line);
+        assert.ok(item, `${rel}: ${id} ${kind}: item without a backticked input: ${line}`);
+        return item[1];
+      });
+    assert.ok(examples.length > 0, `${rel}: ${id} ${kind}: empty list`);
+    return { id, kind, examples };
+  });
+}
+
+test("R3-1: every redaction example in the documents behaves as listed", () => {
+  const wrong = [];
+  for (const rel of REDACTION_EXAMPLE_DOCS) {
+    const lists = exampleLists(read(rel), rel);
+    assert.ok(lists.length > 0, `${rel}: no example list`);
+    for (const { id, kind, examples } of lists) {
+      assert.ok(Object.hasOwn(REDACTION_IDS, id), `${rel}: unknown example id ${id}`);
+      for (const example of examples) {
+        const { input, values } = expand(example);
+        if (!REDACTION_IDS[id](input, values)[kind]) wrong.push(`${id} ${kind}: ${example}`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
 });

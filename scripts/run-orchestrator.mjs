@@ -273,9 +273,8 @@ async function resolveDecisionAdapter(artifact, kind, runId = null) {
       ...(optin.points ? { points: optin.points } : {}),
     });
   } catch (error) {
-    console.error(
-      `--use-jev disabled: ${error?.message ?? error} (deterministic harness retained)`,
-    );
+    const detail = consoleLine(String(error?.message ?? error));
+    console.error(`--use-jev disabled: ${detail} (deterministic harness retained)`);
     return null;
   }
 }
@@ -892,24 +891,13 @@ const SUCCESSFUL_OUTCOMES = new Set(["VERIFIED", "REQUIRES_REVIEW"]);
 
 const MAX_CONSOLE_MESSAGE = 500;
 
-// For text the run did not write itself (a child's failure, a crash): put on
-// one line, redacted, and only then truncated, so that a cut cannot hide a
-// secret's shape from the redactors. Both redactors run, in the run loop's
-// order: the second one hides plain `token=` and `secret=` pairs, which the
-// first leaves alone. The run loop redacts an approach run's text before it gets
-// here, but a plan run's failure comes straight from the agent session, so this
-// is then the only layer. Exported so that a test can prove it on its own.
-// Hidden here: tokens known by shape (`Bearer ...`, `sk-...`, GitHub, GitLab,
-// npm, Slack, AWS key id, Google key, JWT, private key block); a URL password
-// after a user name (no `/`, at most 512 characters); the value after password,
-// passphrase or api_key with `=` or `:`, after `pass=`, after `authorization:
-// Basic`, and after a `--token`, `--secret`, `--password` or `--api-key` flag
-// (up to 8 spaces away); an unquoted value after token, secret, passwd,
-// credential or authorization with `=` or `:`, when no letter, digit or `_` is
-// just before the name. A value may be hidden only up to its first space, comma,
-// quote or other separator, or its 4,096th character. Everything else is
-// printed, for example `access_token=V`, `GITHUB_TOKEN=V`, `client_secret: V`,
-// `pwd=V`, `token="V"` and the V in `secret: ab V`.
+// For text the run did not write itself (a child's failure, a crash, an error
+// message): control characters become spaces, redactTraceValue (recovery.mjs)
+// and then redactSecretValues (telemetry.mjs) replace what their rules match,
+// and the line is cut at MAX_CONSOLE_MESSAGE. Redacting comes before the cut, so
+// that a cut cannot hide a secret's shape. A plan run's failure comes straight
+// from the agent session, so this can be the only layer. Exported for the tests.
+// Examples: docs/dynamic-worker-runtime.md.
 export function consoleLine(text) {
   const flat = text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
   const line = redactSecretValues(redactTraceValue(flat));
@@ -1350,7 +1338,7 @@ async function realMode() {
       await renderWorkerTableOnChange({ force: true });
     }
     console.log("status:", result.receipt.outcome.status);
-    console.log("reason:", result.reason ?? "none");
+    console.log("reason:", consoleLine(String(result.reason ?? "none")));
     console.log("evidence:", evidenceDir);
     if (result.reason === "unhandled-exception") await reportCrash(telemetryEmitter);
     return succeeded ? 0 : 1;
@@ -1391,7 +1379,7 @@ if (isMainModule()) {
     );
     process.exit(1);
   })().catch((error) => {
-    console.error(error.message);
+    console.error(consoleLine(String(error?.message)));
     process.exit(1);
   });
 }

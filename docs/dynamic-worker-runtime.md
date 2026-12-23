@@ -25,48 +25,9 @@ terminal receipt, evidence and review gates) stays with csm-orchestrate.
   a `.mjs` path default-exports the config so function fields (`provider`,
   `forward`, `sandboxExecutor`, `publishOutput`) can be supplied. An enabled
   config that cannot be constructed resolves fail-closed (never a silent
-  unmediated sandbox). Failure messages that the driver prints to stderr, and
-  its crash line, pass through `redactTraceValue` and then `redactSecretValues`
-  (`csm-orchestrate/lib/telemetry.mjs`). Text that the run loop records or
-  returns passes through the same two.
-
-  `redactTraceValue` (`csm-orchestrate/lib/recovery.mjs`) looks, inside a
-  string, for these: tokens known by shape (for example `Bearer ...`, `sk-...`,
-  GitHub and npm tokens, AWS key ids, JWTs and private key blocks); a URL
-  password after a user name; the value after `Basic` in an `authorization`
-  header; the value after a `password` or `passphrase` name with `=` or `:`,
-  including an unquoted password or api_key value written after a colon; after
-  `pass=`; and the value that follows a `--token`, `--password`, `--secret` or
-  `--api-key` flag.
-
-  `redactSecretValues` looks for a few shapes with no name (`Bearer`, `sk-...`,
-  AWS key ids and private key blocks) and for an unquoted value after `=` or `:`
-  when the name is the whole word `token`, `secret`, `password`, `passwd`,
-  `api_key`, `apikey`, `authorization` or `credential`. It replaces the name and
-  the value with `[redacted]`, taking the value up to the first space, comma,
-  semicolon or quote.
-
-  Everything else is printed. For example, the driver's line prints `V` in
-  `access_token=V`, `GITHUB_TOKEN=V`, `client_secret: V`,
-  `AWS_SECRET_ACCESS_KEY=V`, `private_key=V`, `credentials=V`, `auth: V`,
-  `pwd=V`, `pass: V`, `cookie: V`, `session=V`, `jwt: V`, `token="V"`,
-  `{"token":"V"}`, the second word of `secret: ab V`, a URL token with no colon
-  (`https://<token>@host`) that has no known shape, and a URL password that
-  contains `/`.
-
-  `redactTraceValue` on its own, as other callers may use it, hides less, since
-  the second redactor does not run. Inside a string it keeps, for example:
-  `token=`, `token:`, `secret=` and `"token":` (the token and secret names are
-  read after a `--` flag, not as assignments, though a token of a known shape
-  such as `Bearer ...` is still hidden); a bare `pass:` and `pwd=`; in the
-  name-and-value forms, what lies past the first 4,096 characters of a value,
-  what follows the first space, `;`, `&`, quote or backslash of an unquoted
-  value, and a value with more than 8 spaces before it; run-together names such
-  as `dbpass=`, and `passcode`, `password_1` and `passwords`; a URL password
-  when the user name is empty or when the password contains `/` or is over 512
-  characters, and the part of a password after an `@`; and a URL token with no
-  colon (`https://<token>@host`) unless it has a known token shape. A value under
-  a credential-named object key is hidden whole.
+  unmediated sandbox). What the driver
+  and the run loop redact is in
+  [What the redactors replace](#what-the-redactors-replace).
 
 - **Publishing a sandbox result.** `publishOutput({ request, output, signal })`
   returns `{ outputArtifactRefs, evidence }` (both arrays). There is no default
@@ -190,6 +151,218 @@ the general rule above. The wrapper's
 evidenceId without `evidence-`, cut to 140 characters, and its `sourceRunId`
 must be the descriptor's runId.
 
+## What the redactors replace
+
+`consoleLine` (`scripts/run-orchestrator.mjs`) turns control characters into
+spaces, applies `redactTraceValue` and then `redactSecretValues`, and cuts the
+result at 500 characters. Text that the rules of `redactTraceValue`
+(`csm-orchestrate/lib/recovery.mjs`: `SECRET_SHAPES`, `PREFIXED_SHAPES`,
+`ASSIGNED_VALUES` and the other patterns it applies) or of `redactSecretValues`
+(`csm-orchestrate/lib/telemetry.mjs`: `SECRET_VALUE_PATTERNS`) match is
+replaced; other text is left as it is.
+
+In the examples, `<value>` stands for a run of letters and digits, and
+`<36 letters and digits>` and the like give the length of one. In a hidden
+example no placeholder is left; in a clear one, the last placeholder is.
+`tests/docs-consistency.test.mjs` runs each list.
+
+The driver passes these through `consoleLine`: its `failure:` lines, its
+`crash:` line, the `reason:` line of a run, and the error message in its
+`--use-jev disabled:` line and in the line it prints when it stops on an error.
+Its other prints are not passed through it: paths, run ids, provider settings,
+trace-gate reasons, statuses, the progress and worker tables, the `--fixture`
+self-test line and fixed text. A host module that writes to the console itself
+is outside this.
+
+Hidden on such a line:
+
+<!-- redaction-examples: consoleLine hidden -->
+
+- `Bearer <value>`
+- `sk-<20 letters and digits>`
+- `ghp_<36 letters and digits>`
+- `AKIA<16 capital letters and digits>`
+- `-----BEGIN PRIVATE KEY----- <40 letters and digits>`
+- `password=<value>`
+- `password: <value>`
+- `token=<value>`
+- `secret: <value>`
+- `api_key="<value>"`
+- `DB_PWD=<value>`
+- `DB_PASS: <value>`
+- `pass=<value>`
+- `--token <value>`
+- `--token=-<value>`
+- `Authorization: Basic <value>`
+- `https://user:<value>@host`
+
+<!-- /redaction-examples -->
+
+Left in clear on such a line:
+
+<!-- redaction-examples: consoleLine clear -->
+
+- `access_token=<value>`
+- `GITHUB_TOKEN=<value>`
+- `client_secret: <value>`
+- `AWS_SECRET_ACCESS_KEY=<value>`
+- `private_key=<value>`
+- `credentials=<value>`
+- `auth: <value>`
+- `pwd=<value>`
+- `pass: <value>`
+- `cookie: <value>`
+- `session=<value>`
+- `jwt: <value>`
+- `dbpass=<value>`
+- `token="<value>"`
+- `{"token":"<value>"}`
+- `secret: ab <value>`
+- `--token -<value>`
+- `ASIA<16 capital letters and digits>`
+- `-----BEGIN PGP PRIVATE KEY BLOCK----- <40 letters and digits>`
+- `xapp-<30 letters and digits>`
+- `xoxe-<30 letters and digits>`
+- `Authorization: Basic <4 letters and digits>`
+- `smtp://user@corp:<value>@host`
+- `https://<value>@host`
+- `https://user:ab/<value>@host`
+
+<!-- /redaction-examples -->
+
+### In the run loop
+
+The run loop's `redact` helper (`csm-orchestrate/lib/index.mjs`) applies the
+same two redactors, without the flattening and the cut at 500 characters, to
+these:
+
+- the failure message of a failed node, before it reaches the gate, the
+  supersession record and the result;
+- the code and message of a progress blocker;
+- the message of a rejected dynamic proposal and of an invalid review artifact;
+- a host final review's failure message used as the receipt's reason;
+- the telemetry-loss messages on the returned receipt;
+- the error text in the progress-reload, supersession-persist and crash
+  telemetry events, and the stack that `CSM_DEBUG2` prints.
+
+A failure code is treated as an identifier: it is written as given to the
+telemetry, to the stored supersession record and to the result's reason. A
+child's own response is stored as received in the run store (`cursor.db`, table
+`child_attempts`, column `response`), so a failed response's message and a
+completed response's summaries and output are in clear there.
+
+### `redactTraceValue` alone
+
+Other callers may use it without the second redactor.
+
+Hidden in a string:
+
+<!-- redaction-examples: redactTraceValue hidden -->
+
+- `Bearer <value>`
+- `password=<value>`
+- `password: <value>`
+- `api_key: <value>`
+- `pass=<value>`
+- `--token <value>`
+- `--password=<value>`
+- `Authorization: Basic <value>`
+- `https://user:<value>@host`
+
+<!-- /redaction-examples -->
+
+Left in clear in a string:
+
+<!-- redaction-examples: redactTraceValue clear -->
+
+- `token=<value>`
+- `token: <value>`
+- `secret=<value>`
+- `{"token":"<value>"}`
+- `pass: <value>`
+- `pwd=<value>`
+- `dbpass=<value>`
+- `passcode=<value>`
+- `password_1=<value>`
+- `passwords=<value>`
+- `password=ab <value>`
+- `password=ab;<value>`
+- `password=ab&<value>`
+- `password=ab"<value>`
+- `password=ab\<value>`
+- `password=         <value>`
+- `password=<4096 letters and digits><value>`
+- `https://:<value>@host`
+- `https://user:ab/<value>@host`
+- `https://user:ab@<value>@host`
+- `https://user:<600 letters and digits>@host`
+- `https://<value>@host`
+
+<!-- /redaction-examples -->
+
+It also replaces the whole value under an object key that `SECRET_KEY`
+(`recovery.mjs`) matches. Keys whose value is hidden:
+
+<!-- redaction-examples: redactTraceValue.key hidden -->
+
+- `password`
+- `api_key`
+- `client_secret`
+- `access_token`
+- `credentials`
+- `private_key`
+- `auth`
+- `cookie`
+- `db_pass`
+- `authorization`
+
+<!-- /redaction-examples -->
+
+Keys whose value is left in clear:
+
+<!-- redaction-examples: redactTraceValue.key clear -->
+
+- `pwd`
+- `db_pwd`
+- `access_key`
+- `jwt`
+- `passcode`
+- `session`
+
+<!-- /redaction-examples -->
+
+### `redactSecretValues` alone
+
+Hidden:
+
+<!-- redaction-examples: redactSecretValues hidden -->
+
+- `Bearer <value>`
+- `sk-<20 letters and digits>`
+- `AKIA<16 capital letters and digits>`
+- `token=<value>`
+- `secret: <value>`
+- `api-key=<value>`
+- `authorization=<value>`
+- `-----BEGIN PRIVATE KEY----- <40 letters and digits> -----END PRIVATE KEY-----`
+
+<!-- /redaction-examples -->
+
+Left in clear:
+
+<!-- redaction-examples: redactSecretValues clear -->
+
+- `ghp_<36 letters and digits>`
+- `api_key="<value>"`
+- `{"token":"<value>"}`
+- `DB_PWD=<value>`
+- `pass=<value>`
+- `--token <value>`
+- `secret=ab,<value>`
+- `https://user:<value>@host`
+
+<!-- /redaction-examples -->
+
 ## Isolation tiers
 
 | Tier   | Isolation         | Workspace | Network         | Credentials                | Attestation        | Status                                                                                                                                                                                                                                                                        |
@@ -197,7 +370,7 @@ must be the descriptor's runId.
 | tier-1 | hardened worktree | worktree  | disabled        | none                       | none               | implemented                                                                                                                                                                                                                                                                   |
 | tier-2 | verified sandbox  | tmpfs     | broker-mediated | host-mediated (opaque ref) | required, periodic | **implemented: Docker provider + periodic re-attestation + dual-homed broker + host-side policy-bound listener + durable anchored egress chain + credential injection + real NFLOG per-drop capture + sustained session + live isolation wiring (gap-remediation T001–T005)** |
 
-Tier-1 scrubs credential-shaped environment keys and kills the worker's process
+Tier-1 scrubs the child's environment (below) and kills the worker's process
 group on timeout, on abort and when the worker writes too much output. The
 process group also ends when the parent gets `SIGINT`, `SIGTERM` or `SIGHUP`,
 exits or is killed; a handler that never yields delays the last case, because
@@ -206,10 +379,43 @@ the same way through a separate watchdog process, so processes it moves into
 another process group, and a session whose watchdog is also killed, are not
 stopped. The worker's process group is ended on every outcome, success
 included, so a helper that must outlive the run has to leave the group itself.
-Tier-1 also drops names with a segment ending in PASS, apart from a short
-benign list such as BYPASS and COMPASS, and values that carry URL userinfo; the
-scrub is a denylist and is not complete, and a password made of up to five
-digits followed by a slash (or by `?` or `#`) cannot be told from a port.
+
+`scrubChildEnv` (`csm-orchestrate/lib/env-scrub.mjs`) builds the environment
+handed to child processes: it drops a variable that
+`SENSITIVE_ENV_PATTERNS` (by name, apart from `BENIGN_ENV_NAMES`),
+`URL_USERINFO` or `URL_PASSWORD_START` (by value) matches, and keeps the others.
+In these examples, hidden means the variable is dropped and clear means it is
+kept.
+
+Dropped:
+
+<!-- redaction-examples: scrubChildEnv hidden -->
+
+- `GH_TOKEN=<value>`
+- `DB_PWD=<value>`
+- `DBPASS=<value>`
+- `SERVICE=https://user:<value>@host`
+- `SERVICE=https://<value>@host`
+- `SERVICE=https://user:ab/<value>@host`
+- `SERVICE=smtp://user@corp:<value>@host`
+
+<!-- /redaction-examples -->
+
+Kept:
+
+<!-- redaction-examples: scrubChildEnv clear -->
+
+- `BYPASS=<value>`
+- `COMPASS=<value>`
+- `PWD=<value>`
+- `SERVICE=<value>`
+- `SERVICE=password=<value>`
+- `SERVICE=user:<value>@host`
+- `SERVICE=https://user:12345/<value>@host`
+- `SERVICE=https://user:12?<value>@host`
+- `SERVICE=https://user:12#<value>@host`
+
+<!-- /redaction-examples -->
 
 Tier-2 is a build-shaped Docker sandbox (provider + re-attestation) that stages
 a repo copy into a tmpfs, runs a sustained
@@ -237,12 +443,40 @@ are still released. The monitor is no
 longer library-only: the live dispatch path is now its production caller (the
 decision-gate probe is not the only caller).
 
-The `credentialsNone` control passes, under a harmless variable name, a URL
-holding a token with no colon (`https://<token>@host`) and a URL password
-containing `/`. The child environment scrub (`scrubChildEnv`) drops both from
-the host environment handed to child processes, except a password that starts
-with up to five digits and a `/`; it does not act on the container environment
-that the control reads.
+The `credentialsNone` control reads the container's environment, which
+`scrubChildEnv` does not act on. It fails when `envEntryHasCredential`
+(`csm-orchestrate/lib/docker-worker-provider.mjs`: `CREDENTIAL_ENV_SEGMENTS`,
+`CREDENTIAL_ENV_SUBSTRINGS`, `BENIGN_ENV_NAMES` and `URL_USERINFO_RE`) matches
+a variable, and passes otherwise. In these examples, hidden means the control
+fails and clear means it passes.
+
+The control fails:
+
+<!-- redaction-examples: credentialsNone hidden -->
+
+- `SERVICE=https://user:<value>@host`
+- `SERVICE=jdbc:postgresql://user:<value>@host`
+- `SERVICE=redis://:<value>@host`
+- `SERVICE=https://user:12?<value>@host`
+- `API_TOKEN=<value>`
+- `DB_PWD=<value>`
+- `HTTPS_PROXY=<value>`
+
+<!-- /redaction-examples -->
+
+The control passes:
+
+<!-- redaction-examples: credentialsNone clear -->
+
+- `SERVICE=https://<value>@host`
+- `SERVICE=https://user:ab/<value>@host`
+- `SERVICE=smtp://user@corp:<value>@host`
+- `SERVICE=user:<value>@host`
+- `DBPASS=<value>`
+- `GH_PAT=<value>`
+- `PUBLIC_KEY=<value>`
+
+<!-- /redaction-examples -->
 
 ## Egress and immutable logging
 

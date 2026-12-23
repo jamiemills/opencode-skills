@@ -156,9 +156,9 @@ function parseInspect(text) {
 
 // Credential-shaped environment variable names. Docker containers always carry
 // benign defaults (PATH, HOSTNAME, LANG, ...), so the credentialsNone control
-// means "no credential-shaped variable", not "an empty environment". Name
-// matching is supplemented by a value-shape check for userinfo embedded in a
-// URL/DSN/PROXY value (e.g. DATABASE_URL=postgres://user:pw@host).
+// means "no credential-shaped variable", not "an empty environment".
+// envEntryHasCredential and the constants it reads are the definition; examples
+// are in docs/dynamic-worker-runtime.md.
 const BENIGN_ENV_NAMES = new Set([
   "public_key",
   "primary_key",
@@ -206,12 +206,6 @@ const CREDENTIAL_ENV_SUBSTRINGS = [
 // Unanchored, so that `jdbc:postgresql://` and a URL after other text match. One
 // scheme character is enough there. The user name may be empty (`redis://:pw@`)
 // and stops at the first colon, which keeps the scan linear on long values.
-// Not caught, so `credentialsNone` passes them under a harmless variable name: a
-// token with no colon (`https://<token>@host`), which cannot be told from a user
-// name, and a password containing `/`. scrubChildEnv (env-scrub.mjs) drops both,
-// except a password that starts with up to five digits and a `/`, which reads as
-// a port; it filters the environment handed to child processes, not the
-// container environment that this check reads.
 const URL_USERINFO_RE = /[a-z0-9+.-]:\/\/[^/@\s:]*:[^/@\s]+@/i;
 
 function envEntryHasCredential(entry) {
