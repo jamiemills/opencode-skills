@@ -381,7 +381,7 @@ const URL_CREDENTIAL_PARAM = /^(code|key|sig|(x-(amz|goog)-)?signature|mac|jwt|s
 export function redactUrl(value) {
   if (typeof value !== "string") return value;
   const parts = redactLate(redactUrlParts(value));
-  return URL.canParse(value) ? parts : shownByBoth(parts, redactString(value));
+  return URL.canParse(value) ? parts : shownByBoth(parts, redactTelemetry(value));
 }
 
 // Writes the query that `url.searchParams.set(key, "[REDACTED]")` for each
@@ -711,7 +711,7 @@ function redactLate(value) {
   return redactWrappedPairs(redactNestedPairs(redactFragments(params)));
 }
 
-// The rules one after another. Exported for the tests of redactString.
+// The rules one after another. Exported for the tests.
 export function redactChain(value) {
   const redacted = redactPairs(redactAuthSchemes(redactQueryParams(redactProse(value))));
   // Once before the URL pass, which would encode quotes and spaces, and once
@@ -721,8 +721,8 @@ export function redactChain(value) {
 
 // ---- Frozen copy: the string rules as they were before the T025 change ----
 // Do not change anything from here to the end of the frozen copy, and add no
-// rule to it: new rules go into redactChain. It is a floor only: redactString
-// shows a stretch of text only where this copy and redactChain both show it.
+// rule to it: new rules go into redactChain. It is a floor only:
+// redactTelemetry joins what it and redactChain leave.
 // It shares no pattern or function with the rules above.
 
 const SENSITIVE_KEY_BEFORE =
@@ -915,44 +915,114 @@ export function shownByBoth(first, second) {
   return out;
 }
 
-// A rule set is applied to a text until the text stops changing, because a
-// second application can hide what the first left. A text still changing after
-// SETTLE_ROUNDS applications is replaced whole.
-const SETTLE_ROUNDS = 8;
+const MARKER = "[REDACTED]";
 
-function settle(rules, value) {
-  let text = value;
-  for (let round = 0; round < SETTLE_ROUNDS; round += 1) {
-    const next = redactValue(text, "", rules);
-    if (next === text) return text;
-    text = next;
-  }
-  return "[REDACTED]";
+// Whether two results of redactValue are equal, part by part.
+function sameValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]))
+  );
 }
 
-// Both rule sets read the text as it arrived, and their settled texts are
-// joined. The collectors redact their output a second time. Why that shows
-// nothing that two applications of either rule set hid:
-//   - the join shows no more than either settled text, and a settled text no
-//     more than its rule set applied fewer times;
-//   - a second call shows no more than the first.
-// Both steps assume that an application does not bring back text it replaced or
-// dropped. That was compared on generated inputs, not proved; a URL can come
-// out re-encoded. Every rule set uses the walk in redactValue: keys do not
-// change, and where a redacted `name` no longer marks its `value` as sensitive,
-// the first call has already replaced that value.
-function redactString(value) {
-  const current = settle(redactChain, value);
-  const before = settle(redactBefore, value);
-  return current === before ? current : shownByBoth(current, before);
+function parsedJson(text) {
+  if (!/^\s*[{[]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// Equal parts stay. Two texts that are both JSON are joined as values, two
+// other texts by `strings`. Parts of different kinds or keys are the marker.
+function joinValues(a, b, strings) {
+  if (sameValue(a, b)) return a;
+  if (typeof a === "string" && typeof b === "string") {
+    const [x, y] = [parsedJson(a), parsedJson(b)];
+    return x === undefined || y === undefined
+      ? strings(a, b)
+      : JSON.stringify(joinValues(x, y, strings));
+  }
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return MARKER;
+  const keys = Object.keys(a);
+  if (
+    Array.isArray(a) !== Array.isArray(b) ||
+    keys.length !== Object.keys(b).length ||
+    !keys.every((k) => Object.hasOwn(b, k))
+  )
+    return MARKER;
+  if (Array.isArray(a)) return a.map((item, at) => joinValues(item, b[at], strings));
+  return Object.fromEntries(keys.map((k) => [k, joinValues(a[k], b[k], strings)]));
+}
+
+// `next` with every part that differs from `last` replaced by the marker, and
+// with it the `value` beside a `name` that differs, and the second item of a
+// two-item list whose first is a text that differs: a further application could still hide those.
+export function withoutUnsettled(last, next) {
+  if (sameValue(last, next)) return next;
+  if (!last || !next || typeof last !== "object" || typeof next !== "object") return MARKER;
+  if (Array.isArray(next)) {
+    const pairMoved =
+      next.length === 2 && typeof next[0] === "string" && !sameValue(last[0], next[0]);
+    return next.map((item, at) =>
+      pairMoved && at === 1 ? MARKER : withoutUnsettled(last[at], item),
+    );
+  }
+  const nameMoved = !sameValue(last.name, next.name);
+  return Object.fromEntries(
+    Object.entries(next).map(([k, v]) => [
+      k,
+      nameMoved && k === "value" ? MARKER : withoutUnsettled(last[k], v),
+    ]),
+  );
+}
+
+// The walk with one rule set is applied to the whole value until the whole value
+// stops changing: a second application can hide what the first left, in a text
+// or in the `value` beside a `name` that the first one rewrote. At most
+// SETTLE_ROUNDS applications are made. If the last of them still changes
+// something, what it changed is replaced by the marker, even where one more
+// application would change nothing.
+const SETTLE_ROUNDS = 8;
+
+function settle(rules, value, key) {
+  const seen = new Map();
+  const once = (text) => {
+    let out = seen.get(text);
+    if (out === undefined) seen.set(text, (out = rules(text)));
+    return out;
+  };
+  let last = value;
+  let next = redactValue(value, key, once);
+  for (let round = 1; round < SETTLE_ROUNDS && !sameValue(last, next); round += 1) {
+    last = next;
+    next = redactValue(last, key, once);
+  }
+  return withoutUnsettled(last, next);
 }
 
 const HEADER_NAME_RE = /^(?:(?:proxy-)?authorization|(?:set-)?cookie)$/i;
 
 // What this hides and what it leaves is shown by example in one place:
 // csm-browse/SKILL.md, "What redaction hides, and what it does not".
+// Each rule set walks the value as it arrived, again and again (settle), and the
+// two results are joined. The collectors call this twice on what they write.
+// One call here shows nothing that two calls with either rule set alone hid:
+//   - two applications of a rule set are among those settle makes, whole value
+//     by whole value, so a `name` that starts to mark its `value`, or stops,
+//     does so here as it did there;
+//   - a further application shows no more than the one before it;
+//   - the join shows no more than either settled value.
+// The second step is an assumption: an application does not bring back text it
+// was given without. It was compared on generated inputs, not proved; a URL can
+// come out re-encoded.
 export function redactTelemetry(value, key = "") {
-  return redactValue(value, key, redactString);
+  return joinValues(settle(redactChain, value, key), settle(redactBefore, value, key), shownByBoth);
 }
 
 // The walk over a logged value; `rules` is applied to the strings that the walk
