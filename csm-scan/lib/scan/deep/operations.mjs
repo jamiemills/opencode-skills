@@ -178,7 +178,7 @@ export function normalizeYamlIndent(content) {
       text = flow.text;
       index = flow.end;
     }
-    text = text.replace(/^((?:-[ \t]+)?)(["'])([\w.-]+)\2(?=:(?:\s|$))/, "$1$3");
+    text = text.replace(/^((?:-[ \t]+)?)(["'])([\w.-]+)\2[ \t]*(?=:(?:\s|$))/, "$1$3");
     const item = text.match(/^-(?:[ \t]+|$)/);
     let level = open(indent, item !== null);
     out.push("  ".repeat(level) + (item ? `- ${text.slice(item[0].length)}` : text));
@@ -579,21 +579,45 @@ function extractJobs(content) {
 // The groups are the list dashes and the key, which give the parent's column.
 // Only a quoted key takes `[ \t]*` before its colon: an unquoted one already
 // absorbs those spaces, and matching them twice is quadratic.
-const BLOCK_HEADER_RE =
-  /^([ \t]*(?:-[ \t]+)*)((?:(?:"(?:[^"\\]|\\.)*"|'[^']*')[ \t]*|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*):[ \t]+)?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$/;
+const YAML_KEY = String.raw`(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')[ \t]*|(?!-[ \t])[^\s"'#[{|>!&][^:]*(?::(?![ \t])[^:]*)*):[ \t]+`;
+const BLOCK_HEADER_RE = new RegExp(
+  String.raw`^([ \t]*(?:-[ \t]+)*)(${YAML_KEY})?(?:[!&]\S*[ \t]+)*[|>][0-9+-]*[ \t]*(?:#.*)?$`,
+);
+// A line whose value opens with a quote; the last group is the quote.
+const QUOTE_OPENER_RE = new RegExp(
+  String.raw`^([ \t]*(?:-[ \t]+)*)(${YAML_KEY})?(?:[!&]\S*[ \t]+)*(["'])`,
+);
 
-// The YAML without the bodies of block scalars, whose text is data, not keys.
+// Whether a quoted scalar ends in `text` at or after `from`: `\x` escapes in
+// double quotes, `''` in single quotes.
+function closesQuote(text, from, quote) {
+  for (let i = from; i < text.length; i++) {
+    if (quote === '"' && text[i] === "\\") i++;
+    else if (text[i] === quote) {
+      if (quote === "'" && text[i + 1] === "'") i++;
+      else return true;
+    }
+  }
+  return false;
+}
+
+// The YAML without the bodies of block scalars and the continuation lines of
+// multi-line quoted scalars, whose text is data, not keys.
 function withoutBlockScalars(content) {
+  const lines = String(content).split(/\r?\n/);
   const out = [];
   let parent = null;
   let previous = 0;
-  for (const line of String(content).split(/\r?\n/)) {
+  // The last significant line ended with `key:` or a lone dash.
+  let awaitsValue = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const text = line.trimStart();
     const indent = line.length - text.length;
     if (parent !== null && (text === "" || indent > parent)) continue;
     parent = null;
     out.push(line);
-    if (text === "") continue;
+    if (text === "" || text.startsWith("#")) continue;
     const header = BLOCK_HEADER_RE.exec(line);
     if (header !== null) {
       const [, lead, key] = header;
@@ -603,6 +627,17 @@ function withoutBlockScalars(content) {
     }
     // A lone indicator on the next line belongs to the key after the dashes.
     previous = /^[ \t]*(?:-[ \t]+)*/.exec(line)[0].length;
+    const opener = QUOTE_OPENER_RE.exec(line);
+    const valuePosition = opener !== null && (/[-:]/.test(opener[0]) || awaitsValue);
+    awaitsValue = /(?::|^[ \t]*-)[ \t]*(?:#.*)?$/.test(line);
+    if (!valuePosition) continue;
+    const quote = opener[3];
+    if (closesQuote(line, opener[0].length, quote)) continue;
+    let end = index + 1;
+    while (end < lines.length && !closesQuote(lines[end], 0, quote)) end++;
+    // Without a closing quote nothing is dropped, so no real pin is hidden. This
+    // stays linear: any later opener of the same quote would have closed it.
+    if (end < lines.length) index = end;
   }
   return out.join("\n");
 }
@@ -742,6 +777,83 @@ function analyzeWorkflow(file, content) {
   };
 }
 
+// The heredoc openers of one RUN, COPY or ADD instruction. `<<` inside quotes,
+// comments, `$(( ))` or a here-string opens nothing.
+function heredocWords(instruction) {
+  const words = [];
+  let quote = null;
+  let arithmetic = 0;
+  for (let i = 0; i < instruction.length; i++) {
+    const char = instruction[i];
+    if (quote !== null) {
+      if (char === "\\" && quote === '"') i++;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "\\") i++;
+    else if (char === '"' || char === "'") quote = char;
+    else if (char === "#" && /\s/.test(instruction[i - 1] ?? "")) break;
+    else if (instruction.startsWith("$((", i) || instruction.startsWith("((", i)) arithmetic++;
+    else if (arithmetic > 0 && instruction.startsWith("))", i)) arithmetic--;
+    if (arithmetic > 0 || !instruction.startsWith("<<", i)) continue;
+    if (instruction[i - 1] === "<" || instruction[i + 2] === "<") continue;
+    const match = /^<<(-?)(["']?)([A-Za-z_][\w.-]*)\2(?=$|[\s;&|<>])/.exec(instruction.slice(i));
+    if (match === null) continue;
+    words.push({ stripTabs: match[1] === "-", word: match[3] });
+    i += match[0].length - 1;
+  }
+  return words;
+}
+
+// The lines each possible heredoc terminator appears on, in order, so that
+// many unterminated heredocs do not each rescan the file.
+function terminatorIndex(lines, stripTabs) {
+  const index = new Map();
+  lines.forEach((line, i) => {
+    const key = (stripTabs ? line.replace(/^\t+/, "") : line).trimEnd();
+    if (!index.has(key)) index.set(key, { at: [], next: 0 });
+    index.get(key).at.push(i);
+  });
+  return index;
+}
+
+// Instructions with continuation lines joined, comments dropped and heredoc
+// bodies skipped (the deployment extractor's `dockerInstructions` rules).
+function dockerInstructions(lines) {
+  let escape = "\\";
+  for (const line of lines) {
+    const directive = /^#\s*([A-Za-z]+)\s*=\s*(\S+)\s*$/.exec(line.trim());
+    if (directive === null) break;
+    if (directive[1].toLowerCase() === "escape" && directive[2] === "`") escape = "`";
+  }
+  const terminators = [terminatorIndex(lines, false), terminatorIndex(lines, true)];
+  const instructions = [];
+  let pending = "";
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    // A continuation line keeps its leading whitespace, as in Docker.
+    const part = pending === "" ? trimmed : lines[i].trimEnd();
+    if (part.endsWith(escape)) {
+      pending += part.slice(0, -1);
+      continue;
+    }
+    const instruction = (pending + part).trim();
+    instructions.push(instruction);
+    pending = "";
+    if (!/^(?:RUN|COPY|ADD)\s/i.test(instruction)) continue;
+    for (const { stripTabs, word } of heredocWords(instruction)) {
+      const found = terminators[Number(stripTabs)].get(word);
+      if (found === undefined) continue;
+      while (found.at[found.next] <= i) found.next++;
+      // An unterminated heredoc is left in place rather than hiding the rest.
+      if (found.next < found.at.length) i = found.at[found.next];
+    }
+  }
+  if (pending !== "") instructions.push(pending.trim());
+  return instructions;
+}
+
 function analyzeDockerfile(repoPath) {
   const dockerfilePaths = [
     "Dockerfile",
@@ -759,16 +871,12 @@ function analyzeDockerfile(repoPath) {
     if (content == null) continue;
 
     const lines = content.split("\n");
-    // Join `\` continuations so a wrapped `HEALTHCHECK ... CMD` stays one instruction.
-    // Comment lines are dropped first, as Docker does, so none can swallow the next line.
-    const instructions = content
-      .replace(/^[ \t]*#.*$/gm, "")
-      .replace(/\\[ \t]*\r?\n/g, " ")
-      .split("\n");
+    // A wrapped `HEALTHCHECK ... CMD` is one instruction; heredoc text is none.
+    const instructions = dockerInstructions(lines);
 
     const baseImages = [];
     const exposedPorts = [];
-    let isMultiStage = false;
+    let stages = 0;
     // The image runs as the final stage's last USER, inherited through `FROM <stage>`.
     const stageUsers = new Map();
     let stage = null;
@@ -782,6 +890,7 @@ function analyzeDockerfile(repoPath) {
           .slice(1)
           .filter((part) => !part.startsWith("--"));
         if (img) {
+          stages++;
           if (stage) stageUsers.set(stage, user);
           user = stageUsers.get(img.toLowerCase()) ?? null;
           stage = /^as$/i.test(as ?? "") && alias ? alias.toLowerCase() : null;
@@ -789,7 +898,6 @@ function analyzeDockerfile(repoPath) {
             baseImages.push(img);
           }
         }
-        if (baseImages.length > 1) isMultiStage = true;
       }
       const userMatch = trimmed.match(/^USER\s+(\S+)/i);
       // `USER "root"` is still root.
@@ -813,7 +921,7 @@ function analyzeDockerfile(repoPath) {
       name,
       baseImages,
       exposedPorts,
-      isMultiStage,
+      isMultiStage: stages > 1,
       hasHealthcheck,
       hasUser,
       isAlpine,

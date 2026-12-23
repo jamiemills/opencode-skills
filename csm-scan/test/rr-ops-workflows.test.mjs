@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { runScanner, withFixture } from "./harness.mjs";
 
 const OPS = fileURLToPath(new URL("../lib/scan/deep/operations.mjs", import.meta.url));
+const DOCS = fileURLToPath(new URL("../lib/scan/deep/documentation.mjs", import.meta.url));
 const SHA = "a".repeat(40);
 
 async function scanFiles(files) {
@@ -368,4 +369,116 @@ jobs:
     ["a/b"],
   );
   assert.ok(elapsed < 20_000, `scan took ${Math.round(elapsed)} ms`);
+});
+
+test("FU-059 heredoc USER and backtick fence info", async () => {
+  const f = await scanFiles({
+    Dockerfile: 'FROM a:1\nRUN <<EOF\nUSER app\nEXPOSE 1\nEOF\nCOPY <<-"CFG" /c\n\tCMD x\n\tCFG\n',
+    "Dockerfile.dev": "FROM a:1\nRUN <<EOF\necho\nEOF\nUSER app\n",
+    // an unterminated heredoc hides nothing
+    "Dockerfile.prod": "FROM a:1\nRUN <<EOF\nUSER app\n",
+  });
+  const by = Object.fromEntries(f.dockerfiles.map((d) => [d.name, d]));
+  assert.equal(by.Dockerfile.hasUser, false);
+  assert.equal(by.Dockerfile.hasCmd, false);
+  assert.deepEqual(by.Dockerfile.exposedPorts, []);
+  assert.equal(by["Dockerfile.dev"].hasUser, true);
+  assert.equal(by["Dockerfile.prod"].hasUser, true);
+
+  const readme = "# T\n\n``` a`b\n\n## Install\n\n## Usage\n";
+  await withFixture("rr-ops-fence", { "README.md": readme }, async (dir) => {
+    const r = await runScanner(DOCS, dir, { files: ["README.md"] });
+    assert.equal(r.findings.readme.sections, 3);
+  });
+});
+
+test("FV11 a final scratch stage still counts as a stage", async () => {
+  const f = await scanFiles({
+    Dockerfile: "FROM a:1 AS b\nRUN x\nFROM scratch\nCOPY --from=b /a /a\n",
+    "Dockerfile.dev": "FROM scratch\nCOPY a /a\n",
+  });
+  const by = Object.fromEntries(f.dockerfiles.map((d) => [d.name, d]));
+  assert.equal(by.Dockerfile.isMultiStage, true);
+  assert.deepEqual(by.Dockerfile.baseImages, ["a:1"]);
+  assert.equal(by["Dockerfile.dev"].isMultiStage, false);
+});
+
+// Judges growth, not speed, so a slow or loaded machine does not fail it: an
+// input four times the size must not cost near the quadratic sixteen times.
+// Best of a few samples; the 30s ceiling only guards against a hang.
+async function assertLinear(label, size, measure) {
+  const sample = async (length) => {
+    const elapsed = await measure(length);
+    assert.ok(elapsed < 30_000, `${label}: ${Math.round(elapsed)}ms`);
+    return elapsed;
+  };
+  let small = Infinity;
+  for (let i = 0; i < 3; i++) small = Math.min(small, await sample(size));
+  const limit = 8 * Math.max(small, 25);
+  let large = Infinity;
+  for (let i = 0; i < 3 && large >= limit; i++) large = Math.min(large, await sample(4 * size));
+  assert.ok(large < limit, `${label}: ${Math.round(small)}ms, then ${Math.round(large)}ms at 4x`);
+}
+
+// The time to scan a repository whose one workflow has these steps.
+const workflowOf = (steps) => `on: push\njobs:\n  a:\n    steps:\n${steps}`;
+const scanTime = (build) => (length) => {
+  const files = { ".github/workflows/a.yml": workflowOf(build(length)) };
+  return withFixture("rr-ops-time", files, async (dir) => {
+    const started = performance.now();
+    await runScanner(OPS, dir, { files: Object.keys(files) });
+    return performance.now() - started;
+  });
+};
+
+const pinsOf = async (steps) =>
+  github(await scanFiles({ ".github/workflows/a.yml": workflowOf(steps) })).workflows[0].pins.map(
+    (pin) => `${pin.action}@${pin.ref}`,
+  );
+
+test("X3-G206-1 escaped quote in a block-scalar key", async () => {
+  assert.deepEqual(
+    await pinsOf(
+      "      - 'it''s': |\n          uses: evil/one@v1\n      - 'a'' b' : >-\n          uses: evil/two@v1\n      - uses: ok/act@v1\n",
+    ),
+    ["ok/act@v1"],
+  );
+  for (const header of [
+    (length) => `      - '${"''".repeat(length / 2)}`,
+    (length) => `      - '${"'' :".repeat(length / 4)}`,
+    (length) => `      - ${"- ".repeat(length / 2)}'`,
+    (length) => `      - a${" ".repeat(length)}x`,
+  ]) {
+    const steps = (length) => `${header(length)}\n      - uses: ok/act@v1\n`;
+    await assertLinear(header(8), 100_000, scanTime(steps));
+  }
+});
+
+test("X3-G206-2 multi-line quoted scalars are not pins", async () => {
+  for (const scalar of [
+    '      - run: "echo\n          uses: evil/two@v1\n          done"\n',
+    "      - name: 'x\n          uses: evil/three@v1'\n",
+    '      - run: "a \\"\n          uses: evil/four@v1\n          b\\\\" # end\n',
+    "      - name: 'it''s\n          uses: evil/five@v1\n          it''s'\n",
+    '      - run:\n          "echo\n          uses: evil/six@v1"\n',
+    '      - "echo\n        uses: evil/seven@v1"\n',
+  ]) {
+    assert.deepEqual(await pinsOf(`${scalar}      - uses: ok/act@v1\n`), ["ok/act@v1"], scalar);
+  }
+  // Quotes that do not open a multi-line scalar hide nothing.
+  for (const scalar of [
+    "      - name: don't stop\n",
+    '      - name: "closed" # it\'s\n',
+    "      # - name: 'commented\n",
+    "      - name: plain\n          'continued\n",
+    "      - name: 'never closed\n",
+    "      - run: |\n          echo 'x\n",
+  ]) {
+    assert.deepEqual(await pinsOf(`${scalar}      - uses: ok/act@v1\n`), ["ok/act@v1"], scalar);
+  }
+  await assertLinear(
+    "escaped quotes",
+    10_000,
+    scanTime((lines) => '      - "\\"\n'.repeat(lines)),
+  );
 });

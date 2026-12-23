@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildApiModel } from "../lib/scan/deep/api/model.mjs";
+import { API_LIMITS, buildApiModel } from "../lib/scan/deep/api/model.mjs";
 import { classifyPath, extractApiSurface } from "../lib/scan/deep/api/extractor.mjs";
 import { scan } from "../lib/scan/deep/api/scanner.mjs";
+import { extractJobNames, normalizeYamlIndent } from "../lib/scan/deep/operations.mjs";
 import { withFixture } from "./harness.mjs";
 
 function run(path, text) {
@@ -367,4 +368,107 @@ test("W17 paths that yield nothing are never silent", () => {
   for (const body of ["paths: {}\n", "paths:\n  x-note: hi\n"]) {
     assert.deepEqual(run("openapi.yaml", spec(body)).diagnostics, [], body);
   }
+});
+
+// Judges growth, not speed, so a slow or loaded machine does not fail it: an
+// input four times the size must not cost near the quadratic sixteen times.
+// Best of a few samples; the 30s ceiling only guards against a hang.
+async function assertLinear(label, size, measure) {
+  const sample = async (length) => {
+    const elapsed = await measure(length);
+    assert.ok(elapsed < 30_000, `${label}: ${Math.round(elapsed)}ms`);
+    return elapsed;
+  };
+  let small = Infinity;
+  for (let i = 0; i < 3; i++) small = Math.min(small, await sample(size));
+  const limit = 8 * Math.max(small, 25);
+  let large = Infinity;
+  for (let i = 0; i < 3 && large >= limit; i++) large = Math.min(large, await sample(4 * size));
+  assert.ok(large < limit, `${label}: ${Math.round(small)}ms, then ${Math.round(large)}ms at 4x`);
+}
+
+// The time to extract `build(length)`.
+const extraction = (path, build) => (length) => {
+  const text = build(length);
+  const started = performance.now();
+  run(path, text);
+  return performance.now() - started;
+};
+
+const repeated = (unit) => (length) => unit.repeat(Math.ceil(length / unit.length));
+
+test("FU-053 repeated Rust attribute openers are linear", async () => {
+  for (const build of [
+    repeated("#[derive("),
+    repeated("#[command("),
+    repeated("#[derive(Subcommand)]\n#[a"),
+    // the same shapes further along the pattern
+    repeated("#[derive(Subcommand)]\n"),
+    repeated("#[derive(Subcommand)] enum A "),
+    (length) => `#[derive(${repeated("Subcommand,")(length)}`,
+    (length) => `#[derive(Subcommand)] enum ${"a".repeat(length)};`,
+    (length) => `#[derive(Subcommand)] enum A { ${repeated("#[a ")(length)} }`,
+  ]) {
+    await assertLinear(build(40), 2 ** 16, extraction("src/main.rs", build));
+  }
+
+  const result = run(
+    "src/main.rs",
+    `#[derive(Debug, Subcommand)]\n#[derive(Clone)]\n#[command(rename_all = "kebab-case")]\npub(crate) enum Cmd<T> where T: Args {\n    #[command(name = "rm", alias = "del")]\n    Remove(T),\n    List,\n}\n#[derive(Debug)]\n#[derive(Subcommand)]\nenum Other { One }\n#[command(name = "tool")]\nstruct Cli;\n`,
+  );
+  assert.deepEqual(of(result, "cli_command"), [
+    "cli:clap:rm",
+    "cli:clap:subcommand:List",
+    "cli:clap:subcommand:One",
+    "cli:clap:subcommand:Remove",
+    "cli:clap:tool",
+  ]);
+});
+
+test("FU-060 dynamic-import receivers and spaced quoted job ids", async () => {
+  for (const text of [
+    "const { api } = await import('./api');\napi.get('/a', h);\n",
+    "let { default: api } = await import('./api');\napi.get('/a', h);\n",
+  ]) {
+    const result = run("src/users.js", text);
+    assert.deepEqual(routes(result), ["GET:/a unverified"], text);
+    assert.deepEqual(reasons(result), ["AMBIGUOUS_RECEIVER"], text);
+  }
+  await withFixture(
+    "rr-api-dynamic-imports",
+    {
+      "src/srv.js": "export const api = require('express').Router();\n",
+      "src/http.js": "import axios from 'axios';\nexport const api = axios.create({});\n",
+      "src/a.js": "const { api } = await import('./srv');\napi.get('/a', h);\n",
+      "src/b.js": "const { api } = await import('./http');\napi.get('/b', h);\n",
+    },
+    async (dir) => {
+      const { findings } = await scan(dir, {});
+      assert.deepEqual(
+        findings.operations
+          .filter(({ category }) => category === "route")
+          .map(({ source, status }) => `${source.path} ${status}`),
+        ["src/a.js observed"],
+      );
+    },
+  );
+  const workflow = "jobs:\n  \"a\" :\n    runs-on: x\n  'b'\t: {runs-on: x}\n";
+  assert.deepEqual(extractJobNames(normalizeYamlIndent(workflow)), ["a", "b"]);
+});
+
+test("FV09 span lookup alone is not linear", async () => {
+  // Every match needs a lookup among all the comment and string spans.
+  const build = repeated("x.emit('e'); // c\n");
+  await assertLinear("matches among spans", 450_000, extraction("src/s.js", build));
+  assert.equal(run("src/s.js", build(450_000)).operations[0].signature, "event:emit:e");
+});
+
+test("CO-11 a file with very many operations does not overflow the stack", () => {
+  const events = run("src/s.js", "x.emit('e');\n".repeat(200_000));
+  assert.equal(events.operations.length, API_LIMITS.perFileOperations);
+  assert.equal(events.capped.operations, true);
+  assert.deepEqual(reasons(events), ["CAP"]);
+  const dynamic = run("src/s.js", "app.get(path, h);\n".repeat(200_000));
+  assert.equal(dynamic.operations.length, 0);
+  assert.equal(dynamic.diagnostics.length, API_LIMITS.perFileDiagnostics);
 });

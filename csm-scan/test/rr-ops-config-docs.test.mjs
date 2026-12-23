@@ -108,3 +108,17 @@ test("G2-23: one reference doc is listed once, under its on-disk name", async ()
     });
   }
 });
+
+test("FU-062 a named Business Source License is not reported as permissive", async () => {
+  for (const [text, expected] of [
+    ["Apache License 2.0 applies to clients. Server: Business Source License.", "BUSL-1.1"],
+    ["Some files under Apache 2.0; others BUSL-1.1 (BSL 1.1).", "BUSL-1.1"],
+    ["MIT License\n\nPermission is hereby granted, free of charge", "MIT"],
+    ["Apache License\nVersion 2.0, January 2004", "Apache-2.0"],
+  ]) {
+    await withFixture("rr-ops-busl", { LICENSE: text }, async (dir) => {
+      const r = await runScanner(deep("documentation"), dir, { files: ["LICENSE"] });
+      assert.equal(r.findings.license.name, expected, text);
+    });
+  }
+});
