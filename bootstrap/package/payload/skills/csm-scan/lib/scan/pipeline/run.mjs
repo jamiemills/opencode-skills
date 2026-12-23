@@ -449,7 +449,7 @@ const MODEL_PRIVACY_LIMITS = Object.freeze({
 
 /**
  * Privacy check over an assembled `findings` envelope, run before the write. The
- * six new-dimension models and the global cross-repository snapshot are checked
+ * PRIVACY_ENFORCED_DIMENSIONS models and the global cross-repository snapshot are checked
  * with assertPrivacySafe; the ten legacy dimension models with
  * assertLegacyPrivacySafe (F-026). A rejection throws.
  * @param {object} findings - `{ generated, repos, global }`.
