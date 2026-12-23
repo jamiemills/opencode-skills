@@ -20,7 +20,9 @@
 // It also validates the two other schema-declaring output classes: research
 // records (.agents/research/*-research.json) and review findings
 // (.agents/reviews/*-review.json). Each must declare its canonical schema and
-// pass it; the legacy files that do not are listed one by one below.
+// pass it; the legacy files that do not are listed one by one below. Any other
+// tracked JSON under those two directories that declares one of these schemas is
+// held to it as well.
 //
 // Usage: node scripts/validate-corpus-v2.mjs [--quiet]
 import { execFileSync } from "node:child_process";
@@ -40,8 +42,9 @@ const BUILD_V2 = "csm-build-state/2";
 // but the exclusion is derived from the plan path so a later run stays safe.
 const EXCLUDED_PLANS = new Set([".agents/plans/2026-09-14-csm-completion-fixes-csm.json"]);
 
-// Output classes validated against one canonical schema. Only the top level of
-// each directory: artifacts/ holds free-form supporting data.
+// Output classes validated against one canonical schema. These names must
+// declare it. Other JSON there is free-form supporting data unless it declares
+// one of these schemas itself.
 const OUTPUT_CLASSES = Object.freeze([
   { pattern: /^\.agents\/research\/[^/]+-research\.json$/, schema: "csm-research/1" },
   { pattern: /^\.agents\/reviews\/[^/]+-review\.json$/, schema: "csm-review-findings/1" },
@@ -112,6 +115,8 @@ const LEGACY_OUTPUT_EXEMPTIONS = new Map([
     "302f9294ae30b1a4d248350606897c9f0d9bc6a859ef9f9972991ac78a604bc6",
   ],
 ]);
+
+const OUTPUT_SCHEMAS = new Set(OUTPUT_CLASSES.map(({ schema }) => schema));
 
 const RUN_ID_RE = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 const PLAN_SCHEMA_RE = /^csm-plan\/[1-9][0-9]*$/;
@@ -204,14 +209,26 @@ function migrationErrors(file, record, baseline) {
   return errors;
 }
 
+// The canonical schema a supporting-data file declares, if it parses and names one.
+function declaredOutputSchema(file) {
+  try {
+    const schema = parseJson(readFileSync(resolve(ROOT, file), "utf8"))?.schema;
+    return OUTPUT_SCHEMAS.has(schema) ? schema : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function validateOutputRecords(registry) {
   const files = trackedFiles([".agents/research/*.json", ".agents/reviews/*.json"]);
   const failures = [];
   let validated = 0;
   let exempt = 0;
   for (const file of files) {
-    const outputClass = OUTPUT_CLASSES.find(({ pattern }) => pattern.test(file));
-    if (!outputClass) continue;
+    const expected =
+      OUTPUT_CLASSES.find(({ pattern }) => pattern.test(file))?.schema ??
+      declaredOutputSchema(file);
+    if (!expected) continue;
     const errors = [];
     try {
       const bytes = readFileSync(resolve(ROOT, file));
@@ -221,12 +238,10 @@ function validateOutputRecords(registry) {
       }
       validated += 1;
       const record = parseJson(bytes.toString("utf8"));
-      if (record.schema !== outputClass.schema) {
-        errors.push(
-          `schema must be ${outputClass.schema} (got ${JSON.stringify(record.schema ?? null)})`,
-        );
+      if (record.schema !== expected) {
+        errors.push(`schema must be ${expected} (got ${JSON.stringify(record.schema ?? null)})`);
       } else {
-        errors.push(...schemaErrors(registry, outputClass.schema, record));
+        errors.push(...schemaErrors(registry, expected, record));
       }
     } catch (error) {
       errors.push(`unreadable: ${error.message}`);

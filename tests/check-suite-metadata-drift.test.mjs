@@ -1,15 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -308,11 +300,9 @@ test("J-12a: skill test files must be wired; directory-run targets count as wiri
   );
 });
 
-test("D-20c: no committed codemod is stale", () => {
-  const stale = git(REPO, ["ls-files", "-z", "--", "scripts/patch-*.mjs", "scripts/split-*.mjs"])
+test("D-20c: no codemod is committed", () => {
+  const codemods = git(REPO, ["ls-files", "-z", "--", "scripts/patch-*.mjs", "scripts/split-*.mjs"])
     .split("\0")
-    .filter(Boolean)
-    .filter((rel) => existsSync(join(REPO, rel)))
-    .filter((rel) => spawnSync(process.execPath, [rel, "--check"], { cwd: REPO }).status !== 0);
-  assert.deepEqual(stale, []);
+    .filter(Boolean);
+  assert.deepEqual(codemods, []);
 });

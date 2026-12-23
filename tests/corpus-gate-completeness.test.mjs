@@ -92,3 +92,40 @@ test("the corpus gate fails non-conforming research and review records (J-14)", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// FU-104: a record that declares a canonical schema is held to it wherever it
+// sits under research or reviews; other supporting data is left alone.
+test("the corpus gate validates declared records outside the top-level names (FU-104)", () => {
+  const dir = corpusCopy();
+  try {
+    const put = (rel, text) => {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    };
+    put(".agents/research/unsuffixed.json", JSON.stringify({ schema: "csm-research/1" }));
+    put(".agents/reviews/sub/x.json", JSON.stringify({ schema: "csm-review-findings/1" }));
+    put(".agents/research/sub/other.json", JSON.stringify({ schema: "other/1" }));
+    put(".agents/research/sub/null.json", "null");
+    put(".agents/reviews/sub/broken.json", "{ not json");
+    for (const args of [
+      ["init", "-q"],
+      ["add", "-A"],
+    ])
+      assert.equal(spawnSync("git", args, { cwd: dir }).status, 0);
+
+    const result = spawnSync(process.execPath, ["scripts/validate-corpus-v2.mjs"], {
+      cwd: dir,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    assert.equal(result.status, 1, result.stdout);
+    const failed = result.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("FAIL "))
+      .map((line) => line.slice(5))
+      .toSorted();
+    assert.deepEqual(failed, [".agents/research/unsuffixed.json", ".agents/reviews/sub/x.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
