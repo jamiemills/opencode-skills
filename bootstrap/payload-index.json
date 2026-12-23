@@ -1099,6 +1099,12 @@
         "mode": "0644"
       },
       {
+        "path": "payload/skills/csm-orchestrate/lib/sandbox-output-publisher.mjs",
+        "sha256": "11619d81cb439505fdca4069aa6907c38992f1bbaf21189f9fc5ea2a88d55edf",
+        "bytes": 3948,
+        "mode": "0644"
+      },
+      {
         "path": "payload/skills/csm-orchestrate/lib/skill-executor-adapter.mjs",
         "sha256": "0b476e44e3224fa26cbf320ffd616d9901dd9a4ae5b945b77003a5aa7230b183",
         "bytes": 14889,
@@ -1148,8 +1154,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/verified-sandbox-runtime.mjs",
-        "sha256": "97e0ea744568d2567ff00db07c33ea1b938ecb47472cf20d6f62f4fc35fa931e",
-        "bytes": 45702,
+        "sha256": "3ac5ddbf12eaea08b66e1106b3354bc50378f362f1c518b9ca749eb457fe5b17",
+        "bytes": 45959,
         "mode": "0644"
       },
       {
