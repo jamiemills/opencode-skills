@@ -351,15 +351,24 @@ export async function sweep({
           `--database=/config/csm-browse/sessions/${psid}/crash`,
         );
       } catch {}
+      const errors = [];
       const portMatch = proc.cmd.match(/--remote-debugging-port=(\d+)/);
       if (portMatch) {
         try {
           await killGate(parseInt(portMatch[1], 10) + 1);
-        } catch {}
+        } catch (e) {
+          errors.push(`killGate: ${e.message}`);
+        }
       }
       try {
         await removeContainerSession(containerName, `/config/csm-browse/sessions/${psid}`);
-      } catch {}
+      } catch (e) {
+        errors.push(`removeContainerSession: ${e.message}`);
+      }
+      if (errors.length > 0) {
+        failed.push(`orphan container chromium sid=${psid}: ${errors.join("; ")}`);
+        continue;
+      }
       swept.push(`orphan container chromium sid=${psid}`);
     }
   } catch {}

@@ -40,16 +40,19 @@ export const CONSENT_CLICK_EXPRESSION = `(function(){
   // button is itself named or has a named element inside it, and its own text
   // mentions cookies. A name on a wrapper further out says nothing about it.
   function isBanner(b){
-    var marked=false,banner=false;
+    var marked=false,banner=false,prose=false;
     for(var e=b.parentElement;e&&e!==document.body&&e!==document.documentElement;e=e.parentElement){
       var tag=String(e.tagName).toLowerCase();
       if(tag==='form')return false;
       if(named.test((e.id||'')+' '+(e.getAttribute('class')||'')))marked=true;
       var position=getComputedStyle(e).position;
       var role=e.getAttribute('role');
-      // A separately placed box saying something else may be its own popup:
-      // it is then unclear which box the button belongs to.
-      if(!banner&&position==='absolute'&&!/cookie/i.test(e.textContent||'')&&controlLength(e)!==squash(e).length)return false;
+      // The innermost box saying anything beyond its buttons and links says
+      // what the button is for: if not cookies, it may be its own popup.
+      if(!prose&&controlLength(e)!==squash(e).length){
+        if(!/cookie/i.test(e.textContent||''))return false;
+        prose=true;
+      }
       var modal=position==='fixed'||tag==='dialog'||role==='dialog'||role==='alertdialog';
       if(!modal&&position!=='sticky')continue;
       if(/cookie/i.test(e.textContent||'')){if(marked)banner=true}
