@@ -2417,8 +2417,8 @@
       },
       {
         "path": "payload/lib/durable-json/index.mjs",
-        "sha256": "58192464a3a89429a9f4d24d6255f1974deabd244db56678a32c7ef1629f5350",
-        "bytes": 19358,
+        "sha256": "62ebd6378be06285fc9ddd51fbe0780e05d583fe8e7ed2b6928c478044b45bb4",
+        "bytes": 19874,
         "mode": "0644"
       },
       {

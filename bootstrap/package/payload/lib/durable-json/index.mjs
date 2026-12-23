@@ -81,15 +81,17 @@ export async function assertNoSymlinkComponents(
 /**
  * Open a path already canonicalised (no symlink components) so that a symlink
  * swapped in after validation cannot redirect the handle. Darwin: the kernel
- * refuses any symlink component atomically. Linux: the leaf is O_NOFOLLOW and,
- * for reads, the kernel's name for the handle must equal the validated path.
+ * refuses any symlink component atomically. Linux: the leaf is O_NOFOLLOW and
+ * the kernel's name for the handle must equal the validated path, so nothing is
+ * read or written through a redirected handle. The check follows the open, so on
+ * Linux a creating open can still leave an empty file in the other directory,
+ * and callers' rename and link stay path-based.
  * Other platforms cannot prove this and are refused.
  */
 export async function openContained(canonical, flags, mode) {
   if (process.platform !== "linux" && process.platform !== "darwin")
     throw failure("unsupported-platform", "durable containment cannot be verified");
   const darwin = process.platform === "darwin";
-  const reading = !(flags & (O_WRONLY | O_RDWR));
   const openFlags = flags | O_NONBLOCK | (darwin ? DARWIN_O_NOFOLLOW_ANY : O_NOFOLLOW);
   // A concurrent rename over the file makes Linux report "<path> (deleted)";
   // reopen to get the current file rather than failing the reader.
@@ -102,7 +104,7 @@ export async function openContained(canonical, flags, mode) {
         throw failure("symlink", "durable paths must not contain symlinks", error);
       throw error;
     }
-    if (darwin || !reading) return handle;
+    if (darwin) return handle;
     const opened = await readlink(`/proc/self/fd/${handle.fd}`).catch(async (cause) => {
       await handle.close();
       throw failure("unsupported-platform", "durable containment cannot be verified", cause);
@@ -243,6 +245,8 @@ async function appendLine(path, line, { mode = 0o600, waitMs = 10_000 }) {
 // Holders that outlasted a full wait, by lock path (a reused pid, or a release
 // that failed in this process). While that same holder remains, later appends
 // try once, so a queue behind it costs one wait rather than one wait each.
+// An entry is kept until an append on that path succeeds, so the map holds
+// at most one small record per stuck path for the life of the process.
 const stuckLocks = new Map();
 
 async function waitForLock(path, waitMs) {
@@ -257,12 +261,13 @@ async function waitForLock(path, waitMs) {
     } catch (error) {
       if (error.code !== "durable-locked") throw error;
       if (Date.now() >= deadline) {
-        const holder = (await inspectLock(path, Infinity))?.identity;
+        const holder = (await inspectLock(path, Infinity).catch(() => null))?.identity;
         if (holder) stuckLocks.set(key, { holder, waitMs });
         throw error;
       }
       if (stuck && waitMs <= stuck.waitMs) {
-        if ((await inspectLock(path, Infinity))?.identity === stuck.holder) throw error;
+        const current = await inspectLock(path, Infinity).catch(() => null);
+        if (current?.identity === stuck.holder) throw error;
         stuck = undefined;
       }
     }
@@ -305,7 +310,8 @@ async function publishOwner(path, token) {
   }
 }
 
-// Describe an existing lock: null if it vanished. Liveness is authoritative and
+// Describe an existing lock: null if it vanished; any other failure to stat it
+// is thrown, so it is never mistaken for a release. Liveness is authoritative and
 // age-independent: a process that exits mid-release leaves a lock younger than
 // staleMs that age alone can never reclaim, silently dropping every append behind
 // it. A provably-dead owner is reclaimed at any age; a live owner is never
@@ -313,7 +319,10 @@ async function publishOwner(path, token) {
 // the staleMs bound, measured from createdAt or, for an empty or malformed
 // record, from the file's mtime. An unreadable lock is never stale.
 async function inspectLock(path, staleMs) {
-  const info = await lstat(path, { bigint: true }).catch(() => null);
+  const info = await lstat(path, { bigint: true }).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
   if (!info) return null;
   // A holder that cannot be read is still identified, so that a queue behind it
   // can tell it has not changed.
