@@ -8,6 +8,8 @@ import inventory from "./fixtures/json-migration/edge-inventory.json" with { typ
 import { resolveConsumerInput } from "../lib/consumer-adapters/index.mjs";
 import { digest } from "../lib/schema-runtime/index.mjs";
 import { resolvePlanInput } from "../csm-plan/lib/input-resolver.mjs";
+import { writeNormsArtifact } from "../csm-scan/lib/scan/write.mjs";
+import { NORMS_PRODUCER_DESCRIPTOR } from "../csm-scan/lib/scan/norms.mjs";
 import { resolveBddInput } from "../csm-build/lib/bdd-input-resolver.mjs";
 import {
   createBuildState,
@@ -166,6 +168,77 @@ test("feasible edges execute their real consumer resolvers and preserve identity
     );
     assert.equal(validatePublicationDescriptor(publication).sourceRunId, "run-replay-source");
     assert.equal((await snapshotPublicationInputs(publication, { root }))[0].path, evidencePath);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("csm-plan resolves the NORMS.json envelope that csm-scan writes (X-XREQ1-1)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "csm-replay-norms-"));
+  try {
+    const findings = {
+      generated: "2026-08-26",
+      repos: [
+        {
+          overview: { name: "replay", path: "/replay" },
+          deep: NORMS_PRODUCER_DESCRIPTOR.dimensions.map(({ id }) => ({
+            dimension: id,
+            signal: "none",
+            confidence: "low",
+            coverage: 0,
+            findings: {},
+          })),
+        },
+      ],
+    };
+    const { envelope } = await writeNormsArtifact(findings, join(root, "NORMS.json"));
+
+    for (const [label, input] of [
+      ["file", "NORMS.json"],
+      ["object", envelope],
+      ["descriptor", { value: envelope }],
+    ]) {
+      const result = await resolvePlanInput("norms", input, { root });
+      assert.equal(result.status, "resolved", `${label}: ${result.code}`);
+      assert.equal(result.kind, "norms", label);
+      assert.equal(result.schema, "csm-norms/1", label);
+      assert.equal(result.owner, "csm-scan", label);
+      assert.equal(result.runId, envelope.run.runId, label);
+      assert.equal(result.sourceDigest, envelope.artifact.digest, label);
+      assert.deepEqual(result.value, envelope.payload, label);
+    }
+    const reject = async (input, code, options = {}) => {
+      const result = await resolvePlanInput("norms", input, { root, ...options });
+      assert.equal(result.status, "rejected", code);
+      assert.equal(result.code, code);
+    };
+    const tampered = structuredClone(envelope);
+    tampered.payload.source.repositoryCount = 99;
+    await writeFile(join(root, "tampered.json"), JSON.stringify(tampered));
+    await reject("tampered.json", "digest-mismatch");
+    await reject(tampered, "digest-mismatch");
+
+    const foreign = structuredClone(envelope);
+    foreign.artifact.owner = "csm-review";
+    await reject(foreign, "ownership-mismatch");
+    await reject("NORMS.json", "ownership-mismatch", { expectedOwner: "csm-review" });
+
+    // A resealed payload still has to be a csm-norms/1 record.
+    const reseal = (change) => {
+      const copy = structuredClone(envelope);
+      change(copy.payload);
+      copy.payload.artifactDigest = digest({ ...copy.payload, artifactDigest: null });
+      copy.artifact.digest = copy.payload.artifactDigest;
+      return copy;
+    };
+    await reject(
+      reseal((payload) => delete payload.repositories),
+      "schema-invalid",
+    );
+    await reject(
+      reseal((payload) => (payload.schema = "csm-research/1")),
+      "schema-invalid",
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

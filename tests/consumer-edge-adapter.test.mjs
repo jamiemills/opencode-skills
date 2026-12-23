@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveConsumerInput } from "../lib/consumer-adapters/index.mjs";
+import { CONSUMER_EDGES, resolveConsumerInput } from "../lib/consumer-adapters/index.mjs";
 import { digest as canonicalDigest } from "../lib/schema-runtime/index.mjs";
 
 const norms = {
@@ -12,6 +12,7 @@ const norms = {
 norms.artifactDigest = canonicalDigest(norms);
 const inputs = {
   "scan->review": norms,
+  "scan->plan": norms,
   "ddd->plan": {
     format: "csm-ddd-graph/1",
     runId: "run-ddd",
@@ -46,6 +47,14 @@ for (const edge of Object.keys(inputs)) {
     assert.equal(result.code, edge === "ddd->plan" ? "schema-invalid" : "bare-payload");
   });
 }
+
+test("scan->plan declares the csm-scan norms handoff to csm-plan", () => {
+  assert.deepEqual(CONSUMER_EDGES["scan->plan"], {
+    schema: "csm-norms/1",
+    owner: "csm-scan",
+    consumer: "csm-plan",
+  });
+});
 
 test("adapters reject wrong owner, unknown revision, stale digest, and projections", async () => {
   assert.equal(
