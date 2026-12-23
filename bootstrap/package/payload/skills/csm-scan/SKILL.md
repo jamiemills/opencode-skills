@@ -166,7 +166,163 @@ Coverage counts complete eligible claims divided by all eligible claims. `not_ap
 
 ## Privacy
 
-Privacy filtering occurs **before** findings persistence, enrichment, console diagnostics, and Markdown. Output excludes emails, personal names, raw CODEOWNERS identities, raw commit subjects, absolute paths (POSIX/Windows/UNC), URL credentials/query/fragment, secrets, SARIF messages/snippets/code flows, SBOM contacts/serials/download/VCS URLs/hashes, and arbitrary result excerpts. Git contributors become aggregate counts; ownership identities become report-local opaque tokens. CLI stdout/stderr and errors pass a sanitized reporter boundary. SARIF and SBOM input is projected to bounded, identifier-only metadata. Sensitive values in scanner models, plugin observations, and the global cross-repo snapshot abort the run before the sole write. In the ten legacy dimensions (Structure through Operations) an absolute host path quoted by repository content is redacted rather than aborting the run. Before `NORMS.json` is written, every string and key is span-redacted (secret shapes, emails, URL userinfo, query and fragment, absolute paths) and then verified; `privacy.status: "passed"` records that verification, and a residual match aborts the write. The address rule keeps retina image names such as `name@2x.png` in clear on purpose: after the `@` come digits, `x.` and `png`, `jpg`, `jpeg`, `gif` or `webp` (in any letter case), with no letter, digit, `_`, `-` or further `.name` after that. Pattern redaction cannot recognise a secret that has no known shape or label. For example, these are still written in clear unless a token shape also matches: a password in an argument array, such as `["mysql","-p<value>"]` (apart from the element after "--password"); object keys and JSON text, such as `{"--password": "<value>"}` or `{"password": "<value>"}`; a value after a space following `--passwd`, `--pass`, `--pwd`, `--db-password`, `--token`, `--secret`, `--api-key`, `-password` or `--PASSWORD` (`--pass=` and `--pwd=` too); the names `pwd`, `pass`, `DB_PASS`, `dbPassword`, `My_Password`, `my_passwd`, `my_api_key`, `secret_key`, `private_key`, `aws_secret_access_key` and `db_password_prod`; `MY_PASSWORD = "<value>"`, `MY_PASSWORD: <value>` and `my_password: <value>`; all but the first word after a label such as `password:`, as in `password => "<value>"`, `password: str = "<value>"` or a quoted phrase; `Authorization` with `Digest`, another scheme or none, and `'Authorization' => 'Bearer <value>'`; the passwords of other tools, as in `mysqld -p<value>`, `sshpass -p <value>`, `curl -u name:<value>`, `redis-cli -a <value>` or `<password><value></password>`; a cookie such as `Cookie: sid=<value>`; a `Bearer <value>` with no `Authorization` before it; a webhook URL such as `https://h/hooks/<value>`; `passphrase=<value>`, `credential=<value>` and `openssl -passin pass:<value>`; and addresses at `localhost`, an IP literal or a non-ASCII domain, or written with `%40`. Redaction also looks for command-line passwords, but only by their shape, so a password, or part of one, can remain in NORMS.json. Call a value plain when it is made only of ASCII letters, digits and `! @ # % ^ * + = ~ _ . , : / ? -`, does not start with `-`, and holds neither `://` nor anything like the `@name.tld` of an email address. A plain value is redacted in `--password=<value>`, and in `mysql -p<password>` (also other MySQL and MariaDB client commands, such as `mariadb-dump` and `mysqlimport`) in a short, simple command, whose lines may be joined with `\` continuations. An unquoted attached `-p` value shaped like a port mapping (1 to 5 digits, a colon, 1 to 5 digits, optionally `/tcp` or `/udp`), as in `mysql -p3306:3306` or `mysql -p1234:5678`, is kept, so a password of that shape remains there. A plain value that follows `--password` on the same line, with only spaces or tabs between the two, is redacted when it is wrapped in unescaped quotes, holds a digit or one of `! @ # % ^ * + = ~ _`, is directly followed by the closing quote or backtick of the text around the command (as in `sh -c "tool --password hunter"`), or ends the command (at the end of the line, or followed by `;`, `&`, `|` or an option that starts with an ASCII letter after its one or two dashes, such as `-h` or `--host`). The same rule also redacts the last word of a prose line such as `see --password below`. A plain value on the next line after a `\` line continuation is redacted even when it is an ordinary word with more text after it, and so is the element that follows "--password" in an array or in quoted list text (with the same quotes on both), as in `["tool", "--password", "hunter1"]`, unless it starts with `$` or is another option name. Otherwise it can remain: for example an unquoted word of letters followed by a word that is not such an option, a redirect, a comment or a `\` line continuation. A value that anything else separates from `--password` can remain even when it is quoted or holds a digit: for example a value on the next line with no `\`, a YAML list item below `- --password`, or a second quoted argument with no comma, as in `"--password" "hunter1"`. A value that is not plain can also remain, wholly or partly, for example one that starts with `$` (usually a variable reference), holds a quote, bracket, `<` or `>`, or looks partly like a URL or an email address. Redaction does not make a password a security finding: it is reported only if the text also matches a token family. For instance, `--password "<value>"` at the end of a line, with 16 or more characters and no spaces or quotes in the value, matches `Generic Token`. Redaction, but not the fail-before-write gate, also covers a literal `Authorization` value written with escaped quotes, as `headers["Authorization"] = ...`, as `set("Authorization", ...)` or with the `ApiKey` scheme. An assignment written in text is redacted in three cases. First, after a label: `password`, `passwd`, `secret`, `token`, `bearer`, `session`, `api_key`, `client_secret`, `access_token`, `refresh_token` or `auth_token` (each `_` here may also be `-` or be left out), or a name that starts with a letter, holds letters, digits, `_` and `-`, and ends in `_token`. Any letter case counts, and no letter, digit or `_` may stand directly before the label. Then comes `:` or `=`, with or without spaces or line breaks on either side. The next run of characters with no space or line break in it is redacted, whatever it holds. Second, after a capital name: capital letters, digits and `_`, holding `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN` or `_PWD` with no capital letter directly after that word, and with no letter, digit, `_` or `$` directly before the name. Then comes `=` with nothing on either side of it. Redacted are: a quoted value (`"..."` or `'...'`), up to the next quote of the same kind on the same line; an unquoted value that does not start with a space, quote, backtick, `;`, `&`, `|`, `$`, `<`, `{`, `(` or `[`, up to the next space, quote, backtick, `;`, `&` or `|`; and a value after `(` that does not start with a space, quote, backtick, `;`, `&`, `|`, `$`, `(` or `)` and is not a name directly followed by `.`, `(` or `[`, up to the next space, quote, backtick, `;`, `&`, `|`, `(` or `)`. Third, after a lower-case name: lower-case letters, digits and `_`, ending in `_password`, `_pwd` or `_secret`, with no letter, digit, `_` or `$` directly before it. Then comes `=`, with spaces or tabs around it allowed when a quote follows. Redacted are: a quoted value that is not empty, does not start with `$`, `<` or `{{`, and has its closing quote on the same line (a backslash escapes the next character); and an unquoted value, which runs to the next space, quote, backtick, `;`, `&`, `|` or the end of the text, when it does not start with `$`, `=` or `,` and holds no comma, bracket, brace, `<` or `>`. Such an unquoted value is kept when it is a property access (a name, then `.`, `?.`, `::` or `->`, then a letter or `_`), or starts with the word `None`, `null`, `nil`, `true`, `false` or `undefined` with no letter, digit, `_` or `-` directly after that word. A name that also fits the first case, such as `PASSWD`, `API_TOKEN` or `client_secret`, is handled by the first case alone: of `client_secret = "two words"` only `"two` is redacted. The second and third cases are redaction only, not the fail-before-write gate. Every other form of assignment is left in clear, unless another rule described here takes it (a token shape, an address, a URL part, an absolute path, an `Authorization` value or a command-line password). For example, each of these keeps `<value>` in clear: `my_password: <value>`, `my_password = <value>`, `` my_password=`<value>` ``, `my_password="$<value>"`, `my_password="<value>` (no closing quote), `my_password=$<value>`, `my_password=ab,<value>`, `my_password=get(<value>)`, `my_password=form.<value>`, `my_password=null.<value>`, `my_password=ab <value>`, `` A_PWD=`<value>` ``, `A_PWD="<value>` (no closing quote), `A_PWD=ab <value>`, `A_PWD=ab;<value>`, `A_PWD=(b <value>)`, `A_PWD=( <value>)`, `A_PWD = "<value>"`, `A_PWD: <value>`, `A_PWD=$<value>`, `A_PWD={<value>`, `A_PWD=($<value>)` and `A_PWD=(env.<value>)`. The Google API Key family also matches public browser keys (for example Firebase client configuration), so such a finding needs a manual check.
+Privacy filtering occurs **before** findings persistence, enrichment, console diagnostics, and Markdown. The report models leave out raw CODEOWNERS identities, raw commit subjects, SARIF messages/snippets/code flows, SBOM contacts/serials/download/VCS URLs/hashes, and arbitrary result excerpts. Secrets, addresses, URL parts and paths quoted in the remaining text are matched by patterns, which can miss one: see [What span redaction hides](#what-span-redaction-hides-and-what-it-does-not). Git contributors become aggregate counts; ownership identities become report-local opaque tokens. CLI stdout/stderr and errors pass a sanitized reporter boundary. SARIF and SBOM input is projected to bounded, identifier-only metadata. Sensitive values in scanner models, plugin observations, and the global cross-repo snapshot abort the run before the sole write. In the ten legacy dimensions (Structure through Operations) an absolute host path quoted by repository content is redacted rather than aborting the run. Before `NORMS.json` is written, every string and key is passed through `redactArtifactValue` and then checked by `assertArtifactRedacted`; `privacy.status: "passed"` records that check, and a string it would still change aborts the write. Redaction does not make a password a security finding: it is reported only if the text also matches a token family. For instance, `--password` followed by a quoted value of 16 or more letters and digits at the end of a line matches `Generic Token`. The Google API Key family also matches public browser keys (for example Firebase client configuration), so such a finding needs a manual check.
+
+### What span redaction hides, and what it does not
+
+The definition is `redactArtifactValue` in `lib/scan/shared/privacy.mjs`, with the rules held in `LEADING_SPANS`, `SECRET_SPANS`, `FLOOR_SPANS`, `ABSOLUTE_PATH_SPANS`, `RETINA_SPANS`, `SECRET_TOKEN_FAMILIES`, `isPasswordElement`, `hideBelowFloor` and `SEGMENT` and the patterns and functions they use: text those rules match is replaced. Other text can go too: where the check across a segment boundary finds a match, or repeated passes do not settle, the whole string is replaced.
+
+In the examples `<value>` stands for the secret, a run of 12 letters and digits, and `<word>` for 12 letters. A count gives another length or kind, as in `<36 letters and digits>` or `<4 digits>`. `<address>` stands for a made-up email address, `<newline>` for a line break and `<backtick>` for a backtick. The unit tests run each example as one string, apart from the argument array in the last list, which is passed as data.
+
+Some inputs whose secret is hidden, for example:
+
+<!-- redaction-examples: redactArtifactValue hidden -->
+
+- `password=<value>`
+- `secret: <value>`
+- `api-key = <value>`
+- `my_token:<value>`
+- `password: $<value>`
+- `épassword=<value>`
+- `MY_PASSWORD=<value>`
+- `A_PWD='two <value>'`
+- `A_PWD=(<value>)`
+- `DB_PASSWD=ab,<value>`
+- `my_password=<value>`
+- `my_password = "two <value>"`
+- `db_pwd='<value>'`
+- `app_secret=ab$<value>`
+- `my_password=null-<value>`
+- `my_password=None_<value>`
+- `Authorization: Bearer <value>`
+- `Authorization: ApiKey <value>`
+- `headers["Authorization"] = "Bearer <value>"`
+- `set("Authorization", "Bearer <value>")`
+- `mysql -p<value> db`
+- `mariadb-dump -p<value> db`
+- `tool --password=<value>`
+- `tool --password <value> extra`
+- `tool --password "<word>" extra`
+- `sh -c "tool --password <word>"`
+- `tool --password <word> -h db`
+- `see --password <word>`
+- `tool --password \<newline>  <word> extra`
+- `["tool", "--password", "<word>"]`
+- `ghp_<36 letters and digits>`
+- `AKIA<16 capital letters and digits>`
+- `https://user:<value>@host.invalid/path`
+- `https://host.invalid/path?state=<value>`
+- `<value>@host.invalid`
+- `<value>@2x.example.invalid`
+- `see /home/<value>/notes`
+- `<8200 letters and digits> <value>`
+
+<!-- /redaction-examples -->
+
+Some inputs whose secret is left in clear, for example:
+
+<!-- redaction-examples: redactArtifactValue clear -->
+
+- `secret: token: <value>`
+- `my_password=db_pwd="<value>"`
+- `password: my_token: <value>`
+- `--password t_token: <value>`
+- `A_PWD="<value> token: b"`
+- `my_password="<value> token: b"`
+- `A_PWD=<address>,<value>`
+- `my_password=<address>:<value>`
+- `client_secret = "two <value>"`
+- `PASSWD="two <value>"`
+- `password => "<value>"`
+- `password: str = "<value>"`
+- `my_password: <value>`
+- `my_password = <value>`
+- `my_password=<backtick><value><backtick>`
+- `my_password="$<value>"`
+- `my_password="<value>`
+- `my_password=$<value>`
+- `my_password=ab,<value>`
+- `my_password=get(<value>)`
+- `my_password=form.<value>`
+- `my_password=null.<value>`
+- `my_password=None:<value>`
+- `my_password=ab <value>`
+- `A_PWD=<backtick><value><backtick>`
+- `A_PWD="<value>`
+- `A_PWD=ab <value>`
+- `A_PWD=ab;<value>`
+- `A_PWD=(b <value>)`
+- `A_PWD=( <value>)`
+- `A_PWD = "<value>"`
+- `A_PWD: <value>`
+- `A_PWD=$<value>`
+- `A_PWD={<value>`
+- `A_PWD=($<value>)`
+- `A_PWD=(env.<value>)`
+- `MY_PASSWORD = "<value>"`
+- `MY_PASSWORD: <value>`
+- `pwd=<value>`
+- `DB_PASS=<value>`
+- `dbPassword=<value>`
+- `My_Password=<value>`
+- `my_passwd=<value>`
+- `my_api_key=<value>`
+- `secret_key=<value>`
+- `private_key=<value>`
+- `aws_secret_access_key=<value>`
+- `db_password_prod=<value>`
+- `passphrase=<value>`
+- `credential=<value>`
+- `Cookie: sid=<value>`
+- `Bearer <value>`
+- `Authorization: <value>`
+- `Authorization: Digest <value>`
+- `'Authorization' => 'Bearer <value>'`
+- `mysql -p<4 digits>:<4 digits>`
+- `<value>@2x.png`
+- `<value>@3x.webp`
+- `<value>@localhost`
+- `<value>@[192.0.2.1]`
+- `<value>@exämple.invalid`
+- `<value>%40host.invalid`
+- `https://host.invalid/hooks/<value>`
+- `{"--password": "<value>"}`
+- `{"password": "<value>"}`
+- `["mysql","-p<value>"]`
+- `tool --passwd <value>`
+- `tool --pass <value>`
+- `tool --pass=<value>`
+- `tool --pwd <value>`
+- `tool --pwd=<value>`
+- `tool --db-password <value>`
+- `tool --token <value>`
+- `tool --secret <value>`
+- `tool --api-key <value>`
+- `tool -password <value>`
+- `tool --PASSWORD <value>`
+- `tool --password <word> extra`
+- `tool --password <word> > log`
+- `tool --password <word> # note`
+- `tool --password<newline><value>`
+- `tool --password "$<value>"`
+- `"--password" "<value>"`
+- `args:<newline>  - --password<newline>  - <value>`
+- `openssl -passin pass:<value>`
+- `mysqld -p<value>`
+- `sshpass -p <value>`
+- `curl -u name:<value>`
+- `redis-cli -a <value>`
+- `<password><value></password>`
+
+<!-- /redaction-examples -->
+
+An argument array passed as data, not as text:
+
+<!-- redaction-examples: redactArtifactValue.json hidden -->
+
+- `["tool", "--password", "<word>"]`
+
+<!-- /redaction-examples -->
 
 ## Plugins
 

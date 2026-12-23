@@ -96,8 +96,8 @@
       },
       {
         "path": "payload/skills/csm-scan/SKILL.md",
-        "sha256": "75ab55ec13fc527a90c37c3cd6f14e4f8a04cab9fb0431b8859c2c29a99e65a1",
-        "bytes": 69352,
+        "sha256": "c89d897407fbd4c4337aa386c194786a4c877bf675bb3ecccf66f341aac2bd9f",
+        "bytes": 66731,
         "mode": "0644"
       },
       {
@@ -800,7 +800,7 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/capabilities.json",
-        "sha256": "95a1b531e86f82bb76d9a1e732a25021edd4ed0cdca4250adda09da098bbe9b5",
+        "sha256": "639ad759e48de4a50f71877cd095fadc74df99526404aae9ca31ff9c5e15f861",
         "bytes": 26286,
         "mode": "0644"
       },
@@ -2282,8 +2282,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/shared/privacy.mjs",
-        "sha256": "3a38460526ef773ff96d02d403c5db4e42fa04fcdd1565661b067193d8ec0a02",
-        "bytes": 34490,
+        "sha256": "9201bd8ef9e85c5eaa84bbda5f8e9e626e22f766ce802554b92044b642eb39e6",
+        "bytes": 35041,
         "mode": "0644"
       },
       {
