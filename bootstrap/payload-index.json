@@ -584,8 +584,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "f200bec00dec86ef247f8b1b142088e8e9044ee21aad59c621d0081de6defdc6",
-        "bytes": 10776,
+        "sha256": "4ff07d8afca8bc9641cbf4591275af80a3758c0cd4ed305527366e0a225acd46",
+        "bytes": 10939,
         "mode": "0644"
       },
       {
@@ -986,8 +986,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/docker-worker-provider.mjs",
-        "sha256": "ccf5ed3f9a503971bd69dfd2016b986595fa261d2d76e20f274f3fdfcaec6333",
-        "bytes": 43258,
+        "sha256": "3432602acb1135d2d17332357bc1ccc48095701599449f1ba1295de123602e97",
+        "bytes": 42781,
         "mode": "0644"
       },
       {
@@ -1010,8 +1010,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/env-scrub.mjs",
-        "sha256": "4e6ae197f6bc1d6453642ac90a12b52fcc3e48dd65bd7bf1fd965d578bfc8828",
-        "bytes": 3552,
+        "sha256": "2eea376352343160073f1cf73db768a0721f3ffc305b801250d68cba98bc95e9",
+        "bytes": 3651,
         "mode": "0644"
       },
       {

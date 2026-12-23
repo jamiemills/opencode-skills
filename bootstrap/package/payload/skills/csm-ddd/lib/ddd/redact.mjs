@@ -33,7 +33,8 @@ const UNC_PATH_RE =
 // four or more (an even number, as escaping produces), also an even number of
 // backslashes between them. This runs after the other path rules, so that it
 // cannot split a drive path they remove whole.
-// Not matched as UNC paths, so left in clear wholly or in part:
+// The pattern is the definition of what counts. Some examples of text that is
+// left in clear wholly or in part:
 // - three, five or any other odd number of leading backslashes above one;
 // - two leading backslashes and two or more backslashes as the separator
 //   (\\srv\\share);
@@ -48,7 +49,9 @@ const UNC_PATH_RE =
 //   separate combining mark;
 // - a path glued to a letter or digit in front, and a host with no share;
 // - whatever follows a space, quote, apostrophe, backtick, comma, semicolon,
-//   ")" or "]" inside a path: every path rule stops there.
+//   ")" or "]" inside a path: every path rule stops there;
+// - a backslash written in another encoding, such as %5C, \u005c, \x5c,
+//   &#92; or the full-width character.
 const UNC_VARIANT_RE =
   /(?:(?<![\p{L}\p{N}\\])|(?<=\\[nrt]))(?:(?:\\{2}){2,}(?:\?|[\p{L}\p{N}_.$@-]+)(?:(?:\\{2})+|\/)|\\{2}(?:\?|[\p{L}\p{N}_.$@-]+)[\\/])[^\s\\/"'`,;)\]:*<>|][^\s"'`,;)\]]*/gu;
 // The lookbehind allows one attempt per run of address characters, so a long run
