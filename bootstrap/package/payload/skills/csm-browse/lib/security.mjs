@@ -1015,7 +1015,8 @@ function joinParsed(x, y, strings) {
 // with it the `value` beside a `name` that differs, and the second item of a
 // two-item list whose first is a text that differs: a further application could
 // still hide those. One descent: each part answers whether it is the same, so
-// whether a `name` differs comes from its own visit.
+// whether a `name` differs comes from its own visit. Where `next` has no `name`
+// of its own, the two names are compared directly.
 export function withoutUnsettled(last, next) {
   return descend(last, next, (was, is) => {
     if (Object.is(was, is)) return { out: { out: is, same: true } };
