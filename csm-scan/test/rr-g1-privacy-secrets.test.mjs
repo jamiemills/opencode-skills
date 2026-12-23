@@ -785,3 +785,55 @@ test("R-V3-3 the listed credential shapes are still in clear", () => {
     assert.ok(JSON.stringify(out).includes(FAKE), `hidden: ${JSON.stringify(value)}`);
   }
 });
+
+// CO-28: a `*_token` name and a URL are tried once in each run, with the output
+// unchanged. The expected values are those of the code before that change.
+test("CO-28 names and URLs late in a run are redacted as before", () => {
+  const dashes = "-".repeat(5);
+  // Lower case, so that only the gate pattern takes the header.
+  const header = `${dashes}begin private key${dashes}`;
+  for (const [input, expected] of [
+    [`a-a-a-x_token=${FAKE}`, "[redacted]"],
+    [`see a-b-x_token: ${FAKE} now`, "see [redacted] now"],
+    [`1-a-b_token=${FAKE}`, "1-[redacted]"],
+    // The header match ends inside a run, where a name may begin.
+    [`${header}x-y_token=${FAKE}`, "[redacted][redacted]"],
+    [`${header}_token=${FAKE}`, `[redacted]_token=${FAKE}`],
+    [`a_token-a_token=${FAKE} b-b_token = ${FAKE}`, "[redacted] [redacted]"],
+    ["a-a-token-a-a", "a-a-token-a-a"],
+    [`http://http://h?q=${FAKE}`, "http://http://h"],
+    [`a-http://h/p#${FAKE}`, "a-http://h/p"],
+    [`https://h/https://i?q=${FAKE}`, "https://h/https://i"],
+    // No word boundary before the first `http`, so the second one is tried.
+    [`xhttp://http://h?q=${FAKE}`, "xhttp://http://h"],
+    [`http://h?q=${FAKE} http://i#${FAKE}`, "http://h http://i"],
+    [`HTTP://h/Http://i?${FAKE}`, "HTTP://h/Http://i"],
+    [`http://h/(http://i)?q=${FAKE}`, `http://h/(http://i)?q=${FAKE}`],
+    ["http://http://http://h", "http://http://http://h"],
+  ])
+    assert.equal(redactArtifactValue(input), expected, JSON.stringify(input));
+});
+
+// Four times the line length: about 4 times the time, up to about 8 where the
+// longer lines no longer share a segment. Quadratic patterns gave about 30.
+test("CO-28 redaction time grows in step with the line length", () => {
+  for (const unit of ["a-", "sk-", "token-", "http://"]) {
+    const measure = () => {
+      const [small, large] = [2000, 8000].map((width) => {
+        const line = `${unit.repeat(width).slice(0, width - 1)}\n`;
+        const input = line.repeat(8);
+        let best = Infinity;
+        for (let sample = 0; sample < 3; sample += 1) {
+          const start = performance.now();
+          redactArtifactValue(input);
+          best = Math.min(best, performance.now() - start);
+        }
+        return best;
+      });
+      return large / Math.max(small, 0.5);
+    };
+    let ratio = measure();
+    if (ratio >= 16) ratio = measure();
+    assert.ok(ratio < 16, `${unit}: x${ratio.toFixed(1)}`);
+  }
+});

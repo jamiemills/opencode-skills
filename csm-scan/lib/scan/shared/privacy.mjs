@@ -33,8 +33,13 @@ const WINDOWS_ABSOLUTE = /(?:^|[\s"'=(])[A-Za-z]:[\\/][^\s"'<>]*/;
 const UNC_PATH = /(?:^|[\s"'=(])(?:\\\\|\\\\\\\\)[^\\\s]+(?:\\|\\\\)[^\s"'<>]+/;
 // After `Authorization: <scheme>` every literal is a credential, however short;
 // only placeholders and the prose word "authentication" are exempt.
+// A `*_token` name is tried only at its first possible start in a run of name
+// characters (the lookbehind). The earlier start matches whenever a later one
+// would, and ends at the same place, so no match is lost and `a-a-a-…` stays
+// linear. It does not look back past a key block header: that match ends inside
+// a run, where the next one may begin.
 const SECRET =
-  /(?:-----BEGIN[ ](?:RSA |EC |OPENSSH )?PRIVATE[ ]KEY-----|\b(?:bearer|password|passwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session)\s*[:=]\s*\S+|\b[a-z][a-z0-9_-]*_token\s*[:=]\s*\S+|\b(?:gh[opusr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b|authorization["']?\s*[:=]\s*["'`]?(?:bearer|basic|token)\s+(?:["'](?=[^\s"'`,;)+]))?(?!<[^<>\n]{0,64}>|\$[A-Za-z_{(]|authentication(?![A-Za-z0-9_~+/=-]))[^\s"'`\\]+)/i;
+  /(?:-----BEGIN[ ](?:RSA |EC |OPENSSH )?PRIVATE[ ]KEY-----|\b(?:bearer|password|passwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session)\s*[:=]\s*\S+|\b(?=[a-z])(?<!\b[a-z](?:[a-z0-9_-](?<!PRIVATE[ ]KEY-----))*?)[a-z][a-z0-9_-]*_token\s*[:=]\s*\S+|\b(?:gh[opusr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b|authorization["']?\s*[:=]\s*["'`]?(?:bearer|basic|token)\s+(?:["'](?=[^\s"'`,;)+]))?(?!<[^<>\n]{0,64}>|\$[A-Za-z_{(]|authentication(?![A-Za-z0-9_~+/=-]))[^\s"'`\\]+)/i;
 const URL_CREDENTIAL = /\bhttps?:\/\/[^\s/@:]+:[^\s/@]+@/i;
 const OWNER_IDENTITY = /(?:^|[\s"'])@[A-Za-z0-9][A-Za-z0-9_-]{1,38}\b/;
 const PERSONAL_NAME = /\b[A-Z][a-z]{1,30}\s+[A-Z][a-z]{1,30}\b/;
@@ -209,7 +214,13 @@ const LEADING_SPANS = Object.freeze([
   ],
   // URL userinfo (password or bare token), then query and fragment.
   [/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/?#"'<>\\]+@/gi, (_match, scheme) => scheme],
-  [/\b(https?:\/\/[^\s"'<>?#)\]`]+)[?#][^\s"'<>)\]`]*/gi, (_match, base) => base],
+  // A URL is tried only where no earlier one sits in the same run of base
+  // characters: that one matches whenever the later one would, over the same
+  // text. A match ends before a character no base holds.
+  [
+    /\b(?=https?:\/\/)(?<!\bhttps?:\/\/[^\s"'<>?#)\]`]*?)(https?:\/\/[^\s"'<>?#)\]`]+)[?#][^\s"'<>)\]`]*/gi,
+    (_match, base) => base,
+  ],
   // `git@host:` is a transport user, not a person; `name@2x.png` is an asset.
   [
     /(?<![A-Za-z0-9._%+-])(?!git@[A-Za-z0-9.-]+:)[A-Za-z0-9._%+-]+@(?!\d+x\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
@@ -311,19 +322,19 @@ const RETINA_LIKE_ADDRESS = new RegExp(
 );
 const RETINA_SPANS = Object.freeze([...ARTIFACT_SPANS, [RETINA_LIKE_ADDRESS, redacted]]);
 
-// Several patterns backtrack quadratically and repository strings are
-// unbounded. So a long string is cut into segments of whole lines, at most
+// A pattern may backtrack badly on input not tried here, and repository strings
+// are unbounded. So a long string is cut into segments of whole lines, at most
 // SEGMENT characters each, and a longer line is replaced outright. The seam
 // check also reads the whole lines on both sides of each boundary.
 //
-// Measured cost (three or more runs each, best taken, loaded laptop, so read
-// the figures as rough). Time grows in step with the number of lines. It grows
-// faster than the line length up to the bound: in the worst shapes found
-// (`a-`, `sk-`, `http://` repeated), 4 times the line length took about 12 to
-// 15 times as long for one line, and about 32 times for 25 or 100 lines, where
-// 25 lines of 8,000 characters took 1 to 4 s. Against the code before the floor
-// rules and their leak check were added, the same input took from 0.9 to about
-// 9 times as long (median 1.9); the high end is text dense with redactions.
+// Measured cost (best of three, loaded laptop, so read the figures as rough).
+// Time grows in step with the length of the text. Four times the line length
+// took at most about 5.5 times as long for one line. For 25 or 100 lines it mostly took
+// 7 to 9 times as long: a line over half SEGMENT fills a segment alone, so each
+// seam reads two whole lines again. The worst shape found, `a@2x.png-` repeated,
+// took about 13 times, probably because its redacted text is longer. 25 lines of
+// 8,000 characters of `a-` take about 90 ms; text dense with redactions takes
+// more, for example 160 ms for `--password \` newline `token: ` repeated.
 const SEGMENT = 8192;
 // Cross-line matches (`password:` then the value) are checked this far either
 // side of a segment boundary.
