@@ -65,8 +65,8 @@ carries:
 | `kind`          | `action` or `decision`                   |
 
 `appendTrace(entry, { file })` and `recordDecision(entry, { file })` create the
-directory, validate that `ts` is UTC (throwing on a non-UTC timestamp), redact
-credentials (see below), and append. Appends are **concurrency-safe**: each
+directory, validate that `ts` is UTC (throwing on a non-UTC timestamp), apply
+redaction (see below), and append. Appends are **concurrency-safe**: each
 record is serialized to one line and written with exactly one `write()` on an
 `O_APPEND` descriptor, which is atomic across processes on **local POSIX** (best
 effort elsewhere). A record whose line would be too large is **truncated with a
@@ -77,84 +77,141 @@ effort elsewhere). A record whose line would be too large is **truncated with a
 
 Redaction is trigger-based and best effort: a safety net, not a licence to pass
 secrets to the trace log. It is not a guarantee, so callers must keep
-credentials out of trace fields. After the first credential name, flag, header
-or scheme in a field, the rest of that field is replaced with [REDACTED],
-including any harmless text, so put evidence you need to read before it or in
-another field.
+credentials out of trace fields.
 
-**In text**, a string is kept up to the end of the first of these triggers, and
-everything after it, on any line, is replaced:
+Trace records are redacted before they are written. The rules are `redactString`
+and `redact` in `scripts/lib/trace-log.mjs`, with `TRIGGERS`, `WORD`,
+`SEPARATOR`, `KEY_RE`, `PLAIN_KEY_WORDS`, `MAX_KEY_NAME`, `isPlainKeyName`,
+`FLAG_TOKEN`, `FLAG_RE`, `FLAG_ONLY_RE`, `WORD_RE`, `BARE_NAME_RE`,
+`VALUE_KEY_RE`, `CREDENTIAL_NAME_KEY_RE`, `NO_VALUE_RE`, `URL_PASSWORD_RE`,
+`URL_TOKEN_RE`, `beforeUserinfo`, `isSecretFlag`, `isSecretName`,
+`isCredentialName` and `RECORD_FIELDS`: the text those rules select is replaced
+with `[REDACTED]`, and redaction changes no other text. In the examples,
+`<value>` stands for the secret.
 
-1. A credential name followed by `:` or `=` (this covers `=>` and `==`), or a
-   quoted name followed by a comma. The names, in any case and also inside
-   longer names, are `token`, `secret`, `password`, `passwd`, `passphrase`,
-   `pwd`, `authorization`, `cookie`, `credential`, and `api`, `access`,
-   `private`, `secret`, `auth`, `client`, `ssh`, `signing`, `encryption`,
-   `account` or `master` followed by `key` (joined directly or by `_`, `.` or
-   `-`). The plurals `cookies`, `credentials`, `passwords`, `secrets` and
-   `apiKeys` count. A name running on into lower-case letters (`tokenizer`,
-   `tokens`) does not.
-2. The word `key` on its own, or as a camel-case `Key`, followed by the same
-   separators. Exempt are names ending in `primary`, `foreign`, `cache`,
-   `partition`, `sort`, `row`, `composite`, `surrogate`, `unique`, `index`,
-   `public` or `idempotency` followed by `key`, unless the name also contains
-   `secret`, `token`, `passw`, `auth`, `private` or `api`.
-3. A `--` flag containing one of the names in 1, with or without a value
-   separator.
-4. `Bearer` in any case, anywhere.
-5. `Basic` or `BASIC` followed by `:` or `=`, or at the end of a line.
-6. `credentials`, `api key`, `api_key` or `apikey` (or `api keys`) followed by a
-   space and more text on the same line.
-7. `curl` followed on the same line by a separate `-b`, `-p`, `-u` or `-U`.
+In the first two lists each input is the text of a field.
 
-A whole string is replaced when a quoted `value` key comes before a quoted
-`name` or `key` that names a credential. URL userinfo is redacted too: URL
-passwords, and URL user tokens of 16 or more characters. A trigger followed only
-by whitespace, an empty value or one closing quote or bracket changes nothing.
+Hidden, for example:
 
-**In structured values**, one rule decides names in text and in fields, including
-secret-named fields: an object field's whole value is replaced when the text rule
-would cut after that field name followed by `:`. So `token`, `userPwd`,
-`credentials`, `passwordHash`, `tokenCount` and a field called `key` are
-replaced, while `primaryKey`, `cache_key`, `tokens`, `maxTokens` and `note` are
-not. Booleans and null stay. In an object whose `name` or `key` holds such a
-name, every other field is replaced too; the slot holding the name stays
-readable, as do the record's own fields (`ts`, `runId`, `actor`, `action`,
-`target`, `justification`, `outcome`, `kind`, `label`), which are redacted only
-as text. In an array, an element that is only such a name, or only such a flag,
-replaces every later element. Two consequences follow: a field called `key` is
-replaced even when it holds something harmless (`{"key": "Content-Type"}`); and
-for a name such as `secret-scan`, a list loses the entries after it, and an
-object that holds it as its `name` or `key` loses its other fields.
+<!-- redaction-examples: traceLog hidden -->
 
-**Still written in clear:**
+- `password=<value>` name and value
+- `DB_PWD: <value>`
+- `{"apiKey": "<value>"}`
+- `"token", "<value>"`
+- `:password => "<value>"`
+- `userPwd=<value>`
+- `credentials: <value>`
+- `key: <value>`
+- `tokenCount: <value>` harmless text that is lost
+- `secret-scan: <value>` harmless text that is lost
+- `the bearer of <value>` harmless text that is lost
+- `password reset, see credentials <value>` prose
+- `login --token <value>` flag
+- `Authorization: Basic <value>`
+- `Bearer\n<value>`
+- `Ocp-Apim-Subscription-Key: <value>`
+- `env.API_KEY=<value>`
+- `curl -u admin:<value> https://h.invalid`
+- `{"value": "<value>", "name": "Cookie"}`
+- `https://u:<value>@h.invalid` URL userinfo: a password
+- `https://<16 letters and digits>@h.invalid` URL userinfo: a user part
+- `https://u:<value>token="ab,cd@h.invalid`
 
-- A value with no name or trigger.
-- Prose without a separator: `the token, VALUE`, `password is VALUE`,
-  `password VALUE`, `password, VALUE`, `Authorization VALUE`,
-  `cookie sid=VALUE`.
-- Other separators: `password | VALUE`, `password -> VALUE`, XML
-  `<password>VALUE</password>`, a full-width colon, percent-encoded `%3D` or
-  `%3A`, and two quoted strings with no comma (`"password" "VALUE"`).
-- Names not listed, in text or as fields: `tokens` (also `TOKENS`) and
-  `maxTokens`, a name running into lower-case letters (`tokenvalue`), plurals
-  such as `passwds`, `keys` or `privateKeys`, the exempt key names
-  (`primaryKey`, `primary_key`, `public_key` and the like), `auth`, `pass`,
-  `passcode`, `pin`, `session_id`, `sig`, and a name with more than four dotted
-  parts or more than 64 characters after the credential word.
-- Flags: `--key`, `--auth`, `--pass`, `--tokens` in a string, and short flags
-  such as `-t` or `mysql -pVALUE`.
-- `curl`: an attached value (`-uUSER:VALUE`), bundled flags (`-su`), `--user`, a
-  flag on a continuation line, and an argument array
-  `["curl", "-u", "VALUE"]`.
-- Schemes: a standalone `Basic VALUE` or `Token VALUE`, and lower-case `basic:`.
-- Arrays: a value placed before the header name; the elements after
-  `["--token=x", ...]` or after a sentence element such as
-  `["curl", "-H", "Authorization: x", ...]`.
-- Objects: `{"Name": ..., "Value": ...}` with capital letters; unquoted
-  `value: VALUE, name: Cookie`; a secret used as a field name.
-- URLs: a user token shorter than 16 characters, a secret in the path, or a
-  query parameter with an unlisted name such as `?sig=`.
+<!-- /redaction-examples -->
+
+**Still written in clear**, for example:
+
+<!-- redaction-examples: traceLog clear -->
+
+- `<value>` no name
+- `the token is <value>`
+- `password is <value>`
+- `password <value>`
+- `password, <value>`
+- `cookie sid=<value>`
+- `env["API_KEY"] = "<value>"`
+- `password[0]=<value>`
+- `name: DB_PASSWORD\nvalue: <value>`
+- `password for admin: <value>`
+- `**password**: <value>`
+- `\u0022password\u0022: <value>`
+- `password+=<value>`
+- `password?=<value>`
+- `password!=<value>`
+- `password | <value>`
+- `password -> <value>`
+- `<password><value></password>`
+- `password%3D<value>`
+- `password%3A<value>`
+- `password：<value>`
+- `"password" "<value>"`
+- `key1=<value>`
+- `keyValue=<value>`
+- `myKEY: <value>`
+- `primaryKey: <value>`
+- `privateKeys: <value>`
+- `tokens: <value>`
+- `maxTokens: <value>`
+- `password.a.b.c.d.e=<value>`
+- `password_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=<value>`
+- `tokenvalue: <value>`
+- `auth: <value>`
+- `pass=<value>`
+- `session_id=<value>`
+- `-password <value>`
+- `--key <value>`
+- `--auth <value>`
+- `mysql -p<value>`
+- `curl -uadmin:<value> https://h.invalid`
+- `curl --user admin:<value> https://h.invalid`
+- `Basic <value>`
+- `basic: <value>`
+- `Token <value>`
+- `https://u:ab/<value>@h.invalid`
+- `https://u:ab?<value>@h.invalid`
+- `https://u:ab#<value>@h.invalid`
+- `https://u:ab"<value>@h.invalid`
+- `https://u:ab <value>@h.invalid`
+- `https://<value>@h.invalid`
+- `https://h.invalid/?sig=<value>`
+- `value: <value>, name: Cookie`
+
+<!-- /redaction-examples -->
+
+In the next two lists each input is JSON, given as the value of a field.
+
+Hidden, for example secret-named fields and header objects:
+
+<!-- redaction-examples: traceLog.json hidden -->
+
+- `{"userPwd": "<value>"}`
+- `{"name": "Cookie", "value": "<value>"}`
+- `{"key": "userPwd", "other": "<value>"}`
+- `["--token", "<value>"]`
+- `["X-API-Key", "<value>"]`
+
+<!-- /redaction-examples -->
+
+Left in clear, for example:
+
+<!-- redaction-examples: traceLog.json clear -->
+
+- `{"id": "Cookie", "value": "<value>"}`
+- `{"field": "password", "val": "<value>"}`
+- `{"header": "Cookie", "value": "<value>"}`
+- `{"Name": "password", "Value": "<value>"}`
+- `{"name": "Cookie ", "value": "<value>"}`
+- `["Cookie ", "<value>"]`
+- `["<value>", "Cookie"]`
+- `["curl", "-u", "<value>"]`
+- `{"<value>": 1}`
+
+<!-- /redaction-examples -->
+
+After the first credential name, flag, header or scheme in a field, the rest of
+that field is replaced with [REDACTED], including any harmless text, so put
+evidence you need to read before it or in another field.
 
 If a previous write left a torn tail, the next record closes that line and
 carries `tornTailBefore`.

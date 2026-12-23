@@ -19,6 +19,7 @@ import { redactPayload, redactSecretValues } from "../csm-orchestrate/lib/teleme
 import { attestDockerWorker } from "../csm-orchestrate/lib/docker-worker-provider.mjs";
 import { scrubChildEnv } from "../csm-orchestrate/lib/env-scrub.mjs";
 import { consoleLine } from "../scripts/run-orchestrator.mjs";
+import { appendTrace } from "../scripts/lib/trace-log.mjs";
 import {
   DEFAULT_EGRESS_DRAIN_MS,
   DEFAULT_PUBLISH_TIMEOUT_MS,
@@ -497,28 +498,38 @@ test("G102/redaction-list-doc: both redaction lists name pass keys and Basic val
 
 test("G104/merge-condition: the shapes still written in clear are listed", () => {
   const doc = "docs/action-traces-and-cleanup.md";
-  const clear = section(doc, "**Still written in clear:**", "If a previous write");
-  for (const shape of [
-    "A value with no name or trigger",
-    "`password is VALUE`",
-    "`cookie sid=VALUE`",
-    "`password -> VALUE`",
-    "`<password>VALUE</password>`",
-    "full-width colon",
-    "percent-encoded `%3D` or `%3A`",
-    '`"password" "VALUE"`',
-    "`maxTokens`",
-    "`privateKeys`",
-    "`session_id`",
-    "more than four dotted parts or more than 64 characters",
-    "`mysql -pVALUE`",
-    '`["curl", "-u", "VALUE"]`',
-    "lower-case `basic:`",
-    "a value placed before the header name",
-    "a secret used as a field name",
-    "a user token shorter than 16 characters",
-  ])
-    assert.ok(clear.includes(shape), `${doc} must list ${shape} as written in clear`);
+  // Each shape, the list that holds it and its examples there. The examples are
+  // run by the R3-1 test below; a structured shape is in the JSON list.
+  const shapes = [
+    ["A value with no name or trigger", "traceLog", ["<value>"]],
+    ["`password is VALUE`", "traceLog", ["password is <value>"]],
+    ["`cookie sid=VALUE`", "traceLog", ["cookie sid=<value>"]],
+    ["`password -> VALUE`", "traceLog", ["password -> <value>"]],
+    ["`<password>VALUE</password>`", "traceLog", ["<password><value></password>"]],
+    ["full-width colon", "traceLog", ["password\uff1a<value>"]],
+    ["percent-encoded `%3D` or `%3A`", "traceLog", ["password%3D<value>", "password%3A<value>"]],
+    ['`"password" "VALUE"`', "traceLog", ['"password" "<value>"']],
+    ["`maxTokens`", "traceLog", ["maxTokens: <value>"]],
+    ["`privateKeys`", "traceLog", ["privateKeys: <value>"]],
+    ["`session_id`", "traceLog", ["session_id=<value>"]],
+    [
+      "more than four dotted parts or more than 64 characters",
+      "traceLog",
+      ["password.a.b.c.d.e=<value>", `password_${"a".repeat(65)}=<value>`],
+    ],
+    ["`mysql -pVALUE`", "traceLog", ["mysql -p<value>"]],
+    ['`["curl", "-u", "VALUE"]`', "traceLog.json", ['["curl", "-u", "<value>"]']],
+    ["lower-case `basic:`", "traceLog", ["basic: <value>"]],
+    ["a value placed before the header name", "traceLog.json", ['["<value>", "Cookie"]']],
+    ["a secret used as a field name", "traceLog.json", ['{"<value>": 1}']],
+    ["a user token shorter than 16 characters", "traceLog", ["https://<value>@h.invalid"]],
+  ];
+  const lists = exampleLists(read(doc), doc);
+  for (const [shape, id, examples] of shapes) {
+    const clear = lists.find((list) => list.id === id && list.kind === "clear");
+    for (const example of examples)
+      assert.ok(clear?.examples.includes(example), `${doc} must show ${shape}: ${example}`);
+  }
   has(doc, /the rest of that field is replaced with \[REDACTED\]/);
 });
 
@@ -727,15 +738,29 @@ test("FU-109: the documented trace redaction matches redactTraceValue", () => {
 
 // Documents that show what a redactor or filter does as example lists. Each list
 // is read from the document and run, so that none of it can drift from the code.
-const REDACTION_EXAMPLE_DOCS = ["docs/dynamic-worker-runtime.md"];
+const REDACTION_EXAMPLE_DOCS = [
+  "docs/dynamic-worker-runtime.md",
+  "docs/action-traces-and-cleanup.md",
+];
+// The trace redactor is not exported: write one entry to a log of the test's
+// own, which is removed again, and read the stored line back.
+async function storedTraceLine(fields) {
+  const dir = mkdtempSync(join(tmpdir(), "csm-doc-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const entry = { runId: "r", actor: "a", action: "b", target: "t", outcome: "o" };
+    await appendTrace({ justification: "j", ...entry, ...fields }, { file });
+    return readFileSync(file, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 // Whether each id's function hid the placeholder values, or left the last one.
-const textOutcome = (redact) => (input, values) => {
-  const output = redact(input);
-  return {
-    hidden: values.every((value) => !sharesRun(output, value)),
-    clear: values.length > 0 && output.includes(values.at(-1)),
-  };
-};
+const judge = (output, values) => ({
+  hidden: values.every((value) => !sharesRun(output, value)),
+  clear: values.length > 0 && output.includes(values.at(-1)),
+});
+const textOutcome = (redact) => (input, values) => judge(redact(input), values);
 const flagOutcome = (removed) => (input, values) => {
   const hidden = removed(input, values);
   return { hidden, clear: !hidden };
@@ -756,6 +781,9 @@ const REDACTION_IDS = {
   consoleLine: textOutcome(consoleLine),
   redactTraceValue: textOutcome((text) => redactTraceValue(text)),
   redactSecretValues: textOutcome(redactSecretValues),
+  traceLog: async (input, values) => judge(await storedTraceLine({ justification: input }), values),
+  "traceLog.json": async (input, values) =>
+    judge(await storedTraceLine({ detail: JSON.parse(input) }), values),
   "redactTraceValue.key": flagOutcome((key) => redactTraceValue({ [key]: "v" })[key] !== "v"),
   scrubChildEnv: flagOutcome((input) => {
     const name = envName(input);
@@ -821,7 +849,7 @@ function exampleLists(text, rel) {
   });
 }
 
-test("R3-1: every redaction example in the documents behaves as listed", () => {
+test("R3-1: every redaction example in the documents behaves as listed", async () => {
   const wrong = [];
   for (const rel of REDACTION_EXAMPLE_DOCS) {
     const lists = exampleLists(read(rel), rel);
@@ -830,7 +858,82 @@ test("R3-1: every redaction example in the documents behaves as listed", () => {
       assert.ok(Object.hasOwn(REDACTION_IDS, id), `${rel}: unknown example id ${id}`);
       for (const example of examples) {
         const { input, values } = expand(example);
-        if (!REDACTION_IDS[id](input, values)[kind]) wrong.push(`${id} ${kind}: ${example}`);
+        const outcome = await REDACTION_IDS[id](input, values);
+        if (!outcome[kind]) wrong.push(`${id} ${kind}: ${example}`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// The names a redaction passage gives for its rules, by the file that holds them.
+const REDACTION_SYMBOLS = {
+  "docs/dynamic-worker-runtime.md": {
+    "csm-orchestrate/lib/recovery.mjs": [
+      "redactTraceValue",
+      "SECRET_SHAPES",
+      "PREFIXED_SHAPES",
+      "ASSIGNED_VALUES",
+      "SECRET_KEY",
+    ],
+    "csm-orchestrate/lib/telemetry.mjs": ["redactSecretValues", "SECRET_VALUE_PATTERNS"],
+    "csm-orchestrate/lib/env-scrub.mjs": [
+      "scrubChildEnv",
+      "SENSITIVE_ENV_PATTERNS",
+      "BENIGN_ENV_NAMES",
+      "URL_USERINFO",
+      "URL_PASSWORD_START",
+    ],
+    "csm-orchestrate/lib/docker-worker-provider.mjs": [
+      "envEntryHasCredential",
+      "CREDENTIAL_ENV_SEGMENTS",
+      "CREDENTIAL_ENV_SUBSTRINGS",
+      "BENIGN_ENV_NAMES",
+      "URL_USERINFO_RE",
+    ],
+    "scripts/run-orchestrator.mjs": ["consoleLine"],
+  },
+  "docs/action-traces-and-cleanup.md": {
+    "scripts/lib/trace-log.mjs": [
+      "redactString",
+      "redact",
+      "TRIGGERS",
+      "WORD",
+      "SEPARATOR",
+      "KEY_RE",
+      "PLAIN_KEY_WORDS",
+      "MAX_KEY_NAME",
+      "isPlainKeyName",
+      "FLAG_TOKEN",
+      "FLAG_RE",
+      "FLAG_ONLY_RE",
+      "WORD_RE",
+      "BARE_NAME_RE",
+      "VALUE_KEY_RE",
+      "CREDENTIAL_NAME_KEY_RE",
+      "NO_VALUE_RE",
+      "URL_PASSWORD_RE",
+      "URL_TOKEN_RE",
+      "beforeUserinfo",
+      "isSecretFlag",
+      "isSecretName",
+      "isCredentialName",
+      "RECORD_FIELDS",
+    ],
+  },
+};
+
+test("R3-1: every symbol a redaction passage names exists", () => {
+  assert.deepEqual(Object.keys(REDACTION_SYMBOLS).toSorted(), REDACTION_EXAMPLE_DOCS.toSorted());
+  const wrong = [];
+  for (const [doc, sources] of Object.entries(REDACTION_SYMBOLS)) {
+    const text = read(doc);
+    for (const [source, symbols] of Object.entries(sources)) {
+      const code = read(source);
+      for (const symbol of symbols) {
+        if (!new RegExp(`(?:const|let|function) ${symbol}\\b`).test(code))
+          wrong.push(`${source} does not declare ${symbol}`);
+        if (!text.includes(`\`${symbol}\``)) wrong.push(`${doc} does not name ${symbol}`);
       }
     }
   }
