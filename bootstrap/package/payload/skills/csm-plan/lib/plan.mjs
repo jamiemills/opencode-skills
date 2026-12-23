@@ -120,6 +120,17 @@ export function verifyEvaluatorReceipt(receipt) {
   return receiptDigest === digest(body);
 }
 
+// The task list a verdict is about. `spikeCandidate` is left out because closing
+// a plan clears it after the receipt has been checked.
+function boundTasks(tasks) {
+  if (!Array.isArray(tasks)) return tasks ?? [];
+  return tasks.map((task) => {
+    if (!isRecord(task)) return task;
+    const { spikeCandidate: _cleared, ...bound } = task;
+    return bound;
+  });
+}
+
 // The record identity and contract an evaluator verdict is about.
 export function evaluatorReceiptInputs(value) {
   return {
@@ -129,6 +140,7 @@ export function evaluatorReceiptInputs(value) {
     controlDigest: digest(value?.control ?? {}),
     goalDigest: digest(value?.goal ?? {}),
     acceptanceDigest: digest(value?.acceptanceCriteria ?? []),
+    tasksDigest: digest(boundTasks(value?.tasks)),
   };
 }
 
@@ -153,6 +165,8 @@ function receiptDescribes(value, receipt) {
     )
   )
     return false;
+  // Receipts issued before the task list was bound carry no task digest.
+  if (actual.tasksDigest !== undefined && actual.tasksDigest !== expected.tasksDigest) return false;
   if (actual.controlDigest === expected.controlDigest) return true;
   return (value.journal ?? []).some(
     (event) =>
@@ -607,11 +621,29 @@ function semanticErrors(input) {
   return errors;
 }
 
+// A /2 record whose history starts on or after this instant may not claim
+// completion over open or missing tasks; older records stay readable. An
+// unreadable first timestamp does not earn the exemption.
+const COMPLETE_TASKS_RULE_FROM = Date.parse("2026-10-01T00:00:00Z");
+
+function completionErrors(value) {
+  if (value?.schema !== PLAN_SCHEMA_V2 || value.status !== "complete") return [];
+  if (Date.parse(value.journal?.[0]?.timestamp) < COMPLETE_TASKS_RULE_FROM) return [];
+  const tasks = Array.isArray(value.tasks) ? value.tasks : [];
+  if (tasks.length === 0) return ["/tasks a complete plan must have at least one task"];
+  return tasks.flatMap((task, index) =>
+    isTerminalWorkStatus(String(task?.status).toLowerCase())
+      ? []
+      : [`/tasks/${index}/status must be terminal on a complete plan`],
+  );
+}
+
 export function validatePlanArtifact(value) {
   const schemaId = value?.schema === PLAN_SCHEMA_V2 ? PLAN_SCHEMA_V2 : PLAN_SCHEMA;
   const result = validator.validate(schemaId, value);
   const errors = result.errors.map((error) => `${error.instancePath || "/"} ${error.message}`);
   errors.push(...semanticErrors(value));
+  errors.push(...completionErrors(value));
   return { valid: errors.length === 0, errors };
 }
 
@@ -731,13 +763,20 @@ export async function writePlanArtifact(path, value) {
       if (error.code !== "ENOENT" && error.code !== "terminal-replacement") throw error;
       if (error.code === "terminal-replacement") throw error;
     }
-    const serialized = serializePlanArtifact(value);
     // Writes are exclusive-create, so this can only refuse a new record: a /2
     // plan is not born complete with open work or without a passing verdict.
-    if (value.schema === PLAN_SCHEMA_V2 && value.status === "complete") {
+    const bornComplete = value.schema === PLAN_SCHEMA_V2 && value.status === "complete";
+    // Ahead of validation, so open work is refused by its own error code. A
+    // malformed record is left for validation to report.
+    if (
+      bornComplete &&
+      isRecord(value.control) &&
+      Array.isArray(value.tasks) &&
+      value.tasks.every(isRecord)
+    )
       assertNoOpenPlanWork(value);
-      requirePassingReceipt(value);
-    }
+    const serialized = serializePlanArtifact(value);
+    if (bornComplete) requirePassingReceipt(value);
     await atomicWrite(absolute, serialized, {
       root,
       exclusive: true,
