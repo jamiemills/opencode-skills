@@ -145,7 +145,12 @@ function closureIsExplicit(closure) {
   );
 }
 
+// A finding that is not a plain object cannot be read, so it is never closed.
+const isReadableFinding = (finding) =>
+  finding !== null && typeof finding === "object" && !Array.isArray(finding);
+
 export function findingIsClosed(finding, required = true) {
+  if (!isReadableFinding(finding)) return false;
   if (!required) return true;
   const closure = finding?.closure;
   return closureIsExplicit(closure) && closure.status === "closed";
@@ -156,7 +161,7 @@ export function unresolvedFindings(record) {
   const required = closureRequired(record);
   return record.findings
     .filter((finding) => !findingIsClosed(finding, required))
-    .map((finding) => finding.id ?? "?");
+    .map((finding) => finding?.id ?? "?");
 }
 
 export function canSaveVerified(record) {
@@ -232,6 +237,7 @@ export function remainingWork(record) {
     verification === "verified" ||
     String(record?.schema).startsWith("csm-review-findings/");
   if (needsFindings && !hasFindings) reasons.push("findings=missing");
+  if (hasFindings && !record.findings.every(isReadableFinding)) reasons.push("findings=malformed");
   if (openTasks.length > 0) reasons.push(`tasks=${openTasks.join(",")}`);
   if (active > 0) reasons.push(`active=${active}`);
   if (openState) reasons.push(`state=${state}`);
