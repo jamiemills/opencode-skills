@@ -866,8 +866,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/csm-autoresearch-adapter.mjs",
-        "sha256": "363f53e8d5fa289caf60d49b60551a1c6d81e8ceddaed6a76803539e090e23bd",
-        "bytes": 17254,
+        "sha256": "8cd32033d30217776064c18fdc731b13b808f68262b142be277015ca1830d1aa",
+        "bytes": 17446,
         "mode": "0644"
       },
       {
