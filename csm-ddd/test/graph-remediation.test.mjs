@@ -175,3 +175,16 @@ test("I-27 question ids follow the subject when a new directory appears", async 
   const id = before.questions.find((q) => q.subject === "billing").id;
   assert.equal(after.questions.find((q) => q.id === id)?.subject, "billing");
 });
+
+test("FU-080 an absolute Python import inside a package does not name a sibling file", async (t) => {
+  const files = {
+    "svc/logging.py": "def x():\n    pass\n",
+    "svc/a.py": "from logging import x\n",
+  };
+  const seams = async (extra) => {
+    const analysis = await analyze(tempRepo(t, { ...files, ...extra }));
+    return analysis.synthesis.seams.map((s) => s.path);
+  };
+  assert.deepEqual(await seams({ "svc/__init__.py": "" }), []);
+  assert.deepEqual(await seams({}), ["svc/logging.py"]);
+});

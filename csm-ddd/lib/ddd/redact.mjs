@@ -7,6 +7,9 @@ import { SECRET_TOKEN_FAMILIES, spanMatcher } from "./token-families.mjs";
 const PATH_START_RE = /(?:[A-Za-z]:\\|(?<![\p{L}\p{N}/_.\-)\]+@%]|<redacted-[a-z]+>)\/(?!\/))/u;
 // Well-known absolute roots are redacted after any punctuation or non-ASCII
 // letter too ("-d @/home/..."). Apart from /Users, "./" and "../" stay relative.
+// A root name with nothing after it, glued to punctuation ("@/home"), is left as
+// is: it names only a system directory, and requiring the trailing slash keeps
+// import aliases such as "@/app" readable.
 const ROOTED_PATH_RE =
   /(?<![A-Za-z0-9/])(?:\/Users\/|(?<!(?<![\p{L}\p{N}_.-])\.{1,2})\/(?:home|root|private|tmp|var|etc|opt|usr|Volumes|mnt|srv|data|workspaces?|Library|Applications|System|nfs|builds|run|proc|nix)\/)/u;
 const ABSOLUTE_PATH_RE = new RegExp(
@@ -17,9 +20,22 @@ const ABSOLUTE_PATH_RE = new RegExp(
 const FILE_URL_RE = /(?<![A-Za-z0-9+.-])file:\/+[^\s"'`,;)\]]+/giu;
 // UNC paths: \\server\share, \\?\ and \\.\ forms, and the same with every
 // backslash doubled by JSON escaping. A literal \n, \r or \t may precede one.
+// Text shaped like \\x\y, including some escaped newlines and regex source, is
+// redacted too; the rule errs towards removing text because a one-letter host
+// name is valid.
 const UNC_PATH_RE =
   /(?:(?<![\p{L}\p{N}\\])|(?<=\\[nrt]))(?:\\{4}(?:\?|[\p{L}\p{N}_.$@-]+)\\{2}|\\{2}(?:\?|[\p{L}\p{N}_.$@-]+)\\)[\p{L}\p{N}_$?{%~-][^\s"'`,;)\]]*/gu;
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// Further UNC forms: forward slashes after the leading backslashes, more than one
+// level of escaping, and a share name that starts with punctuation. A path glued
+// to a letter or digit (x\\server\share) is not matched. This runs after the
+// other path rules, so that it cannot split a drive path they remove whole.
+const UNC_VARIANT_RE =
+  /(?:(?<![\p{L}\p{N}\\])|(?<=\\[nrt]))(?:(?:\\{2}){2,}(?:\?|[\p{L}\p{N}_.$@-]+)(?:(?:\\{2})+|\/)|\\{2}(?:\?|[\p{L}\p{N}_.$@-]+)[\\/])[^\s\\/"'`,;)\]:*<>|][^\s"'`,;)\]]*/gu;
+// The lookbehind allows one attempt per run of address characters, so a long run
+// stays linear. An address can also start where the previous one ended, inside
+// such a run, so that one position is tried with the sticky form first.
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const ADJACENT_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/y;
 const SECRET_TOKEN_RE =
   /(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
 const ASSIGN_SECRET_RE =
@@ -45,6 +61,22 @@ export const PRIVACY_LIMITS = Object.freeze({
   maxDepth: 8,
 });
 
+function redactEmails(text) {
+  let out = "";
+  let end = 0;
+  for (;;) {
+    ADJACENT_EMAIL_RE.lastIndex = end;
+    let match = ADJACENT_EMAIL_RE.exec(text);
+    if (!match) {
+      EMAIL_RE.lastIndex = end;
+      match = EMAIL_RE.exec(text);
+    }
+    if (!match) return out + text.slice(end);
+    out += `${text.slice(end, match.index)}<redacted-email>`;
+    end = match.index + match[0].length;
+  }
+}
+
 export function redactText(text) {
   let out = String(text);
   // Secrets go first: path, email and handle rules would otherwise consume part
@@ -62,7 +94,8 @@ export function redactText(text) {
   out = out.replace(FILE_URL_RE, "<redacted-path>");
   out = out.replace(UNC_PATH_RE, "<redacted-path>");
   out = out.replace(ABSOLUTE_PATH_RE, "<redacted-path>");
-  out = out.replace(EMAIL_RE, "<redacted-email>");
+  out = out.replace(UNC_VARIANT_RE, "<redacted-path>");
+  out = redactEmails(out);
   out = out.replace(HANDLE_RE, "<redacted-identity>");
   out = out.replace(
     ASSIGN_SECRET_RE,

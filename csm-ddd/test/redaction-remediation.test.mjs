@@ -272,3 +272,65 @@ test("X-Ib-1 UNC matching is linear on long runs", () => {
   for (const unit of ["\\", "\\\\a", "\\\\a.", " \\\\aaaa"]) redactText(unit.repeat(20_000));
   assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < 5);
 });
+
+const seconds = (run) => {
+  const started = process.hrtime.bigint();
+  run();
+  return Number(process.hrtime.bigint() - started) / 1e9;
+};
+
+test("FU-082 redaction stays linear on long letter runs", () => {
+  // The shorter run goes first so that a quadratic pattern fails in seconds.
+  for (const length of [100_000, 1_000_000]) {
+    const run = "a".repeat(length);
+    const took = seconds(() => assert.equal(redactText(run), run));
+    assert.ok(took < 2, `${length} letters took ${took.toFixed(1)} s`);
+  }
+});
+
+test("FU-082 addresses that run into each other are all redacted", () => {
+  const first = ["a", "bb.co"].join("@");
+  assert.equal(redactText(`${first}_x@dd.com`), "<redacted-email><redacted-email>");
+  const link = ["_x", "bb.co"].join("@");
+  assert.equal(redactText(`${first}${link.repeat(3)}`), "<redacted-email>".repeat(4));
+  const chain = `${first}${link.repeat(50_000)}`;
+  let out;
+  const took = seconds(() => (out = redactText(chain)));
+  assert.ok(took < 2, `a chain of addresses took ${took.toFixed(1)} s`);
+  assert.equal(out.includes("@"), false);
+});
+
+test("X-Ib-1 mixed-slash, multiply escaped and punctuation-share UNC paths are redacted", () => {
+  const slash = "\\";
+  const run = (n) => slash.repeat(n);
+  const paths = [
+    `${run(2)}srv/share/alice`,
+    `${run(2)}srv${slash}share/alice`,
+    `${run(4)}srv/share/alice`,
+    ...[8, 16].map((n) => `${run(n)}srv${run(n / 2)}share${run(n / 2)}alice`),
+    ...[".hidden", "(x", "#x", "&x", "!x", "[x", "+x", "=x", "@x", "^x", "}x"].flatMap((share) =>
+      [1, 2, 4].map((n) => `${run(2 * n)}srv${run(n)}${share}${run(n)}alice`),
+    ),
+  ];
+  for (const path of paths) {
+    for (const [before, after] of [
+      ["", ""],
+      ["open ", " now"],
+      ['"', '"'],
+      [`line${slash}n`, ""],
+    ])
+      assert.equal(redactText(`${before}${path}${after}`), `${before}<redacted-path>${after}`);
+  }
+  // The wider forms must not leave the drive of a drive path behind.
+  assert.equal(redactText(`C:${run(4)}Users${run(4)}alice`), "<redacted-path>");
+  assert.equal(redactText(`C:${run(2)}Users/alice`), "<redacted-path>");
+});
+
+test("X-Ib-1 the wider UNC forms stay linear", () => {
+  const units = ["\\", "\\\\\\\\a", "\\\\a/", "/", "\\\\a\\\\", "n\\\\\\\\"];
+  const took = seconds(() => {
+    for (const unit of units) redactText(unit.repeat(20_000));
+    redactText(`${"\\".repeat(200_000)}a`);
+  });
+  assert.ok(took < 5, `took ${took.toFixed(1)} s`);
+});
