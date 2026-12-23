@@ -2,6 +2,8 @@
 
 import { digest } from "../../../lib/schema-runtime/index.mjs";
 import { assertSchema } from "./contracts.mjs";
+import { HEADER_NAME_RE, STRING_RULES, secretLiterals } from "./decision-adapter/artifact.mjs";
+import { REDACTED_VALUE, SECRET_VALUE_PATTERNS, redactSecretValues } from "./telemetry.mjs";
 
 const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 const PHASE_ID = /^phase-[a-z0-9][a-z0-9-]{1,127}$/;
@@ -472,7 +474,10 @@ const SECRET_SHAPES = [
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIza[A-Za-z0-9_-]{20,}/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  // Only the first `eyJ` at a word start in a run is tried: a later one has a
+  // shorter first part and the same text after the run, so it matches only where
+  // the first does, inside that match. Trying each is quadratic.
+  /\beyJ(?<!\beyJ[A-Za-z0-9_-]*?eyJ)[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /(?<=:\/\/[^/\s:@]{1,256}:)[^/\s@]{1,512}(?=@)/g,
 ];
 // Shapes whose first group is context to keep.
@@ -482,8 +487,8 @@ const PREFIXED_SHAPES = [
   ...ASSIGNED_VALUES,
 ];
 
-// What the decision redactor, which runs after this one, finds by the words in
-// front of it. Hiding one of those words as a value must hide its token too.
+// What the decision redactor finds by the words in front of it. Hiding one of
+// those words as a value must hide its token too.
 const BEARER_PAIR = /()\bBearer\s+\S+/gi;
 const BASIC_PAIR =
   /(authorization(?:\\{0,16}["'])?\s{0,8}[:=,]\s{0,8}(?:\\{0,16}["'])?Basic\s{1,8})[A-Za-z0-9+/=_-]{8,}/gi;
@@ -493,14 +498,18 @@ const BASIC_PAIR =
 // already redacted keeps its marker.
 const OPERATOR_ONLY = /^[=:<>!]+$/;
 
-// Every prefixed shape reads the same text and the values are then hidden
-// together: replacing them in turn let one match destroy the start of another,
-// which left that other value in view.
-function redactPrefixed(text) {
+// `matchAll` copies its pattern, which costs far more than a search that fails.
+const allMatches = (text, pattern) =>
+  text.search(pattern) < 0 ? [] : Array.from(text.matchAll(pattern));
+
+// What every prefixed shape hides, all of them reading the same text: replacing
+// them in turn alone let one match destroy the start of another, which left that
+// other value in view.
+function prefixedSpans(text) {
   // [start of the match, start of what is hidden, end, start of the value].
   // After `=>` the `>` is hidden with the value, as it may belong to it.
   const matchesOf = (shape) =>
-    Array.from(text.matchAll(shape), (match) => {
+    allMatches(text, shape).map((match) => {
       const value = match.index + match[1].length;
       const arrow = match[1].lastIndexOf("=>");
       const from = arrow < 0 ? value : match.index + arrow + 1;
@@ -527,41 +536,275 @@ function redactPrefixed(text) {
     for (const span of covered) spans.push(span);
   }
   spans.sort((a, b) => a[0] - b[0]);
-  let result = "";
-  let covered = -1;
-  for (const [start, end] of spans) {
-    if (start > covered) result += `${text.slice(Math.max(covered, 0), start)}[REDACTED]`;
-    covered = Math.max(covered, end);
+  const merged = [];
+  for (const [from, to] of spans) {
+    const last = merged.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
   }
-  return result + text.slice(Math.max(covered, 0));
+  return merged;
 }
 
-// Known limits of redactTraceValue: each of these stays in clear inside a
-// string. A value under a credential-named object key is hidden whole. A second
-// redactor, redactSecretValues, hides some of these where a caller also runs it.
-// - `token=`, `token:`, `secret=` and `"token":`. The token and secret names are
-//   read after a `--` flag, not as assignments (a token of a known shape, such as
-//   `Bearer ...`, is still hidden). Also a bare `pass:` and `pwd=`.
-// - In the name-and-value forms: all of a value past its first 4,096 characters,
-//   and of an unquoted value everything from the first space, `;`, `&`, quote or
-//   backslash.
-// - In those forms, a value with more than 8 spaces before it.
-// - Run-together names such as `dbpass=`, and `passcode`, `password_1` and
-//   `passwords`.
-// - A URL password when the user name is empty, or when the password contains
-//   `/` or is over 512 characters; when it contains `@`, the part after it.
-// - A URL token with no colon (`https://<token>@host`), unless it has one of the
-//   known token shapes.
-export function redactTraceValue(value, key = "") {
-  if (SECRET_KEY.test(key)) return "[REDACTED]";
-  if (typeof value === "string") {
-    const bare = SECRET_SHAPES.reduce((text, shape) => text.replace(shape, "[REDACTED]"), value);
-    return redactPrefixed(bare);
+// The redaction passes that text has met on its way to a sink are replayed, and
+// each is a function of a state: the text as rewritten so far, and `at`, the
+// position in the first text of each of its characters (-1 for a marker's, null
+// while nothing is rewritten). What a pass removes is recorded in `hidden`, by
+// position in the first text. `spans` are [start, start of what is recorded,
+// end, end of what is recorded if before it], in order and apart.
+function rewrite({ text, at }, spans, marker, hidden) {
+  if (spans.length === 0) return { text, at };
+  let next = "";
+  const nextAt = [];
+  let done = 0;
+  const keep = (end) => {
+    next += text.slice(done, end);
+    for (let index = done; index < end; index += 1) nextAt.push(at ? at[index] : index);
+  };
+  for (const [from, recorded, to, until = to] of spans) {
+    keep(from);
+    for (let index = recorded; index < until; index += 1) {
+      const source = at ? at[index] : index;
+      if (source >= 0) hidden[source] = 1;
+    }
+    next += marker;
+    for (let index = 0; index < marker.length; index += 1) nextAt.push(-1);
+    done = to;
   }
-  if (Array.isArray(value)) return value.map((item) => redactTraceValue(item));
+  keep(text.length);
+  return { text: next, at: nextAt };
+}
+
+// `text.replace(pattern, marker)`, a first group being kept. `recordedPart` gives
+// the start and end, within the replaced part, of what is recorded as hidden.
+const replacing =
+  (pattern, marker, recordedPart = (part) => [0, part.length]) =>
+  (state, hidden) =>
+    rewrite(
+      state,
+      allMatches(state.text, pattern).map((match) => {
+        const from = match.index + (match[1]?.length ?? 0);
+        const end = match.index + match[0].length;
+        const [first, last] = recordedPart(state.text.slice(from, end), state.text[end]);
+        return [from, from + first, end, from + last];
+      }),
+      marker,
+      hidden,
+    );
+
+// Backslashes that escape a quote. Without them a later reading of the text ends
+// a quoted value there, so the console's patterns are not let take them.
+const ESCAPES = /((?<!\\)\\+(?=["']))/;
+
+// The console's name pattern replaces the name and its separator with the value.
+// Not recorded as hidden: the name and separator, a "value" of operator
+// characters, and backslashes before a quote.
+const consolePart = (part, following) => {
+  const name = /^[A-Za-z_-]+\s*[:=]\s*/.exec(part)?.[0].length ?? 0;
+  let end = part.length;
+  if (following === '"' || following === "'") while (end > name && part[end - 1] === "\\") end -= 1;
+  return OPERATOR_ONLY.test(part.slice(name, end)) ? [0, 0] : [name, end];
+};
+
+// redactSecretValues, leaving the backslashes that escape a quote.
+export const redactLine = (line) =>
+  line
+    .split(ESCAPES)
+    .map((piece, index) => (index % 2 === 1 ? piece : redactSecretValues(piece)))
+    .join("");
+
+const occurrences = (text, secret) => {
+  const spans = [];
+  for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + secret.length))
+    spans.push([at, at, at + secret.length]);
+  return spans;
+};
+
+// The trace rule, with every prefixed shape reading the same text.
+const TRACE_RULE = [
+  ...SECRET_SHAPES.map((shape) => replacing(shape, "[REDACTED]")),
+  (state, hidden) =>
+    rewrite(
+      state,
+      prefixedSpans(state.text).map(([from, to]) => [from, from, to]),
+      "[REDACTED]",
+      hidden,
+    ),
+];
+// The trace rule as it was at first, the prefixed shapes replaced in turn.
+const FIRST_RULE = [...SECRET_SHAPES, ...PREFIXED_SHAPES].map((shape) =>
+  replacing(shape, "[REDACTED]"),
+);
+// redactSecretValues (telemetry.mjs).
+const CONSOLE_RULE = SECRET_VALUE_PATTERNS.map((pattern) =>
+  replacing(pattern, REDACTED_VALUE, consolePart),
+);
+// The console line's control characters become spaces; nothing is hidden by it.
+const flatten = (state) =>
+  rewrite(
+    state,
+    Array.from(state.text.matchAll(/[\p{Cc}\u2028\u2029]+/gu), (match) => {
+      const end = match.index + match[0].length;
+      return [match.index, end, end];
+    }),
+    " ",
+    null,
+  );
+const ANY_SHAPE = [
+  ...SECRET_SHAPES,
+  ...PREFIXED_SHAPES,
+  ...ADDED_VALUES,
+  ...SECRET_VALUE_PATTERNS,
+  BEARER_PAIR,
+  BASIC_PAIR,
+  ...STRING_RULES.map(([pattern]) => pattern),
+];
+// Text is redacted once by the run loop, and a failure's message a second time.
+const RUN_LOOP_ROUNDS = 3;
+
+// Marks in `hidden` what these ways to a sink remove from `text`: the first rule
+// and the decision redactor; the console line; and, up to RUN_LOOP_ROUNDS times
+// over the run loop's text, a trace record, the decision wire and the console
+// line. Each rule runs on what the one before it left.
+function markHidden(text, secrets, hidden) {
+  const run = (state, passes) => passes.reduce((now, pass) => pass(now, hidden), state);
+  // The decision redactor's string rules (artifact.mjs).
+  const decision = [
+    ...secrets.map(
+      ({ name, text: secret }) =>
+        (state) =>
+          rewrite(state, occurrences(state.text, secret), `[REDACTED:${name}]`, hidden),
+    ),
+    ...STRING_RULES.map(([pattern, marker]) => replacing(pattern, marker.replace("$1", ""))),
+  ];
+  const console = [flatten, ...TRACE_RULE, ...CONSOLE_RULE];
+  const raw = { text, at: null };
+  const first = run(raw, FIRST_RULE);
+  run(first, [...decision, ...FIRST_RULE, ...decision]);
+  run(first, CONSOLE_RULE);
+  run(raw, [flatten, ...FIRST_RULE, ...CONSOLE_RULE]);
+  run(raw, console);
+  let state = raw;
+  for (let round = 0; round < RUN_LOOP_ROUNDS; round += 1) {
+    // A trace record, then the decision wire.
+    const traced = run(state, TRACE_RULE);
+    run(traced, [...decision, ...TRACE_RULE, ...decision]);
+    // The run loop's text, then the console line.
+    const next = run(traced, CONSOLE_RULE);
+    run(next, console);
+    if (next.text === state.text) return;
+    state = next;
+  }
+}
+
+// The console turns control characters into spaces.
+const flattened = (text) => text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+// A secret as it may be found: as it is, and as a console line leaves it.
+const secretForms = (secrets) => new Set(secrets.flatMap(({ text }) => [text, flattened(text)]));
+// What a redactor leaves where it removed text.
+const MARKER = /\[(?:REDACTED(?::[^\]\n]{0,256})?|redacted)\]/g;
+const SHORTEST_PIECE = 4;
+
+// A function that gives the length of the longest start of `word` that a text no
+// longer than `word` ends with (Knuth-Morris-Pratt, linear in the text).
+function startAtEndOf(word) {
+  const borders = [0];
+  const step = (length, character) => {
+    while (length > 0 && word[length] !== character) length = borders[length - 1];
+    return word[length] === character ? length + 1 : 0;
+  };
+  for (let index = 1; index < word.length; index += 1)
+    borders.push(step(borders.at(-1), word[index]));
+  return (text) => {
+    let length = 0;
+    for (let index = 0; index < text.length; index += 1) length = step(length, text[index]);
+    return length;
+  };
+}
+
+const reversed = (text) => text.split("").toReversed().join("");
+
+// Marks in `hidden` the pieces of a secret, of SHORTEST_PIECE characters or
+// more, that lie beside a marker in `text`: its start before one, its end after
+// one, a middle between two. A redaction that did not know the secret can leave
+// it so.
+function markPieces(text, secrets, hidden) {
+  const markers = allMatches(text, MARKER);
+  if (markers.length === 0) return;
+  // [start, end, after a marker, before a marker] of the text between them.
+  const segments = [];
+  let start = 0;
+  for (const marker of markers) {
+    segments.push([start, marker.index, start > 0, true]);
+    start = marker.index + marker[0].length;
+  }
+  segments.push([start, text.length, true, false]);
+  for (const form of secretForms(secrets)) {
+    if (form.length < SHORTEST_PIECE) continue;
+    const startBefore = startAtEndOf(form);
+    const endAfter = startAtEndOf(reversed(form));
+    for (const [from, to, after, before] of segments) {
+      if (to - from < SHORTEST_PIECE) continue;
+      if (before) {
+        const length = startBefore(text.slice(Math.max(from, to - form.length), to));
+        if (length >= SHORTEST_PIECE) hidden.fill(1, to - length, to);
+      }
+      if (after) {
+        const length = endAfter(reversed(text.slice(from, Math.min(to, from + form.length))));
+        if (length >= SHORTEST_PIECE) hidden.fill(1, from, from + length);
+      }
+      if (after && before && to - from <= form.length && form.includes(text.slice(from, to)))
+        hidden.fill(1, from, to);
+    }
+  }
+}
+
+// Replaces in `text` what markHidden and markPieces mark, and each occurrence of
+// each form of a secret.
+function redactText(text, secrets) {
+  const known = [...secretForms(secrets)].filter((form) => text.includes(form));
+  const flat = flattened(text);
+  const matches = (shape) => text.search(shape) >= 0 || (flat !== text && flat.search(shape) >= 0);
+  const marked = secrets.length > 0 && text.search(MARKER) >= 0;
+  if (known.length === 0 && !marked && !ANY_SHAPE.some(matches)) return text;
+  const hidden = new Uint8Array(text.length);
+  markHidden(text, secrets, hidden);
+  markPieces(text, secrets, hidden);
+  for (const form of known)
+    for (const [from, , to] of occurrences(text, form)) hidden.fill(1, from, to);
+  let result = "";
+  let done = 0;
+  for (let from = hidden.indexOf(1); from >= 0; from = hidden.indexOf(1, done)) {
+    const end = hidden.indexOf(0, from);
+    result += `${text.slice(done, from)}[REDACTED]`;
+    done = end < 0 ? text.length : end;
+  }
+  return result + text.slice(done);
+}
+
+// The secrets a redactor can know by their exact text: the values of the
+// credential-named variables. A shorter value would take ordinary text with it.
+export function environmentSecrets(env = process.env) {
+  return secretLiterals(env).filter(({ text }) => text.length >= 4);
+}
+
+// redactTraceValue replaces a string as redactText does: by SECRET_SHAPES,
+// PREFIXED_SHAPES, ADDED_VALUES, SECRET_VALUE_PATTERNS (telemetry.mjs) and
+// STRING_RULES (artifact.mjs) as markHidden runs them, and by `secrets` and
+// their pieces. Under an object key, SECRET_KEY decides. An array item that
+// HEADER_NAME_RE (artifact.mjs) matches is returned as written: the decision
+// redactor reads it to decide the next item. Examples that tests run are in docs/dynamic-worker-runtime.md.
+export function redactTraceValue(value, key = "", secrets = []) {
+  if (SECRET_KEY.test(key)) return "[REDACTED]";
+  if (typeof value === "string") return redactText(value, secrets);
+  if (Array.isArray(value))
+    return value.map((item) =>
+      typeof item === "string" && HEADER_NAME_RE.test(item)
+        ? item
+        : redactTraceValue(item, "", secrets),
+    );
   if (value && typeof value === "object")
     return Object.fromEntries(
-      Object.entries(value).map(([name, item]) => [name, redactTraceValue(item, name)]),
+      Object.entries(value).map(([name, item]) => [name, redactTraceValue(item, name, secrets)]),
     );
   return value;
 }
@@ -601,7 +844,7 @@ export function createTraceEvent({
       ...(cursorId ? { cursorId } : {}),
     },
     event,
-    data: redactTraceValue(data),
+    data: redactTraceValue(data, "", environmentSecrets()),
   });
 }
 

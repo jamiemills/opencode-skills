@@ -28,6 +28,7 @@ import {
   loadCursor,
   persistCursor,
   persistTerminalReceipt,
+  environmentSecrets,
   redactTraceValue,
   retryDecision,
 } from "./recovery.mjs";
@@ -81,7 +82,8 @@ const RUN_ID = /^run-[a-z0-9][a-z0-9-]{1,127}$/;
 // Text from errors and workers may quote a credential. It is redacted before it
 // is cut, since a cut value no longer matches the shape the redactors go by, and
 // the cut drops the start of a redaction marker rather than leave part of one.
-const redact = (value) => redactSecretValues(redactTraceValue(String(value)));
+const redact = (value) =>
+  redactSecretValues(redactTraceValue(String(value), "", environmentSecrets()));
 
 function redactThenCut(value, limit) {
   const text = redact(value);
