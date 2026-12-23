@@ -58,6 +58,7 @@ function sourceKindFor(record) {
 // or SARIF exceed. Two lists share what the other fields leave: a longer one is
 // cut to its leading entries, never below half the room, and the number left
 // out is recorded. Lists that fit are carried as they are.
+// Omitted counts are relative to the projected lists (at most 4096 components); componentCount is the true total.
 function withBoundedLists(details, first, second) {
   const [firstKey, firstOmitted, firstList] = first;
   const [secondKey, secondOmitted, secondList] = second;

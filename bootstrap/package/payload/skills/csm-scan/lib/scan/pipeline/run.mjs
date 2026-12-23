@@ -403,7 +403,6 @@ async function processExpandedRepo({
     for (const pattern of enriched.inferredPatterns) {
       reporter.inferred(`  [INFERRED] ${pattern.dimension}: ${pattern.pattern}`);
     }
-    reporter.coverage(`  Detection coverage: ${JSON.stringify(validated.coverage)}`);
   }
   return { repo, enriched, validated, trace };
 }
@@ -1155,6 +1154,13 @@ async function runScan({
     );
 
     processed.repo.deep = discloseSurveyGaps(processed.repo.deep, overview);
+    // Printed after disclosure, which lowers coverage, so it matches the artifact.
+    if (reporter) {
+      const coverage = Object.fromEntries(
+        processed.repo.deep.map((entry) => [entry.dimension, entry.coverage]),
+      );
+      reporter.coverage(`  Detection coverage: ${JSON.stringify(coverage)}`);
+    }
 
     repoResults.push(processed.repo);
     scanEntries.push({ overview, deep: processed.repo.deep });

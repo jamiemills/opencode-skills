@@ -239,7 +239,8 @@ const COMMANDS = Object.freeze({
   "rg:json": {
     executable: "rg",
     readsIgnoreFiles: true,
-    buildArgv: (options) => ["--json", ...RG_GLOB_ARGS, "--", literalPattern(options.pattern)],
+    // Without a path, rg searches the open standard input instead.
+    buildArgv: (options) => ["--json", ...RG_GLOB_ARGS, "--", literalPattern(options.pattern), "."],
     exitPolicy: "rg",
     outputPolicy: { maxBytes: COMMAND_LIMITS.rgJsonMaxBytes, encoding: "utf8" },
     timeoutMs: COMMAND_LIMITS.rgJsonTimeoutMs,
