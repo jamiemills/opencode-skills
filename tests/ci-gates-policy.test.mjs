@@ -3,7 +3,18 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -179,6 +190,62 @@ test("J-05c: an informational macOS workflow runs the portability smoke subset",
     "tests/temp-registry.test.mjs",
   ])
     assert.ok(recipe.includes(file), `smoke subset must run ${file}`);
+});
+
+test("CO-3: a self-hosted run masks the Mac's account, home paths and host names first", async () => {
+  // The repository is public, so its job logs are too. A step printed before
+  // the mask is printed unmasked, so the mask must be the first one.
+  const job = jobBlock(await read(".github/workflows/macos-portability.yml"), "macos-portability");
+  const steps = job
+    .slice(job.indexOf("\n    steps:\n") + "\n    steps:\n".length)
+    .split("\n")
+    .filter((line) => line.trim() && !/^\s*#/.test(line))
+    .join("\n");
+  const first = steps.split(/\n(?= {6}- )/)[0];
+  const name = /^ {6}- name: (Keep the Mac's account and home paths out of the log.*)$/m.exec(
+    first,
+  )?.[1];
+  assert.ok(name, `the first step must be the mask step, found:\n${first}`);
+  assert.match(first, /^ {8}if: runner\.environment == 'self-hosted'$/m);
+  const body = stepRun(job, name);
+  assert.ok(body, "the mask step must have a run body");
+  assert.doesNotMatch(body, /set\s+-[a-z]*x|xtrace/, "tracing would print the values unmasked");
+  await withTempDir(async (temp) => {
+    const dir = await realpath(temp);
+    // HOME is a symlink, so the given and the resolved path differ. The "%"
+    // checks the escaping that the workflow command needs.
+    const resolved = path.join(dir, "real%home");
+    const home = path.join(dir, "link-home");
+    await mkdir(resolved);
+    await symlink(resolved, home);
+    const bin = path.join(dir, "bin");
+    await mkdir(bin);
+    for (const [command, script] of [
+      ["id", `case "$1" in -un) echo stub-account ;; -F) echo "Stub Full Name" ;; esac`],
+      ["hostname", `if [ "$1" = -s ]; then echo stub-host; else echo stub-host.invalid; fi`],
+      ["scutil", `echo "Stub $2"`],
+    ])
+      await writeFile(path.join(bin, command), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const result = spawnSync("bash", ["-e", "-c", body], {
+      cwd: dir,
+      env: cleanEnv({ HOME: home, PATH: `${bin}:${process.env.PATH}` }),
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      result.stdout.trimEnd().split("\n"),
+      [
+        home,
+        resolved.replaceAll("%", "%25"),
+        "stub-account",
+        "Stub Full Name",
+        "stub-host.invalid",
+        "stub-host",
+        "Stub ComputerName",
+        "Stub LocalHostName",
+      ].map((value) => `::add-mask::${value}`),
+    );
+  });
 });
 
 test("J-12b: make test runs both producer-validation suites", () => {
@@ -373,5 +440,11 @@ test("D-13b: docs describe owned-path commits and do not offer a hook bypass", a
     assert.doesNotMatch(doc, /(expects|requires) a fully staged tree/, name);
     assert.doesNotMatch(doc, /bypass(?:ing)? with\s+`?(?:git commit )?--no-verify/, name);
     assert.match(doc, /git commit --only -- <(?:owned )?paths>/, name);
+  }
+  // FU-105: the checks above also pass on the text from before the owned-path
+  // form was allowed, so pin the statement that only the current text makes.
+  for (const name of ["AGENTS.md", "docs/worktree-hygiene.md"]) {
+    const doc = (await read(name)).replace(/\s+/g, " ");
+    assert.match(doc, /unstaged guard allows this form/, name);
   }
 });

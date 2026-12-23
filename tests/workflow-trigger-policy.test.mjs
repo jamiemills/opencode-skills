@@ -52,9 +52,47 @@ test("any future workflow containing publication is manually triggerable only", 
 const HOSTED_IMAGE = /^(?:ubuntu|macos|windows)-(?:latest|\d+(?:\.\d+)?)$/;
 const PINNED_RUNNER_WORKFLOW = "macos-portability.yml";
 
-function runnerViolations(name, content) {
+// The runner checks below read lines, not YAML (there is no YAML dependency), so
+// a workflow must first keep to the block shape that reading assumes. A flow
+// mapping, another indent or an escaped key is refused, and so is a key not in
+// these lists (`strategy`, for one) until the list is extended on purpose.
+const TOP_KEY = /^(?:name|on|permissions|env|concurrency|defaults|jobs):(?: |$)/;
+const JOB_ID = /^ {2}[A-Za-z_][\w-]*:\s*(?:#.*)?$/;
+const JOB_KEY =
+  /^ {4}(?:name|needs|if|runs-on|timeout-minutes|permissions|environment|steps|env|continue-on-error):(?: |$)/;
+
+function shapeViolations(name, lines) {
   const violations = [];
-  const lines = content.split(/\r?\n/).filter((line) => !/^\s*#/.test(line));
+  let first = true;
+  let inJobs = false;
+  // null outside a job; "open" until the job's first key has set its indent.
+  let job = null;
+  for (const line of lines.filter((candidate) => candidate.trim())) {
+    const indent = line.length - line.trimStart().length;
+    let allowed = true;
+    if (indent === 0) {
+      inJobs = line.startsWith("jobs:");
+      job = null;
+      allowed = inJobs ? /^jobs:\s*(?:#.*)?$/.test(line) : TOP_KEY.test(line);
+    } else if (first) {
+      allowed = false; // an indented document would hide its top-level keys
+    } else if (inJobs && indent === 2) {
+      allowed = JOB_ID.test(line);
+      job = allowed ? "open" : null;
+    } else if (inJobs) {
+      if (job === null || indent < 4) allowed = false;
+      else if (indent === 4 || job === "open") allowed = JOB_KEY.test(line);
+      if (job === "open") job = "keys";
+    }
+    first = false;
+    if (!allowed) violations.push(`${name}: unexpected workflow shape: ${line.trim()}`);
+  }
+  return violations;
+}
+
+function runnerViolations(name, content) {
+  const lines = content.split(/\r\n?|\n/).filter((line) => !/^\s*#/.test(line));
+  const violations = shapeViolations(name, lines);
   const values = [];
   for (const line of lines.filter((candidate) => /runs-on/i.test(candidate))) {
     const value = /^ {4}runs-on: (\S.*)$/.exec(line)?.[1];
@@ -108,9 +146,25 @@ test("X3-ORCH-3: the runner allowlist refuses each way a job can reach a self-ho
     "quoted key": '    "runs-on": self-hosted',
     "trailing comment": "    runs-on: self-hosted # ubuntu-24.04",
     "reusable workflow": "    uses: other/repo/.github/workflows/build.yml@main",
+    // X4-ORCH-1: shapes that hide a runner selection from a line-by-line check.
+    "flow-style job": 'jobs:\n  build: { uses: "other/repo/.github/workflows/build.yml@main" }\n',
+    "job id at an unusual indent":
+      "jobs:\n   build:\n      uses: other/repo/.github/workflows/build.yml@main\n",
+    "job keys at an unusual indent":
+      "jobs:\n  build:\n      uses: other/repo/.github/workflows/build.yml@main\n",
+    "escaped key": 'jobs:\n  build:\n    "runs\\x2Don": self-hosted\n    steps: []\n',
+    "indented document":
+      '  jobs:\n    build: { uses: "other/repo/.github/workflows/build.yml@main" }\n',
+    "flow-style jobs": 'jobs: { build: { uses: "other/repo/.github/workflows/build.yml@main" } }\n',
+    "carriage return line breaks":
+      "jobs:\r  build:\r    uses: other/repo/.github/workflows/build.yml@main\r",
+    // The key allowlist refuses a later key on purpose, harmless or not, until
+    // somebody reviews it and extends the list here.
+    "job key not yet listed": "    runs-on: ubuntu-24.04\n    strategy:\n      fail-fast: false",
   };
   for (const [label, body] of Object.entries(refused)) {
-    assert.notDeepEqual(runnerViolations("rogue.yml", job(body)), [], label);
+    const workflow = /^ *jobs:/.test(body) ? body : job(body);
+    assert.notDeepEqual(runnerViolations("rogue.yml", workflow), [], label);
   }
   // The pinned workflow may hold one job only: a second one is not covered by the pin.
   const second = `${job("    runs-on: macos-15")}  second:\n    runs-on: self-hosted\n`;

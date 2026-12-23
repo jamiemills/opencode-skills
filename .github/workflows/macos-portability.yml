@@ -21,6 +21,18 @@ name: macOS portability smoke
 # far as the repository's setting reaches (read the workflow changes before
 # approving a run), and keeping the self-hosted runner stopped or unregistered
 # when it is not needed.
+#
+# A self-hosted run's log is public. The first step masks the Mac's home paths,
+# account name, full name and host names. Still visible: the runner name, runner
+# group and machine name in the "Set up job" section, and the runner name in the
+# job header and job metadata; the runner version, OS and labels; the directory
+# layout after the mask (for example ***/<runner folder>/_work/<repo>/<repo>);
+# paths outside the home directory, such as /opt/homebrew, /usr/local and the
+# per-user /var/folders temp directory; tool versions; anything printed before
+# the step ("Set up job", any job-started hook the owner configured);
+# case-changed or slugified forms of the masked strings; and runs of commits or
+# edited workflows that lack the step. So register the runner under a neutral
+# name (./config.sh --name <neutral>, an action for the owner).
 
 on:
   push:
@@ -47,6 +59,20 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Keep the Mac's account and home paths out of the log (self-hosted)
+        # This repository is public, so its job logs are too. Must stay the first step.
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -u
+          mask() { if [ -n "$1" ]; then printf '::add-mask::%s\n' "${1//%/%25}"; fi; }
+          mask "$HOME"
+          mask "$(cd "$HOME" && pwd -P)"
+          mask "$(id -un)"
+          mask "$(id -F)"
+          mask "$(hostname)"
+          mask "$(hostname -s)"
+          mask "$(PATH="$PATH:/usr/sbin" scutil --get ComputerName)"
+          mask "$(PATH="$PATH:/usr/sbin" scutil --get LocalHostName)"
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up Node 22
