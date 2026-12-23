@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -959,6 +959,107 @@ test("R3-1: every symbol a redaction passage names exists", () => {
         if (!text.includes(`\`${symbol}\``)) wrong.push(`${doc} does not name ${symbol}`);
       }
     }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// The inputs are fixed here so that a changed one is noticed; what is written
+// for each is read from the document.
+test("R5-T1: the named trace inputs are written as the document says", async () => {
+  const doc = read("docs/action-traces-and-cleanup.md");
+  const block = /^<!-- redaction-written -->\n([\s\S]*?)^<!-- \/redaction-written -->$/m.exec(doc);
+  assert.ok(block, "no redaction-written block");
+  const items = block[1]
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => {
+      const item = /^- In the (text|value) `([^`]+)`,.* what is written is `([^`]+)`\.$/.exec(line);
+      assert.ok(item, `unreadable item: ${line}`);
+      return { kind: item[1], input: item[2], written: item[3], line };
+    });
+  assert.deepEqual(
+    items.map(({ kind, input }) => `${kind} ${input}`),
+    [
+      "text password: <value>, 12 tests passed",
+      'value {"result": "12 tests passed", "note": "password: <value>"}',
+      "text 12 tests passed",
+      "value [12, true, null]",
+      'value {"__proto__": 1, "b": "plain"}',
+      "value new Date(0)",
+      'value { toJSON: () => "password: <value>" }',
+      'value new String("password: <value>")',
+      'value Buffer.from("plain")',
+      'value Object.assign(Object.create({ name: "Cookie" }), { value: "<value>" })',
+      'value { password: "<value>", toJSON() { return { v: this.password }; } }',
+    ],
+  );
+  assert.match(items[0].line, /the rest of that field is replaced with \[REDACTED\]/);
+  const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const word = () =>
+    Array.from({ length: 12 }, () => alphabet[randomInt(alphabet.length)]).join("");
+  // The inputs that are not JSON, built from the text the document shows.
+  const built = {
+    "value new Date(0)": () => new Date(0),
+    'value { toJSON: () => "password: <value>" }': (secret) => ({
+      toJSON: () => `password: ${secret}`,
+    }),
+    'value new String("password: <value>")': (secret) => new String(`password: ${secret}`),
+    'value Buffer.from("plain")': () => Buffer.from("plain"),
+    'value Object.assign(Object.create({ name: "Cookie" }), { value: "<value>" })': (secret) =>
+      Object.assign(Object.create({ name: "Cookie" }), { value: secret }),
+    'value { password: "<value>", toJSON() { return { v: this.password }; } }': (secret) => ({
+      password: secret,
+      toJSON() {
+        return { v: this.password };
+      },
+    }),
+  };
+  for (const { kind, input, written } of items) {
+    for (let run = 0; run < (input.includes("<value>") ? 200 : 1); run += 1) {
+      const secret = word();
+      const given = input.replaceAll("<value>", secret);
+      if (kind === "text") {
+        const stored = JSON.parse(await storedTraceLine({ justification: given }));
+        assert.equal(stored.justification, written, input);
+      } else {
+        const make = built[`value ${input}`];
+        const detail = make ? make(secret) : JSON.parse(given);
+        const stored = JSON.parse(await storedTraceLine({ detail }));
+        assert.equal(JSON.stringify(stored.detail), written.replaceAll("<value>", secret), input);
+      }
+    }
+  }
+});
+
+const namesFile = (sentence, file) =>
+  sentence.includes(`\`${file}\``) || sentence.includes(`\`${file.split("/").at(-1)}\``);
+
+// A definition sentence of a redaction passage is one that names, in backticks,
+// a source file the symbol map lists for that document (by path or file name).
+test("R5-T2: every name in a definition sentence is declared in the code", () => {
+  const wrong = [];
+  for (const [doc, sources] of Object.entries(REDACTION_SYMBOLS)) {
+    const sentences = read(doc)
+      .split(/\n\s*\n/)
+      .flatMap((paragraph) => paragraph.replace(/\s+/g, " ").split(/(?<=\.) (?=[A-Z`])/));
+    const files = Object.keys(sources);
+    // Without this, a definition sentence that lost its file would be skipped
+    // while another mention of the file kept the check green.
+    for (const file of files)
+      if (
+        !sentences.some(
+          (sentence) =>
+            namesFile(sentence, file) && sources[file].some((s) => sentence.includes(`\`${s}\``)),
+        )
+      )
+        wrong.push(`${doc}: no definition sentence names ${file} with one of its symbols`);
+    const code = files.map(read).join("\n");
+    for (const sentence of sentences.filter((s) => files.some((file) => namesFile(s, file))))
+      for (const [, name] of sentence.matchAll(/`([A-Za-z_$][\w$]*)`/g))
+        if (
+          !new RegExp(`(?:const|let|function|class) ${name.replaceAll("$", "\\$")}\\b`).test(code)
+        )
+          wrong.push(`${doc}: ${name} is not declared in ${files.join(", ")}`);
   }
   assert.deepEqual(wrong, []);
 });

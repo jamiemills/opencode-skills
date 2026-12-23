@@ -85,8 +85,8 @@ and `redact` in `scripts/lib/trace-log.mjs`, with `TRIGGERS`, `WORD`,
 `FLAG_TOKEN`, `FLAG_RE`, `FLAG_ONLY_RE`, `WORD_RE`, `BARE_NAME_RE`,
 `VALUE_KEY_RE`, `CREDENTIAL_NAME_KEY_RE`, `NO_VALUE_RE`, `URL_PASSWORD_RE`,
 `URL_TOKEN_RE`, `USER_PART_RE`, `beforeUserinfo`, `triggerEnd`, `isSecretFlag`, `isSecretName`,
-`isCredentialName` and `RECORD_FIELDS`: the text those rules select is replaced
-with `[REDACTED]`, and redaction changes no other text. In the examples,
+`isCredentialName` and `RECORD_FIELDS`: they decide what is replaced with `[REDACTED]`.
+In the examples,
 `<value>` stands for a run of 12 letters and digits, and
 `<16 letters and digits>` and the like give the length of one. In a hidden
 example no placeholder is left; in a clear one, the last placeholder is.
@@ -212,9 +212,25 @@ Left in clear, for example:
 
 <!-- /redaction-examples -->
 
-When `triggerEnd` finds a trigger and `NO_VALUE_RE` does not match what follows,
-the rest of that field is replaced with [REDACTED], including any harmless text,
-so put evidence you need to read before it or in another field.
+Redaction can take harmless text with it. Some inputs and what is written for
+them, where a text is given as a field and a value is given as JSON or, for the
+last six, as JavaScript:
+
+<!-- redaction-written -->
+
+- In the text `password: <value>, 12 tests passed`, the rest of that field is replaced with [REDACTED]: what is written is `password: [REDACTED]`.
+- In the value `{"result": "12 tests passed", "note": "password: <value>"}`, what is written is `{"result":"12 tests passed","note":"password: [REDACTED]"}`.
+- In the text `12 tests passed`, what is written is `12 tests passed`.
+- In the value `[12, true, null]`, what is written is `[12,true,null]`.
+- In the value `{"__proto__": 1, "b": "plain"}`, what is written is `{"b":"plain"}`.
+- In the value `new Date(0)`, what is written is `"1970-01-01T00:00:00.000Z"`.
+- In the value `{ toJSON: () => "password: <value>" }`, what is written is `"password: [REDACTED]"`.
+- In the value `new String("password: <value>")`, what is written is `"password: [REDACTED]"`.
+- In the value `Buffer.from("plain")`, which holds the bytes of the text `plain`, what is written is `{"type":"Buffer","data":[112,108,97,105,110]}`.
+- In the value `Object.assign(Object.create({ name: "Cookie" }), { value: "<value>" })`, whose `name` is inherited and so not part of what JSON writes, what is written is `{"value":"<value>"}`.
+- In the value `{ password: "<value>", toJSON() { return { v: this.password }; } }`, whose `toJSON` gives the member another name, what is written is `{"v":"<value>"}`.
+
+<!-- /redaction-written -->
 
 If a previous write left a torn tail, the next record closes that line and
 carries `tornTailBefore`.

@@ -1368,3 +1368,143 @@ test("R4-T1: a trigger in the password of a later URL leaves none of it", async 
   ].map((name) => b(name));
   await assertAbsent(head.flatMap((start) => rest.map((end) => start + end)));
 });
+
+// The inputs the comment above isSecretName names.
+test("R5-T3: a field and the same words in a string can be judged differently", async () => {
+  const [name, header] = [b("to~ken"), b("Co~okie")];
+  const record = await traced({
+    extra: { flag: { [name]: true }, slot: { key: header } },
+    justification: `${name}: true`,
+    outcome: `key: ${header}`,
+  });
+  assert.deepEqual(record.extra, { flag: { [name]: true }, slot: { key: header } });
+  assert.equal(record.justification, `${name}: [REDACTED]`);
+  assert.equal(record.outcome, "key: [REDACTED]");
+});
+
+// The writer redacts what JSON would write for a record, so a value cannot bring
+// its own text to the line after redaction.
+const written = async (fields) => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const result = await appendTrace({ ...baseEntry(), ...fields }, { file });
+    return { line: await readFile(file, "utf8"), entry: result.entry };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+};
+const secretText = () => b("pa~ssword: §");
+
+test("R6: what an object's own toJSON returns is redacted, nested or for the entry", async () => {
+  const text = secretText();
+  const held = Object.defineProperty({ b: "plain" }, "__proto__", {
+    value: { toJSON: () => text },
+    enumerable: true,
+  });
+  const fn = Object.assign(() => 1, { toJSON: () => text });
+  class Own {
+    toJSON() {
+      return text;
+    }
+  }
+  for (const detail of [{ toJSON: () => text }, [{ toJSON: () => text }], held, fn, new Own()]) {
+    const { line } = await written({ detail });
+    assert.ok(!line.includes(S), line);
+  }
+  const { line } = await written({ toJSON: () => ({ a: text }) });
+  assert.equal(line, `${JSON.stringify({ a: b("pa~ssword: [REDACTED]") })}\n`);
+});
+
+test("R6: an entry whose toJSON returns no object is refused and nothing is written", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    for (const value of [secretText(), undefined, [1]])
+      await assert.rejects(
+        appendTrace({ ...baseEntry(), toJSON: () => value }, { file }),
+        /must serialize to an object/,
+      );
+    await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("R6: a boxed String is written as one redacted string", async () => {
+  const { entry } = await written({ detail: new String(secretText()) });
+  assert.equal(entry.detail, b("pa~ssword: [REDACTED]"));
+});
+
+test("R6: dates, URLs and boxed scalars are written as JSON writes them", async () => {
+  const password = b("pa~ssword");
+  const { entry } = await written({
+    detail: [new Date(0), new Date(NaN), new Number(5), new Boolean(false)],
+    url: new URL(b("https://u:§@h.invalid/")),
+    [password]: new Date(0),
+    same: { map: new Map([[1, 2]]), gone: undefined, fn: () => 1, list: [undefined] },
+  });
+  assert.deepEqual(entry.detail, ["1970-01-01T00:00:00.000Z", null, 5, false]);
+  assert.equal(entry.url, "https://u:[REDACTED]@h.invalid/");
+  assert.equal(entry[password], "[REDACTED]");
+  assert.deepEqual(entry.same, { map: {}, list: [null] });
+});
+
+// Numbers under no credential name are written, so a Buffer's bytes are too.
+test("R6: a Buffer is written as JSON writes it, its bytes redacted under a secret name", async () => {
+  const [password, redacted] = [b("pa~ssword"), "[REDACTED]"];
+  const { entry } = await written({
+    detail: Buffer.from("ab"),
+    [password]: Buffer.from("ab"),
+  });
+  assert.deepEqual(entry.detail, { type: "Buffer", data: [97, 98] });
+  assert.deepEqual(entry[password], { type: redacted, data: [redacted, redacted] });
+});
+
+test("R6: a number JSON writes as null is null under a credential name", async () => {
+  const name = b("to~ken");
+  const { entry } = await written({ detail: { [name]: NaN, name, value: Infinity } });
+  assert.deepEqual(entry.detail, { [name]: null, name, value: null });
+});
+
+// The header rule reads what is written: a name that JSON leaves out marks nothing.
+test("R6: an inherited credential name is not written and marks nothing", async () => {
+  const header = Object.assign(Object.create({ name: b("Co~okie") }), { value: "plain" });
+  const { entry } = await written({ detail: header });
+  assert.deepEqual(entry.detail, { value: "plain" });
+});
+
+test("R6: a cycle or a BigInt throws a TypeError and the log is not created", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "csm-trace-"));
+  try {
+    const file = join(dir, "trace.jsonl");
+    const cycle = {};
+    cycle.self = cycle;
+    for (const detail of [cycle, 1n])
+      await assert.rejects(appendTrace({ ...baseEntry(), detail }, { file }), TypeError);
+    await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A known limit: toJSON runs on the caller's object, so a member it renames or a
+// header name it leaves out is judged as written.
+test("R6: a toJSON that reads this is judged by what it returns", async () => {
+  const [password, header] = [b("pa~ssword"), b("Co~okie")];
+  const renamed = {
+    [password]: S,
+    toJSON() {
+      return { v: this[password] };
+    },
+  };
+  const unnamed = {
+    name: header,
+    value: S,
+    toJSON() {
+      return { value: this.value };
+    },
+  };
+  const { entry } = await written({ detail: [renamed, unnamed] });
+  assert.deepEqual(entry.detail, [{ v: S }, { value: S }]);
+});

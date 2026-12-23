@@ -55,20 +55,20 @@ const TRUNCATION_MARKER = (removed) => `\u2026[truncated:${removed}]`;
 
 // The redaction rules are `redactString` and `redact` with the patterns and
 // helpers below. docs/action-traces-and-cleanup.md holds checked examples of what
-// is replaced and what is left; this file repeats no list of them. A string is
-// cut once and no pattern parses the value. Every repetition that a failed match
-// could rescan is bounded, which keeps matching linear on long inputs.
+// is replaced and what is left; this file repeats no list of them. In a string,
+// `redactString` replaces URL userinfo and at most one tail, or the whole
+// string. The growth test in tests/trace-log.test.mjs times long inputs.
 const REDACTED = "[REDACTED]";
-// The patterns are case-sensitive wherever the name boundary needs it.
+// `anyCase` spells both cases out, for patterns that cannot take the `i` flag
+// because a name boundary in them depends on case.
 const anyCase = (words) => words.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
-// A credential word followed by a lower-case letter is part of another word
-// (tokenizer, secretary) and is no trigger; the listed plurals are. `tokens`
-// counts no words of its own, in any case.
+// The credential words. In `tokenizer: x`, `secretary: x` and `tokens: x` no
+// word is read as a name; the plurals that are read are spelled in the pattern.
 const WORD = `(?:(?:${anyCase("api|access|private|secret|auth|client|ssh|signing|encryption|account|master")})[_.-]?${anyCase("key")}|${anyCase("token")}(?![sS](?![a-z]))|(?:${anyCase("secret|password|cookie|credential")})[sS]?|${anyCase("api")}[_.-]?${anyCase("key")}[sS]|${anyCase("passwd|passphrase|pwd|authorization")})(?![a-z])`;
-// A quote, perhaps escaped at some depth of JSON encoding.
+// A quote, behind at most 16 backslashes of JSON encoding.
 const QUOTE = String.raw`(?:\\{0,16}["'])`;
-// Whitespace as it appears in logged text: real, or escaped at any depth. A very
-// long backslash run is taken in bounded pieces.
+// Whitespace as it appears in logged text: real, or written as `\n`, `\r`, `\t`,
+// `\f` or `\v` behind backslashes, a long run of which is taken in bounded pieces.
 const SPACE = String.raw`(?:\s|\\{256}|\\{1,256}[nrtfv])*`;
 // `=>` needs no form of its own: the cut after its `=` takes the `>` too.
 const SEPARATOR = String.raw`(?:${QUOTE}${SPACE},|${QUOTE}?${SPACE}[:=])`;
@@ -112,7 +112,8 @@ const URL_PASSWORD_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"']*
 const URL_TOKEN_RE = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"']{16,}@/gi;
 // The `user:` part of a URL, read from where the `://` ends.
 const USER_PART_RE = /[^/?#@:]*:/y;
-// An array element or a header's name that is nothing but a credential's name.
+// An array element or a header's name that is one bare name; whether it names a
+// credential is asked separately.
 const BARE_NAME_RE = /^[A-Za-z0-9_.-]+[:=]?$/;
 // The record's own fields, which a header-shaped entry must not blank out.
 const RECORD_FIELDS = new Set([...REQUIRED_FIELDS, "ts", "kind", "label"]);
@@ -170,7 +171,8 @@ function isValueBeforeName(text) {
   return CREDENTIAL_NAME_KEY_RE.test(text);
 }
 
-// The [start, end) of every URL password or token, in order.
+// The [start, end) of each URL password or token that `URL_PASSWORD_RE` or
+// `URL_TOKEN_RE` matches, in order of start.
 function userinfoSpans(text) {
   return [URL_PASSWORD_RE, URL_TOKEN_RE]
     .flatMap((pattern) =>
@@ -190,7 +192,6 @@ function userinfoSpans(text) {
 // further on, a start qualifies if no `/`, `?` or `#` lies between it and the
 // cut: what comes after a trigger is replaced, so a space or quote there cannot
 // be relied on to end the password. Without an `@` after it the cut stays.
-// Each part of the text is read once.
 function beforeUserinfo(text, cut) {
   let start = cut;
   while (start > 0 && !/[\s"']/.test(text[start - 1])) start -= 1;
@@ -211,8 +212,8 @@ function beforeUserinfo(text, cut) {
   return cut;
 }
 
-// Both kinds of redaction are found on the original text, so neither can hide
-// the other: a trigger inside a URL password must not leave its start behind.
+// Triggers and URL userinfo are both looked for in the original text, not in each
+// other's output.
 function redactString(value) {
   if (isValueBeforeName(value)) return REDACTED;
   let cut = triggerEnd(value);
@@ -240,8 +241,11 @@ function isSecretFlag(item) {
   return typeof item === "string" && FLAG_ONLY_RE.test(item) && WORD_RE.test(item);
 }
 
-// A name marks its value exactly when the text rule would cut after `name:`, so
-// a field and the same words in a string cannot be judged differently.
+// Whether a field name marks its value: the text rule is asked about `name:`.
+// `redact` then treats the value by its own rules, so a field and the same words
+// in a string can differ: the field `{"token": true}` is kept and the text
+// `token: true` is cut; the field `{"key": "Cookie"}` is kept and the text
+// `key: Cookie` is cut.
 function isSecretName(name) {
   return triggerEnd(`${name}:`) !== Infinity;
 }
@@ -252,8 +256,8 @@ function isCredentialName(name) {
   );
 }
 
-// `secret` is set once a field name marks its whole value as a credential.
-// Booleans and null stay: they carry no secret.
+// `secret` is set for a value that a field name, a header object or an earlier
+// array element marks. Booleans and null are returned as they are.
 function redact(value, secret = false, root = false) {
   if (typeof value === "string") {
     if (!secret) return redactString(value);
@@ -272,13 +276,15 @@ function redact(value, secret = false, root = false) {
   }
   if (value && typeof value === "object") {
     const out = {};
-    // A `{name, value}` header object: every field but its name is its value.
+    // A header object, whose `name` or `key` is a credential's name, marks its
+    // fields other than `name`, `key` and, in the record itself, `RECORD_FIELDS`.
     const isHeader = [value.name, value.key].some(isCredentialName);
     for (const [key, inner] of Object.entries(value)) {
       const slot = key === "name" || key === "key";
       const held = isHeader && !slot && !(root && RECORD_FIELDS.has(key));
-      // Neither the header rule nor its own field name hides the slot that holds
-      // the header's name; a mark passed down from an outer field still does.
+      // A `name` or `key` that holds a credential's name is not marked by its own
+      // field name. A `secret` passed down still marks it; without one its text
+      // goes through `redactString`.
       const named = !(slot && isCredentialName(inner)) && isSecretName(key);
       out[key] = redact(inner, secret || held || named);
     }
@@ -397,7 +403,14 @@ async function writeTrace(entry, { file, now, kind, fixture } = {}) {
   const label = entry.label ?? (isFixture ? "fixture" : "production");
   if (!TRACE_LABELS.includes(label))
     throw new TypeError(`trace entry label must be one of: ${TRACE_LABELS.join(", ")}`);
-  const record = redact({ ...entry, ts, kind, label }, false, true);
+  // What JSON would write is taken before redaction, so `redact` is given strings,
+  // numbers, booleans, null, arrays and plain objects, and no `toJSON` of the
+  // caller's runs after it. A cycle or a BigInt throws here, before the log is
+  // opened.
+  const plain = JSON.parse(JSON.stringify({ ...entry, ts, kind, label }) ?? "null");
+  if (plain === null || typeof plain !== "object" || Array.isArray(plain))
+    throw new TypeError("trace entry must serialize to an object");
+  const record = redact(plain, false, true);
   delete record.tornTailBefore; // set only by writeLine
   const target = resolve(
     file ??
