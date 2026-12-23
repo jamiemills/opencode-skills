@@ -71,7 +71,7 @@ call_lefthook()
       echo "Can't find lefthook in PATH"
       echo "ERROR: Operation is aborted due to lefthook settings."
       echo "Make sure lefthook is available in your environment and re-try."
-      echo "To skip these checks use --no-verify git argument or set LEFTHOOK=0 env variable."
+      echo "Run 'make install', then retry the commit."
       exit 1
     fi
   fi

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 
 import { SHIM_MARKER, normalizeHookShim } from "../../lib/hook-shim.mjs";
@@ -36,6 +37,9 @@ call_lefthook()
       "$dir/node_modules/lefthook-\${osArch}-\${cpuArch}/bin/lefthook" "$@"
     else
       echo "Can't find lefthook in PATH"
+      echo "ERROR: Operation is aborted due to lefthook settings."
+      echo "Make sure lefthook is available in your environment and re-try."
+      echo "To skip these checks use --no-verify git argument or set LEFTHOOK=0 env variable."
       exit 1
     fi
   fi
@@ -63,6 +67,17 @@ test("normalization injects per-checkout LEFTHOOK_CONFIG resolution from --show-
   assert.doesNotMatch(out, /git-common-dir/, "never resolves via git-common-dir");
   // the block must precede the lefthook dispatcher
   assert.ok(out.indexOf(SHIM_MARKER) < out.indexOf("call_lefthook()"));
+});
+
+test("FU-106: a missing lefthook advises make install, never a bypass", () => {
+  const out = normalizeHookShim(GENERATED);
+  const committed = fs.readFileSync(new URL("../pre-commit", import.meta.url), "utf8");
+  for (const [name, shim] of Object.entries({ normalized: out, committed })) {
+    assert.doesNotMatch(shim, /--no-verify/, name);
+    assert.doesNotMatch(shim, /set LEFTHOOK=0/, name);
+    assert.match(shim, /^ +echo "Run 'make install', then retry the commit\."\n +exit 1$/m, name);
+  }
+  assert.equal(normalizeHookShim(out), out);
 });
 
 test("normalization is idempotent and byte-stable on already-normalized shims", () => {

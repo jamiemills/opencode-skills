@@ -74,7 +74,7 @@ pre-commit:
       fail_text: "conformance gate failed (node scripts/check-suite.mjs)"
     - name: mjs-syntax
       glob: "*.mjs"
-      run: for f in {staged_files}; do node --check "$f" || exit 1; done
+      run: for f in {staged_files}; do node --check "./$f" || exit 1; done
       fail_text: "staged .mjs syntax check failed"
     - name: oxlint
       glob: "*.{js,mjs,cjs,ts,tsx,mts,cts}"

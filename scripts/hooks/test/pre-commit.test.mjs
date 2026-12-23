@@ -160,7 +160,7 @@ test("(a) repo .lefthook.yml validates and the hook shim is in place", { skip: S
   assert.ok(content.startsWith("#!/bin/sh\n"), "shim starts with #!/bin/sh");
   assert.match(content, /LEFTHOOK/, "shim contains the LEFTHOOK fingerprint");
   assert.match(content, /LEFTHOOK_BIN/, "shim honors LEFTHOOK_BIN env");
-  assert.match(content, /LEFTHOOK=0/, "shim honors LEFTHOOK=0 to skip");
+  assert.match(content, /\[ "\$LEFTHOOK" = "0" \]/, "shim honors a LEFTHOOK value of 0 to skip");
   // S7 per-checkout resolution: the shim points lefthook at the committing
   // checkout top-level, never at the main checkout via git-common-dir.
   assert.ok(content.includes(SHIM_MARKER), "shim carries the per-checkout config marker");
@@ -558,4 +558,18 @@ test("(l) the formatter step covers renamed files and names with spaces", { skip
   assert.match(git(root, "show", "HEAD:new.mjs"), /^export const eps = 5;$/m);
   assert.equal(git(root, "show", "HEAD:my file.mjs"), "export const x = 1;\n");
   assert.equal(git(root, "status", "--short"), "");
+});
+
+test("(m) the syntax job reads a root file name starting with a hyphen", { skip: SKIP }, (t) => {
+  const root = smallRepo(t, "unstaged-guard", "mjs-syntax");
+  write(root, "-dash.mjs", "export const dash = 1;\n");
+  git(root, "add", "--", "-dash.mjs");
+  const valid = commit(root, "m:valid");
+  assert.equal(valid.status, 0, combined(valid));
+
+  write(root, "-dash.mjs", "export const dash = ;\n");
+  git(root, "add", "--", "-dash.mjs");
+  const broken = commit(root, "m:broken");
+  assert.notEqual(broken.status, 0, combined(broken));
+  assert.match(combined(broken), /SyntaxError/);
 });

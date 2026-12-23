@@ -48,6 +48,17 @@ function stripMachineSpecificArm(lines) {
   return kept;
 }
 
+// lefthook's "can't find lefthook" branch ends by advising a hook bypass;
+// point at the dependency install that fixes the cause instead.
+function replaceSkipAdvice(lines) {
+  return lines.map((line) =>
+    line.replace(
+      /^(\s*)echo .*(?:--no-verify|LEFTHOOK=0).*$/,
+      `$1echo "Run 'make install', then retry the commit."`,
+    ),
+  );
+}
+
 // Injects (once) the per-checkout config-resolution block ahead of the
 // call_lefthook definition. Idempotent: a second pass recognizes the marker
 // comment and leaves the shim byte-identical.
@@ -61,6 +72,6 @@ function injectPerCheckoutResolution(lines) {
 }
 
 export function normalizeHookShim(source) {
-  const lines = stripMachineSpecificArm(source.split("\n"));
+  const lines = replaceSkipAdvice(stripMachineSpecificArm(source.split("\n")));
   return injectPerCheckoutResolution(lines).join("\n");
 }
