@@ -85,12 +85,17 @@ Separately, the completion-evidence check
 the signal quotes something in backticks.
 `scripts/validate-plan-lineage.mjs` applies it to `csm-plan/2` records, except
 those it can date before `2026-09-17T00:00:00Z`.
-When an acceptance signal names several commands, the completion-evidence check
-accepts a receipt for any one of them; write one command per signal to require it.
+When an acceptance signal names several separately quoted commands, the
+completion-evidence check accepts a receipt for any one of them. Commands chained
+inside one pair of backticks (`` `make a && make b` ``) count as one command:
+only a receipt for the whole chain is accepted. Write one command per signal to
+require that command.
 The completion-evidence check fails closed on a command it cannot recognise,
 such as a subshell, a variable used as the program, or an unlisted program named
-beside a listed one with no option or "run" wording to mark it as a command;
-write the signal with a listed program or a script path.
+beside a listed one with no option or "run" wording to mark it as a command.
+It always recognises a quoted command whose program is in its `PROGRAMS` list or
+is a script path that starts `./`, `scripts/` or `bin/`, or ends `.sh` or `.bash`;
+write the signal with one of those.
 
 ### Deterministic loop guard (the fallback)
 

@@ -21,7 +21,24 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (name) => readFile(path.join(ROOT, name), "utf8");
+// A workflow parser may end a line at a character these checks do not split on
+// (YAML 1.1 lists U+0085, U+2028 and U+2029), so no test reads a workflow that
+// holds one, or any control character but tab, line feed and CR with LF.
+const UNUSUAL_CHARACTER = /(?!\t|\n|\r\n)[\p{Cc}\u2028\u2029]/u;
+
+function assertUsualCharacters(name, content) {
+  const found = UNUSUAL_CHARACTER.exec(content);
+  if (!found) return;
+  const line = content.slice(0, found.index).split("\n").length;
+  const code = found[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+  assert.fail(`${name}:${line}: refused character U+${code}`);
+}
+
+async function read(name) {
+  const content = await readFile(path.join(ROOT, name), "utf8");
+  if (name.startsWith(".github")) assertUsualCharacters(name, content);
+  return content;
+}
 
 // An outer `make test` exports MAKEFLAGS and friends; a nested make must not
 // inherit them. Git variables from hooks must not redirect temp repositories.
@@ -123,6 +140,19 @@ test("J-02: test-deterministic fails when two packs differ", async () => {
     `    echo x >>"$COUNTER"\n    printf 'sha256: %s\\nbytes: 1\\nfiles: 1\\n' "$(wc -l <"$COUNTER")"`,
   );
   assert.notEqual(result.status, 0);
+});
+
+test("CO-23: a workflow with an unusual line break or control character is refused", () => {
+  for (const point of [0x85, 0x2028, 0x2029, 0x0d, 0x0c, 0x00]) {
+    const code = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+    const content = `on:\n  push:\n# note${String.fromCodePoint(point)}jobs:\n`;
+    assert.throws(
+      () => assertUsualCharacters("rogue.yml", content),
+      { message: `rogue.yml:3: refused character ${code}` },
+      code,
+    );
+  }
+  assertUsualCharacters("ci.yml", "on:\r\n\tpush:\n");
 });
 
 test("J-05c: an informational macOS workflow runs the portability smoke subset", async () => {

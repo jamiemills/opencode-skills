@@ -43,6 +43,15 @@ test("any future workflow containing publication is manually triggerable only", 
   }
 });
 
+test("CO-23: no workflow file holds an unusual line break or control character", async () => {
+  const names = await readdir(workflowRoot);
+  assert.ok(names.length >= 3, "the workflow directory must have been read");
+  const violations = [];
+  for (const name of names)
+    violations.push(...characterViolations(name, await readFile(join(workflowRoot, name), "utf8")));
+  assert.deepEqual(violations, []);
+});
+
 // A self-hosted runner can be registered for this repository, so which runner a
 // job may select is policy. Every `runs-on` must name a GitHub-hosted image. The
 // one exception is the single job of macos-portability.yml, whose expression
@@ -90,9 +99,23 @@ function shapeViolations(name, lines) {
   return violations;
 }
 
+// A workflow parser may end a line at a character these checks do not split on
+// (YAML 1.1 lists U+0085, U+2028 and U+2029), which would hide a key inside what
+// reads here as a comment. So a workflow may hold no control character but tab,
+// line feed and carriage return with line feed, and neither U+2028 nor U+2029.
+const UNUSUAL_CHARACTER = /(?!\t|\n|\r\n)[\p{Cc}\u2028\u2029]/gu;
+
+function characterViolations(name, content) {
+  return Array.from(content.matchAll(UNUSUAL_CHARACTER), (match) => {
+    const line = content.slice(0, match.index).split("\n").length;
+    const code = match[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+    return `${name}:${line}: refused character U+${code}`;
+  });
+}
+
 function runnerViolations(name, content) {
   const lines = content.split(/\r\n?|\n/).filter((line) => !/^\s*#/.test(line));
-  const violations = shapeViolations(name, lines);
+  const violations = [...characterViolations(name, content), ...shapeViolations(name, lines)];
   const values = [];
   for (const line of lines.filter((candidate) => /runs-on/i.test(candidate))) {
     const value = /^ {4}runs-on: (\S.*)$/.exec(line)?.[1];
@@ -165,6 +188,17 @@ test("X3-ORCH-3: the runner allowlist refuses each way a job can reach a self-ho
   for (const [label, body] of Object.entries(refused)) {
     const workflow = /^ *jobs:/.test(body) ? body : job(body);
     assert.notDeepEqual(runnerViolations("rogue.yml", workflow), [], label);
+  }
+  // CO-23: a character that may end a line for the parser, but not for these
+  // checks, can hide a selection inside what reads here as a comment.
+  for (const point of [0x85, 0x2028, 0x2029]) {
+    const hidden = `# note${String.fromCodePoint(point)}    runs-on: self-hosted`;
+    const code = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+    assert.deepEqual(
+      runnerViolations("rogue.yml", job(`    runs-on: ubuntu-24.04\n    ${hidden}`)),
+      [`rogue.yml:4: refused character ${code}`],
+      code,
+    );
   }
   // The pinned workflow may hold one job only: a second one is not covered by the pin.
   const second = `${job("    runs-on: macos-15")}  second:\n    runs-on: self-hosted\n`;

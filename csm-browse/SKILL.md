@@ -128,6 +128,21 @@ Before `screenshot` and `screencast-start`, known consent frameworks are removed
 
 An unrecognized verb prints `Unknown verb: <verb> — see SKILL.md verb table` to stderr and exits non-zero, so the verb table above is the authoritative reference for valid verbs.
 
+### What redaction does not catch
+
+Redaction covers captured events (`events.jsonl`, read by `console` and `network`) and `daemon.log`. `text`, `html` and `eval` print page content as it is. Redaction matches known names and shapes, so treat redacted output as still sensitive. Among the shapes written in clear (`V` is the secret):
+
+- Names it does not know. It looks for `pass`, `token`, `secret`, `api_key` (also `apikey`, `api-key`), `auth`, `cookie`, `credential` and `session`, so `pwd=V`, `private_key=V` and `pin=V` stay. `code`, `key`, `sig`, `signature`, `mac`, `jwt`, `sid` and `state` count only as URL query or fragment parameters (`sig` and `signature` also before a quoted value).
+- A known name written another way in text: `--token=V`, `-token=V`, `@token=V`, `$token=V`, `_token=V`, `a+token=V`, `a/token=V`, `a.b.token=V` (one dot, as in `cfg.token=V`, is hidden), `**password**: V`, `cfg["token"]="V"`, `["token"]="V"`.
+- In JSON inside other text, keys such as `"$token"`, `"@token"`, `"a/token"` or `"my token"`, and HTML-entity (`&quot;`, `&#39;`), `\u0022` or curly quotes around key and value.
+- `token -> V` and `token => V`.
+- In prose with no `:` or `=`, only a value of 16 or more token characters holding a digit is hidden, after `token`, `password`, `secret` or `api key`. A shorter or digit-less value stays, as does a quoted, bracketed or next-line one (`token "V"`, `password is 'V'`, `token (V)`) and one after another word (`credential V`, `secret key V`).
+- `;sig=V`, and the same after `\x26`, `&#38;` or `&#x26;`, for any of the URL-only names above.
+- The second line of a quoted value, when its key is quoted or the pair follows a bracket: `{"password": "ab<newline>V"}` or `(password="ab<newline>V")` inside other text.
+- A password in the userinfo of a URL inside other text, unless its scheme is `http`, `https`, `ws`, `wss` or `ftp`: `postgres://u:V@host`. A `jdbc:` URL keeps it even on its own.
+- A credential inside an encoded nested URL: `?next=%2Fcb%3Ftoken%3DV`.
+- Values that are not a plain string under a credential name: `"token": ["V"]`, `"token": {"v": "V"}`, a number; and a value logged as a separate `console` argument from its name.
+
 ## Login composition example
 
 The fixture server (`node tests/serve.mjs`) binds the docker bridge gateway on an ephemeral port and prints its base URL on the `READY <port>` line. Set `CSM_BROWSE_FIXTURE_BASE` to override the detected base; otherwise use the URL printed by the server.

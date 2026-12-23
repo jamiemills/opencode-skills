@@ -95,8 +95,11 @@ is never coordinated through a process-global mutex or a shared lock file.
   target JSONL artifact being appended, not in the skills directory, and the
   packer's `.pack-lock` sits in the pack output root. Neither is touched by plan
   or build enforcement. A process killed with SIGKILL can leave .claim-,
-  .release-, .reclaim- and .abandoned- files beside a lock; nothing removes them
-  and they do not affect exclusion.
+  .release- and .reclaim- files beside a lock, and each reclaim of a stale lock
+  leaves an .abandoned- file. The next successful reclaim of the same stale lock
+  removes a dead reclaimer's .reclaim- ticket. The lock code removes no other
+  leftover: a ticket whose stale lock was already moved aside stays, as do the
+  .claim-, .release- and .abandoned- files. None of them affects exclusion.
 - **No module-level mutable state.** The exported contract constants
   (`EVALUATOR_CONTRACT`, `PLAN_SCHEMAS`, `BUILD_SCHEMAS`, `BUILD_STATES`) are
   frozen, and the compatibility modules export no lock, mutex, or semaphore.

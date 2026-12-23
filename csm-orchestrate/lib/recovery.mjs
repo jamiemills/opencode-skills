@@ -536,6 +536,22 @@ function redactPrefixed(text) {
   return result + text.slice(Math.max(covered, 0));
 }
 
+// Known limits of redactTraceValue: each of these stays in clear inside a
+// string. A value under a credential-named object key is hidden whole. A second
+// redactor, redactSecretValues, hides some of these where a caller also runs it.
+// - `token=`, `token:`, `secret=` and `"token":`. The token and secret names are
+//   read after a `--` flag, not as assignments (a token of a known shape, such as
+//   `Bearer ...`, is still hidden). Also a bare `pass:` and `pwd=`.
+// - In the name-and-value forms: all of a value past its first 4,096 characters,
+//   and of an unquoted value everything from the first space, `;`, `&`, quote or
+//   backslash.
+// - In those forms, a value with more than 8 spaces before it.
+// - Run-together names such as `dbpass=`, and `passcode`, `password_1` and
+//   `passwords`.
+// - A URL password when the user name is empty, or when the password contains
+//   `/` or is over 512 characters; when it contains `@`, the part after it.
+// - A URL token with no colon (`https://<token>@host`), unless it has one of the
+//   known token shapes.
 export function redactTraceValue(value, key = "") {
   if (SECRET_KEY.test(key)) return "[REDACTED]";
   if (typeof value === "string") {
