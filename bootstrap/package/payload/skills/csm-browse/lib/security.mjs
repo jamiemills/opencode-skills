@@ -366,17 +366,12 @@ export async function ensurePrivateFile(path) {
 
 const SENSITIVE_KEY = /(pass(word)?|token|secret|api[-_]?key|auth|cookie|credential|session)/i;
 
-// F4-06 class split: SENSITIVE_KEY is the UNANCHORED object-key/prose class —
-// its substring semantics catch camelCase keys (apiToken, passwordHint) but
-// must never grow URL-only credential words, because it also drives
-// redactPairs' prose pair scan and redactTelemetry's recursive object-key
-// walk: widening it would redact exitCode/statusCode/state/signal
-// diagnostics. URL_CREDENTIAL_PARAM is the ANCHORED exact-token class for
-// credential param names (OAuth code/state, key, sig/signature, mac, jwt,
-// sid) that appear as standalone query/fragment keys; it is consumed by
-// redactUrl and, only for a "?key=" or "&key=" pair, by redactQueryParams —
-// never by other prose or by object-key redaction — and its anchors keep look-alike
-// params (?keynote=, ?codes=) readable.
+// Two classes of names. SENSITIVE_KEY is unanchored, so that it also matches
+// camelCase names (apiToken, passwordHint); it judges object keys and pair
+// names. URL_CREDENTIAL_PARAM holds exact parameter names (OAuth code and state,
+// sig, sid and the like); its anchors leave look-alikes (keynote, codes) alone.
+// Where each is applied, and what that hides, is shown by the examples in
+// csm-browse/SKILL.md, "What redaction hides, and what it does not".
 const URL_CREDENTIAL_PARAM = /^(code|key|sig|(x-(amz|goog)-)?signature|mac|jwt|sid|state)$/i;
 
 export function redactUrl(value) {
@@ -403,13 +398,11 @@ function redactUrlParts(value) {
 }
 
 function redactPairs(value, urlKeyClass = null) {
-  // Prefix class includes '?' so a LONE ?token= (no preceding '&') inside
-  // prose or a bare URL is caught as a pair; the secret class excludes '?' so
-  // a value like 'a=1?token=SECRET' redacts the token pair instead of being
-  // swallowed whole, and 'token=SECRET?more' cannot eat the next key.
-  // urlKeyClass is passed ONLY by redactUrl's fragment pass (fragment pair
-  // keys are exact tokens); prose callers omit it so pair keys like the
-  // `code` in "Exit code: 1" are judged by SENSITIVE_KEY alone.
+  // The prefix class holds '?' for a ?name= pair with no '&' before it, and the
+  // value class leaves '?' out so that a value stops before the next one.
+  // urlKeyClass is passed for URL fragments, whose pair names are exact words;
+  // without it a name such as the `code` in "Exit code: 1" is judged by
+  // SENSITIVE_KEY alone.
   return value.replace(
     /(^|[&#;,\s?])([A-Za-z][\w-]*(?:[.:][\w-]+)?)\s*([=:])\s*("[^"]*"|'[^']*'|[^&#;,\s?]+)/gi,
     (whole, prefix, key, separator, _secret) =>
@@ -433,9 +426,9 @@ function redactQueryParams(value) {
 }
 
 // A scheme-ful URL embedded in prose is not a single parseable string, and
-// redactPairs' `key: value` pair scan would swallow it whole (e.g. `ws:` as a
-// non-sensitive key eating `//host/x?token=SECRET`). Extract each embedded
-// URL and redact it individually so a prose-embedded ?token= is never missed.
+// redactPairs' `key: value` pair scan would take it as one value (`ws:` as a
+// name, `//host/x?token=...` as its value). So each embedded URL that the
+// pattern finds is redacted on its own first.
 const EMBEDDED_URL_RE = /\b(?:https?|wss?|ftp):\/\/[^\s<>"']+/gi;
 
 function redactProse(value) {
@@ -443,13 +436,8 @@ function redactProse(value) {
 }
 
 // Credential headers quoted in prose. redactPairs stops at the first space, so
-// on its own it removes only the scheme word and leaves the credential behind.
-// Group 1 is a quote around the whole header, group 3 the separator. The
-// separator is one of:
-//   - ":" or "=", after the closing quote and/or bracket of the name;
-//   - "," between a quoted name and a quoted value (array form);
-//   - blanks only, when what follows looks like a scheme and a credential; a
-//     closing bracket of the name may come first.
+// on its own it removes the scheme word and leaves what follows. Group 1 is a
+// quote around the whole header, group 3 the separator.
 const AUTHORIZATION_RE =
   /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\]?\s*[:=]\s*|\\*["'`]\]?\s*,\s*(?=\\*["'`])|\]?[ \t]+(?=(?:bearer|basic|token|digest|apikey|negotiate|ntlm|dpop|hawk|oauth|aws4-hmac-sha256)[ \t]+(?:(?=[A-Za-z._~-]*[0-9+/=_])[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9._~+/=-]{16,})|(?:[A-Za-z][\w-]*[ \t]+)?(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}))/gi;
 // A quoted value that is only a scheme word: the credential follows the quote.
@@ -479,11 +467,10 @@ function closingQuote(line, start, quote) {
   return next === undefined || /[\s,;}\])>&|]/.test(next) ? end : -1;
 }
 
-// Any scheme can carry a credential, so the whole header value is removed: to
-// the closing quote when the value or header is visibly quoted, otherwise to the
-// end of the line. Page text reaches this, and a line can hold any number of
+// The scheme word does not say where the credential ends, so the match is not
+// cut at a space. Page text reaches this, and a line can hold any number of
 // headers, so it is a single forward scan: no recursion, no rescanning.
-function redactAuthorizationHeaders(value, spans = null) {
+function redactAuthorizationHeaders(value) {
   const header = new RegExp(AUTHORIZATION_RE);
   const openingQuote = /\\*["'`]/y;
   const lineBreak = /\r\n|\r|\n/g;
@@ -538,7 +525,6 @@ function redactAuthorizationHeaders(value, spans = null) {
     // The rest of the line may hold another Authorization header.
     copied = end < 0 ? lineEnd : end;
     header.lastIndex = copied;
-    spans?.push([start + opening.length, copied]);
   }
   return out + value.slice(copied);
 }
@@ -558,12 +544,11 @@ function redactAuthSchemes(value) {
     );
 }
 
-// Rules that see what the ones above do not. They run after all of those,
-// because a value removed early can be the word a later rule goes by
-// ("Bearer", "authorization"): run last, they can only remove more.
+// Further rules. They run after the ones above, because a value removed early
+// can be the word a later rule goes by ("Bearer", "authorization").
 
 // A credential named in plain prose, with no ":" or "=" ("got token x"). Narrow
-// on purpose: only a value of 16 or more token characters that holds a digit.
+// on purpose: it asks for a long value with a digit in it.
 const PROSE_CREDENTIAL_RE =
   /(?<![A-Za-z0-9])((?:token|password|secret|api[ \t_-]?key)(?:[ \t]+(?:is|was))?[ \t]+)(?=[A-Za-z._~+/=-]{0,256}[0-9])[A-Za-z0-9._~+/=-]{16,}/gi;
 
@@ -573,18 +558,18 @@ const ESCAPED_QUERY_PARAM_RE =
 // The same pair after a URL was re-serialised, which encodes it.
 const ENCODED_QUERY_PARAM_RE = /(%5Cu0026)([A-Za-z][\w-]*)%3D((?:(?!%5Cu0026)[^&#\s"'`<>])+)/gi;
 // A quoted value, after the marker redactUrl left if it cut the URL at that
-// quote. Only credential names match, so that another parameter's quoted value
-// is still searched for the pairs inside it.
+// quote. The names listed here match; another parameter's quoted value is left
+// to the pair scans, which look inside it.
 const QUOTED_QUERY_PARAM_RE =
   /(&amp;|\\u0026|[?&#])(code|key|sig|(?:x-(?:amz|goog)-)?signature|mac|jwt|sid|state)=(?:%5BREDACTED%5D)?(?:"[^"\r\n]*"|'[^'\r\n]*')/gi;
 // A quoted value given to a bare sig or signature. Other URL-only names (code,
 // state, key) are ordinary words in prose and are not matched here.
 const QUOTED_SIGNATURE_RE = /\b(sig|signature)([ \t]*[=:][ \t]*)(["'])[^"'\r\n]*\3/gi;
 
-// The pair scan in redactPairs consumes the value of every pair, sensitive or not, so in
-// "Error: token=x" the harmless "Error:" swallows the pair behind it. A second
-// scan over its output reads only "key:" or "key=", and takes a value only for
-// a sensitive key. It only replaces text, so it cannot expose anything.
+// The pair scan in redactPairs consumes the value of every pair, so in
+// "Error: token=x" the harmless "Error:" takes the pair behind it. A second
+// scan over its output reads "key:" or "key=" alone, and takes the value when
+// the key is in one of the two classes it was given.
 const NESTED_PAIR_KEY_RE =
   /(?<=^|\\u0026|[&#;,\s?:=]|[:=][ \t]*["'])([A-Za-z][\w-]*(?:[.:][\w-]+)?)\s*[=:]\s*/gi;
 const PAIR_VALUE_RE = /"[^"]*"|'[^']*'|(?:(?!\\u0026)[^&#;,\s?])+/y;
@@ -700,253 +685,179 @@ function redactLate(value) {
   return redactWrappedPairs(redactNestedPairs(redactFragments(params)));
 }
 
-// The rules above and below run one after another, so what one removes can be
-// what a later one goes by: a value taken as "token: password:" left the
-// password after it, and a URL password holding "token: x@host" lost the "@"
-// that marks it. So before that chain, every rule is also run by itself over the
-// text as it arrived, and everything any of them would hide is hidden. A label
-// that is another label's value counts too. Each scan moves only forwards.
-const PAIR_HEAD_RE = /(?<=^|[&#;,\s?])([A-Za-z][\w-]*(?:[.:][\w-]+)?)\s*[=:]\s*/g;
-const PAIR_RUN_RE = /[^&#;,\s?]+/y;
-const NESTED_RUN_RE = /(?:(?!\\u0026)[^&#;,\s?])+/y;
-const SCHEME_HEAD_RE = /\b(bearer|basic)(:["']?|\s*:\s+["']?|\s+)(?=[A-Za-z0-9._~+/-]{8})/gi;
-const SCHEME_RUN_RE = /[A-Za-z0-9._~+/-]+=*/y;
-const ENCODED_MARKER = "%5BREDACTED%5D";
+// The rules one after another.
+function redactChain(value) {
+  const redacted = redactPairs(redactAuthSchemes(redactQueryParams(redactProse(value))));
+  // Once before the URL pass, which would encode quotes and spaces, and once
+  // on what it leaves in a fragment.
+  return redactLate(redactUrlParts(redactLate(redacted)));
+}
 
-// Where the run that starts at a given place ends. A later start inside the same
-// run ends where it did, so no character is read twice.
-function runEnds(text, pattern) {
-  const run = new RegExp(pattern);
-  let end = -1;
-  return (from) => {
-    if (from < end) return end;
-    run.lastIndex = from;
-    if (!run.test(text)) return from;
-    end = run.lastIndex;
-    return end;
+// ---- Frozen copy: the string rules as they were before the T025 change ----
+// Do not change anything from here to the end of the frozen copy, and add no
+// rule to it: new rules go into redactChain. It is a floor only: redactString
+// shows a stretch of text only where this copy and redactChain both show it.
+// It shares no pattern or function with the rules above.
+
+const SENSITIVE_KEY_BEFORE =
+  /(pass(word)?|token|secret|api[-_]?key|auth|cookie|credential|session)/i;
+
+const URL_CREDENTIAL_PARAM_BEFORE = /^(code|key|sig|(x-(amz|goog)-)?signature|mac|jwt|sid|state)$/i;
+
+function redactUrlBefore(value) {
+  if (typeof value !== "string") return value;
+  try {
+    const url = new URL(value);
+    for (const key of url.searchParams.keys()) {
+      if (SENSITIVE_KEY_BEFORE.test(key) || URL_CREDENTIAL_PARAM_BEFORE.test(key))
+        url.searchParams.set(key, "[REDACTED]");
+    }
+    if (url.hash)
+      url.hash = `#${redactPairsBefore(url.hash.slice(1), URL_CREDENTIAL_PARAM_BEFORE)}`;
+    if (url.username || url.password) {
+      url.username = "";
+      url.password = "[REDACTED]";
+    }
+    return url.toString();
+  } catch {
+    return value;
+  }
+}
+
+function redactPairsBefore(value, urlKeyClass = null) {
+  return value.replace(
+    /(^|[&#;,\s?])([A-Za-z][\w-]*(?:[.:][\w-]+)?)\s*([=:])\s*("[^"]*"|'[^']*'|[^&#;,\s?]+)/gi,
+    (whole, prefix, key, separator, _secret) =>
+      SENSITIVE_KEY_BEFORE.test(key) || (urlKeyClass !== null && urlKeyClass.test(key))
+        ? `${prefix}${key}${separator}[REDACTED]`
+        : whole,
+  );
+}
+
+const QUERY_PARAM_BEFORE_RE = /(&amp;|[?&#])([A-Za-z][\w-]*)=([^&#;,\s?"'`<>]+)/g;
+
+function redactQueryParamsBefore(value) {
+  return value.replace(QUERY_PARAM_BEFORE_RE, (whole, prefix, key, secret) =>
+    URL_CREDENTIAL_PARAM_BEFORE.test(key) && !secret.startsWith("%5BREDACTED%5D")
+      ? `${prefix}${key}=[REDACTED]`
+      : whole,
+  );
+}
+
+const EMBEDDED_URL_BEFORE_RE = /\b(?:https?|wss?|ftp):\/\/[^\s<>"']+/gi;
+
+function redactProseBefore(value) {
+  return value.replace(EMBEDDED_URL_BEFORE_RE, (m) => redactUrlBefore(m));
+}
+
+const AUTHORIZATION_BEFORE_RE =
+  /(["'`]?)\b((?:proxy-)?authorization)((?:\\*["'`])?\]?\s*[:=]\s*|\\*["'`]\]?\s*,\s*(?=\\*["'`])|[ \t]+(?=(?:bearer|basic|token|digest|apikey|negotiate|ntlm|dpop|hawk|oauth|aws4-hmac-sha256)[ \t]+(?:(?=[A-Za-z._~-]*[0-9+/=_])[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9._~+/=-]{16,})|(?:[A-Za-z][\w-]*[ \t]+)?(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}))/gi;
+const QUOTED_SCHEME_BEFORE_RE =
+  /^(?:bearer|basic|token|digest|apikey|negotiate|ntlm|dpop|hawk|oauth|custom)$/i;
+const COOKIE_HEADER_BEFORE_RE =
+  /\b((?:set-)?cookie\s*:\s*)(?:(?!\bcookie[^\S\r\n]*(?::[^\S\r\n]*)?[\r\n])[^\r\n"'=])*(=[^\r\n"']*)?/gi;
+const SCHEME_CREDENTIAL_BEFORE_RE =
+  /\b(bearer|basic)(:["']?|\s*:\s+["']?|\s+)([A-Za-z0-9._~+/-]{8,}=*)/gi;
+const CREDENTIAL_SHAPE_BEFORE_RE = /[0-9_~+/=]|[a-z][A-Z]|\.[A-Za-z]/;
+
+function closingQuoteBefore(line, start, quote) {
+  let end = line.indexOf(quote, start);
+  while (end > start && line[end - 1] === "\\") end = line.indexOf(quote, end + quote.length);
+  if (end < 0) return -1;
+  let last = end - 1;
+  while (last >= start && /\s/.test(line[last])) last -= 1;
+  if (last >= start && line[last] === "=") return -1;
+  const next = line[end + quote.length];
+  return next === undefined || /[\s,;}\])>&|]/.test(next) ? end : -1;
+}
+
+function redactAuthorizationHeadersBefore(value) {
+  const header = new RegExp(AUTHORIZATION_BEFORE_RE);
+  const openingQuote = /\\*["'`]/y;
+  const lineBreak = /\r\n|\r|\n/g;
+  const indentation = /[ \t]*/y;
+  const continuation = /(?:\r\n|\r|\n)([ \t]+)(?=\S)[^\r\n]*/y;
+  const indentAt = (index) => {
+    indentation.lastIndex = index;
+    return indentation.exec(value)[0].length;
   };
-}
-
-// The value of a pair: to its closing quote if it has one, else the run.
-function pairValueEnds(text, pattern) {
-  const runEnd = runEnds(text, pattern);
-  const next = { '"': -1, "'": -1 };
-  return (from) => {
-    const quote = text[from];
-    if (quote !== '"' && quote !== "'") return runEnd(from);
-    if (next[quote] <= from) {
-      const found = text.indexOf(quote, from + 1);
-      next[quote] = found < 0 ? text.length : found;
-    }
-    return next[quote] < text.length ? next[quote] + 1 : runEnd(from);
-  };
-}
-
-// redactPairs, redactNestedPairs and the fragment passes.
-function pairSpans(text, spans, { head, run, urlKeyClass = null, offset = 0, nested = false }) {
-  const valueEnd = pairValueEnds(text, run);
-  for (const match of text.matchAll(head)) {
-    const key = match[1];
-    if (!SENSITIVE_KEY.test(key) && !urlKeyClass?.test(key)) continue;
-    const start = match.index + match[0].length;
-    if (nested) {
-      const before = text[match.index - 1];
-      if (text.startsWith(ENCODED_MARKER, start)) continue;
-      // In label="Password:" the quote closes the outer value.
-      if ((before === '"' || before === "'") && text[start] === before) continue;
-    }
-    spans.push([offset + start, offset + valueEnd(start)]);
-  }
-}
-
-function wrappedSpans(text, spans) {
-  const openingQuote = new RegExp(VALUE_QUOTE_RE);
-  const runEnd = runEnds(text, WRAPPED_VALUE_RE);
-  let quotedTo = 0;
-  for (const match of text.matchAll(WRAPPED_PAIR_KEY_RE)) {
-    const key = match[3] ?? match[4];
-    if (!SENSITIVE_KEY.test(key)) continue;
-    let start = match.index + match[0].length;
-    openingQuote.lastIndex = start;
-    const opening = openingQuote.exec(text)?.[0];
-    let end = start;
-    if (opening) {
-      // As in the rule itself, a name inside a quoted value opens no other, so
-      // no stretch is searched for a closing quote twice.
-      if (match.index < quotedTo) continue;
-      start += opening.length;
-      end = quotedValueEnd(text, start, opening.length - 1, opening.at(-1));
-      quotedTo = end;
-    } else if (text[start] !== "[" && text[start] !== "{") {
-      end = runEnd(start);
-      const secret = text.slice(start, Math.min(end, start + 64));
-      if (/^(?:%[0-9A-F]{2}|["'])*(?:\[|%5B)REDACTED/i.test(secret)) continue;
-      // Quotes at the end belong to the surrounding text.
-      while (end > start && `"'\\`.includes(text[end - 1])) end -= 1;
-      // "(auth.js:12:5)" is a stack frame, not a credential.
-      if (key.includes(".") && match[0] === `${key}:`) {
-        if (/^\d+(?::\d+)?$/.test(text.slice(start, runEnd(start)))) continue;
-      }
-    }
-    spans.push([start, end]);
-  }
-}
-
-// Bearer and Basic. A later head inside an earlier value is judged as well.
-function schemeSpans(text, spans) {
-  const bare = /^\s*(bearer|basic)(?::|\s)\s*[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(text);
-  const runEnd = runEnds(text, SCHEME_RUN_RE);
-  const shape = new RegExp(CREDENTIAL_SHAPE_RE, "g");
-  let measured = -1;
-  let lastShape = -1;
-  for (const match of text.matchAll(SCHEME_HEAD_RE)) {
-    const start = match.index + match[0].length;
-    const end = runEnd(start);
-    if (end !== measured) {
-      measured = end;
-      lastShape = -1;
-      const value = text.slice(start, end);
-      shape.lastIndex = 0;
-      for (let found = shape.exec(value); found; found = shape.exec(value)) {
-        lastShape = start + found.index;
-        shape.lastIndex = found.index + 1;
-      }
-    }
-    if (bare || /^:["']?$/.test(match[2]) || lastShape >= start) spans.push([start, end]);
-  }
-}
-
-// What redactUrlParts removes from a URL, as places in the text that held it:
-// the user and password, the named query values and the fragment pairs.
-function urlSpans(value, offset, spans) {
-  if (!URL.canParse(value)) return;
-  const url = new URL(value);
-  const colon = value.indexOf(":") + 1;
-  if (url.username || url.password) {
-    const skip = /[/\\\t\r\n]*/y;
-    skip.lastIndex = colon;
-    skip.test(value);
-    const start = skip.lastIndex;
-    const special = /^(?:https?|wss?|ftp|file):$/.test(url.protocol);
-    const ends = special ? /[/\\?#]/g : /[/?#]/g;
-    ends.lastIndex = start;
-    const authority = value.slice(start, ends.exec(value)?.index ?? value.length);
-    const at = authority.lastIndexOf("@");
-    if (at >= 0) spans.push([offset + start, offset + start + at]);
-  }
-  const hash = value.indexOf("#");
-  const beforeHash = hash < 0 ? value : value.slice(0, hash);
-  const query = beforeHash.indexOf("?");
-  if (query >= 0) {
-    let at = query + 1;
-    for (const pair of beforeHash.slice(at).split("&")) {
-      const equals = pair.indexOf("=");
-      if (equals >= 0) {
-        const name = new URLSearchParams(pair.slice(0, equals)).keys().next().value ?? "";
-        if (SENSITIVE_KEY.test(name) || URL_CREDENTIAL_PARAM.test(name))
-          spans.push([offset + at + equals + 1, offset + at + pair.length]);
-      }
-      at += pair.length + 1;
-    }
-  }
-  if (hash >= 0) {
-    for (const head of [PAIR_HEAD_RE, NESTED_PAIR_KEY_RE]) {
-      pairSpans(value.slice(hash + 1), spans, {
-        head,
-        run: NESTED_RUN_RE,
-        urlKeyClass: URL_CREDENTIAL_PARAM,
-        offset: offset + hash + 1,
-      });
-    }
-  }
-}
-
-// Each rule that is one pattern, with where its secret starts and how much
-// follows it, or null when the rule leaves that match alone.
-const tail = (match, secret) => [match[0].length - secret.length, 0];
-const MATCH_RULES = [
-  [
-    QUERY_PARAM_RE,
-    (m) =>
-      URL_CREDENTIAL_PARAM.test(m[2]) && !m[3].startsWith(ENCODED_MARKER) ? tail(m, m[3]) : null,
-  ],
-  [
-    ESCAPED_QUERY_PARAM_RE,
-    (m) =>
-      URL_CREDENTIAL_PARAM.test(m[2]) && !m[3].startsWith(ENCODED_MARKER) ? tail(m, m[3]) : null,
-  ],
-  [
-    ENCODED_QUERY_PARAM_RE,
-    (m) =>
-      (URL_CREDENTIAL_PARAM.test(m[2]) || SENSITIVE_KEY.test(m[2])) &&
-      !m[3].startsWith(ENCODED_MARKER)
-        ? tail(m, m[3])
-        : null,
-  ],
-  // These two look again from inside their match: a name can sit in the quoted
-  // value of another. Each value ends at the next quote, so this stays linear.
-  [QUOTED_QUERY_PARAM_RE, (m) => [m[1].length + m[2].length + 1, 0], true],
-  [QUOTED_SIGNATURE_RE, (m) => [m[1].length + m[2].length + 1, 1], true],
-  [PROSE_CREDENTIAL_RE, (m) => [m[1].length, 0]],
-  [COOKIE_HEADER_RE, (m) => (m[2] === undefined ? null : [m[1].length, 0])],
-];
-
-function redactAloneRules(value) {
-  const spans = [];
-  urlSpans(value, 0, spans);
-  for (const match of value.matchAll(EMBEDDED_URL_RE)) urlSpans(match[0], match.index, spans);
-  for (const [pattern, secretOf, again] of MATCH_RULES) {
-    const scan = new RegExp(pattern);
-    for (let match = scan.exec(value); match; match = scan.exec(value)) {
-      const at = secretOf(match);
-      if (at) spans.push([match.index + at[0], match.index + match[0].length - at[1]]);
-      if (again) scan.lastIndex = match.index + 1;
-    }
-  }
-  redactAuthorizationHeaders(value, spans);
-  schemeSpans(value, spans);
-  pairSpans(value, spans, { head: PAIR_HEAD_RE, run: PAIR_RUN_RE });
-  pairSpans(value, spans, { head: NESTED_PAIR_KEY_RE, run: NESTED_RUN_RE, nested: true });
-  wrappedSpans(value, spans);
-
-  spans.sort((a, b) => a[0] - b[0]);
   let out = "";
   let copied = 0;
-  for (let index = 0; index < spans.length;) {
-    const [start] = spans[index];
-    let [, end] = spans[index];
-    for (index += 1; index < spans.length && spans[index][0] <= end; index += 1)
-      end = Math.max(end, spans[index][1]);
-    if (end <= start) continue;
-    // Quotes, backslashes and line breaks stay: the chain reads them to find
-    // where a value ends, and none of them is the secret.
-    const hidden = value.slice(start, end).replace(/[^"'`\\\r\n]+/g, "[REDACTED]");
-    out += value.slice(copied, start) + hidden;
-    copied = end;
+  let lineStart = 0;
+  let lineEnd = -1;
+  let line = "";
+  lineBreak.lastIndex = 0;
+  let nextBreak = lineBreak.exec(value);
+  for (let match = header.exec(value); match; match = header.exec(value)) {
+    const [, outer, , separator] = match;
+    const start = header.lastIndex;
+    if (start > lineEnd) {
+      while (nextBreak && nextBreak.index < match.index) {
+        lineStart = lineBreak.lastIndex;
+        nextBreak = lineBreak.exec(value);
+      }
+      lineBreak.lastIndex = start;
+      lineEnd = lineBreak.exec(value)?.index ?? value.length;
+      lineBreak.lastIndex = nextBreak ? nextBreak.index + nextBreak[0].length : value.length;
+      const indent = indentAt(lineStart);
+      continuation.lastIndex = lineEnd;
+      for (let more = continuation.exec(value); more; more = continuation.exec(value)) {
+        if (more[1].length <= indent) break;
+        lineEnd = continuation.lastIndex;
+      }
+      line = value.slice(0, lineEnd);
+    }
+    openingQuote.lastIndex = start;
+    const opening = openingQuote.exec(line)?.[0] ?? "";
+    const quote = opening || (/^\\*["'`]/.test(separator) ? "" : outer);
+    let end = quote ? closingQuoteBefore(line, start + opening.length, quote) : -1;
+    if (
+      opening &&
+      end >= 0 &&
+      /[ \t]/.test(line[end + quote.length] ?? "") &&
+      end - start <= 24 &&
+      QUOTED_SCHEME_BEFORE_RE.test(line.slice(start + opening.length, end))
+    ) {
+      end = -1;
+    }
+    out += `${value.slice(copied, start)}${opening}[REDACTED]`;
+    copied = end < 0 ? lineEnd : end;
+    header.lastIndex = copied;
   }
   return out + value.slice(copied);
 }
 
-// The rules one after another.
-function redactChain(value) {
-  const early = redactPairs(redactAuthSchemes(redactQueryParams(redactProse(value))));
-  // Once before the URL pass, which would encode quotes and spaces, and once
-  // on what it leaves in a fragment.
-  const late = redactLate(early);
-  const chained = redactLate(redactUrlParts(late));
-  // A string that parses as one URL loses its line breaks, so one value can run
-  // over several lines. The marker the first late pass writes can end that
-  // parse, so the URL pass is also run without it.
-  if (late === early || !URL.canParse(early)) return chained;
-  return shownByBoth(chained, redactUrlParts(early));
+function redactAuthSchemesBefore(value) {
+  const bare = /^\s*(bearer|basic)(?::|\s)\s*[A-Za-z0-9._~+/-]{8,}=*\s*$/i.test(value);
+  return redactAuthorizationHeadersBefore(value)
+    .replace(COOKIE_HEADER_BEFORE_RE, (whole, prefix, pairs) =>
+      pairs === undefined ? whole : `${prefix}[REDACTED]`,
+    )
+    .replace(SCHEME_CREDENTIAL_BEFORE_RE, (whole, scheme, space, credential) =>
+      bare || /^:["']?$/.test(space) || CREDENTIAL_SHAPE_BEFORE_RE.test(credential)
+        ? `${scheme}${space}[REDACTED]`
+        : whole,
+    );
 }
+
+// Exported for the test that pins this copy to the old behaviour.
+export function redactBefore(value) {
+  return redactUrlBefore(
+    redactPairsBefore(redactAuthSchemesBefore(redactQueryParamsBefore(redactProseBefore(value)))),
+  );
+}
+
+// ---- End of the frozen copy ----
 
 const PIECE_RE = /\[REDACTED\]|%5BREDACTED%5D|[A-Za-z0-9]+|[^]/g;
 const RESYNC = 64;
 
-// The text of `second` that `first` shows too, in order, with a marker wherever
-// either has something the other does not. Every unbroken stretch of it is an
-// unbroken stretch of both, so it shows nothing that either of them hides.
+// Joins two redactions of one text. It walks `second` piece by piece and keeps a
+// piece where `first` has it too, further on than the last one kept and at most
+// RESYNC pieces ahead; everything else becomes a marker. So an unbroken stretch
+// of the result between markers occurs in both. Where `first` runs on for more
+// than that with text `second` does not have, the two may not be lined up
+// again, and what follows is then replaced, readable text included.
 function shownByBoth(first, second) {
   const a = first.match(PIECE_RE) ?? [];
   const b = second.match(PIECE_RE) ?? [];
@@ -978,15 +889,11 @@ function shownByBoth(first, second) {
   return out;
 }
 
-// Both what the chain hides and what any rule hides on its own. The second needs
-// its own run of the chain, over a text with those secrets already gone: a
-// removal can change what the chain goes by, so neither run is enough alone.
+// Both sets of rules read the text as it arrived; the result keeps what both show.
 function redactString(value) {
-  const chained = redactChain(value);
-  const floored = redactAloneRules(value);
-  if (floored === value) return chained;
-  const rest = redactChain(floored);
-  return rest === chained ? chained : shownByBoth(chained, rest);
+  const current = redactChain(value);
+  const before = redactBefore(value);
+  return current === before ? current : shownByBoth(current, before);
 }
 
 const HEADER_NAME_RE = /^(?:(?:proxy-)?authorization|(?:set-)?cookie)$/i;

@@ -2,7 +2,7 @@
   "schema": "csm-orchestrate-capabilities/3",
   "version": 3,
   "schemaRevision": 3,
-  "contentDigest": "sha256:265829f298266d8ffda06b55ad11d1a752bbf9994b6dd4808dd8ed43185b566e",
+  "contentDigest": "sha256:2ba18238b0835788da3dbb6065566b13a4f64162b0f49f24cf7deb9a167d3760",
   "coordinator": {
     "skill": "csm-orchestrate",
     "version": "1",
@@ -192,7 +192,7 @@
     {
       "skill": "csm-browse",
       "version": "1",
-      "digest": "sha256:b67184040fe8c2b7155f4729a6afeea72adae30d33c6f1714964c66b27431c80",
+      "digest": "sha256:e592a9fc065917a381be8c35fdeae2424505b76a1b854a222b9599d9e8f613d4",
       "source": {
         "skillPath": "csm-browse/SKILL.md",
         "producerPath": null
