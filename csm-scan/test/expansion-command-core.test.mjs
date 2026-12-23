@@ -78,7 +78,7 @@ test("T208 registered commands record exact fixed argv arrays and controlled com
     ["symbolic-ref", "refs/remotes/origin/HEAD"],
     ["config", "--get", "remote.origin.url"],
     ["shortlog", "-s", "-n", "HEAD"],
-    ["--json", ...expectedRgGlobArgs(), "--", "def"],
+    ["--json", ...expectedRgGlobArgs(), "--", "def", "."],
   ];
   assert.deepEqual(
     calls.map((call) => call.argv),

@@ -2,7 +2,8 @@
 // is not "observed" (G1-03), and repository config does not reword git's
 // output (G1-16).
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -11,9 +12,10 @@ import { scan as scanGit } from "../lib/scan/deep/git.mjs";
 import { scan as scanGovernance } from "../lib/scan/deep/governance/scanner.mjs";
 import { scan as scanPractices } from "../lib/scan/deep/practices/scanner.mjs";
 import { enrich } from "../lib/scan/enrich.mjs";
+import { createReporter } from "../lib/scan/report/reporter.mjs";
 import { commandBroker, defaultRunner } from "../lib/scan/shared/command.mjs";
 import { validate } from "../lib/scan/validate.mjs";
-import { git, reasons, scanRepo, temp } from "./helpers/rr-g1-pipeline.mjs";
+import { git, reasons, SCRIPT, scanRepo, temp } from "./helpers/rr-g1-pipeline.mjs";
 
 const FILES = Object.freeze({ "a.py": "x = 1\n" });
 
@@ -172,3 +174,39 @@ for (const [key, value] of [
     assert.deepEqual((await scanGit(repo, {})).findings, plain);
   });
 }
+
+test("FU-065 the console coverage line matches the written artifact", async (t) => {
+  // A backslash name is left out of the evidence, which lowers coverage.
+  const repo = temp(t, { ...FILES, "src/a\\b.py": "y = 1\n" });
+  const lines = [];
+  const reporter = createReporter({ out: { write: (line) => lines.push(line) } });
+  const { dimensions } = await scanRepo(t, repo, { reporter });
+  const printed = lines.filter((line) => line.includes("Detection coverage: "));
+  assert.equal(printed.length, 1);
+  const written = Object.fromEntries(
+    Object.values(dimensions).map(({ dimension, coverage }) => [dimension, coverage]),
+  );
+  assert.ok(written.api < 100, "the omitted name lowers coverage");
+  assert.deepEqual(JSON.parse(printed[0].slice(printed[0].indexOf("{"))), written);
+});
+
+test("FU-049 a path over 512 characters is disclosed, not a scanner failure", (t) => {
+  const deep = Array(6).fill("d".repeat(100)).join("/");
+  const repo = temp(t, {
+    ...FILES,
+    [`${deep}/x.py`]: "y = 1\n",
+    [`${deep}/x.sql`]: "CREATE TABLE a (id int primary key);\n",
+  });
+  const out = join(temp(t), "NORMS.json");
+  // Throws unless the scan exits 0.
+  execFileSync(process.execPath, [SCRIPT, "--repos", repo, "--out", out], { stdio: "pipe" });
+  const { dimensions } = JSON.parse(readFileSync(out, "utf8")).payload.repositories[0];
+  for (const entry of dimensions) {
+    assert.ok(!reasons(entry).includes("SCANNER_FAILURE"), entry.dimension);
+  }
+  for (const name of ["api", "data", "maintainability"]) {
+    const entry = dimensions.find(({ dimension }) => dimension === name);
+    assert.ok(reasons(entry).includes("UNREPRESENTABLE_PATH"), name);
+    assert.equal(entry.coverage, 99, name);
+  }
+});

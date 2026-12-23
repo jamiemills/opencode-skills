@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 import { renderGit } from "../lib/scan/render/git.mjs";
 import { DEFAULT_RENDER_CONTEXT, createRenderContext } from "../lib/scan/render/base.mjs";
+import { createRenderRegistry } from "../lib/scan/render/registry.mjs";
 
 test("renderGit renders nothing for null or missing findings", () => {
   assert.equal(renderGit("repo", null), "");
@@ -99,4 +100,13 @@ test("renderGit keeps the unverified facts of a repository git could not read", 
   });
   assert.ok(markdown.includes("- **Overview**: unverified"));
   assert.ok(markdown.includes("- **Contributors**: unverified"));
+});
+
+// FU-073: the registry's voice and privacy checks read its static prose list.
+test("both non-git sentences are in the git entry's static prose", () => {
+  const { prose } = createRenderRegistry().snapshot.find((entry) => entry.dimension === "git");
+  for (const findings of [{ isGit: false }, { isGit: false, overview: "unverified" }]) {
+    const sentence = renderGit("repo", findings).split("\n")[2];
+    assert.ok(prose.includes(sentence), `missing from prose: ${sentence}`);
+  }
 });

@@ -357,3 +357,29 @@ for (const [label, plant] of UNSAFE_ABOVE.slice(0, 3)) {
     assert.ok(readFileSync(out, "utf8").includes("a.py"), "the files are scanned");
   });
 }
+
+test("X3-G205-1 rg:json searches the directory, not standard input", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "rr-shared-rg-json-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "node_modules"));
+  writeFileSync(join(dir, "src", "a.txt"), "needle_literal\n");
+  writeFileSync(join(dir, "node_modules", "b.txt"), "needle_literal\n");
+
+  const started = Date.now();
+  const result = await commandBroker.execute("rg:json", {
+    cwd: dir,
+    pattern: "needle_literal",
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.ok(Date.now() - started < 10_000);
+  assert.equal(result.ok, true);
+  const matched = result.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter(({ type }) => type === "match")
+    .map(({ data }) => data.path.text);
+  // The shared ignore globs still apply under the explicit path.
+  assert.deepEqual(matched, ["./src/a.txt"]);
+});

@@ -281,6 +281,7 @@ const DIMENSION_RENDERER_SOURCES = Object.freeze([
     prose: prose(
       "## Git Practices",
       "_No git repository detected._",
+      "_Git facts are unverified: the scanner could not determine whether this is a git repository._",
       "- **Overview**:",
       "- **Branch pattern**:",
       "- **Default branch**:",
