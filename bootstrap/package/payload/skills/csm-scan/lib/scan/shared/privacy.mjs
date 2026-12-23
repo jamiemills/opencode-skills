@@ -201,7 +201,8 @@ const ABSOLUTE_PATH_SPANS = Object.freeze(
 
 const redacted = () => "[redacted]";
 
-const SECRET_SPANS = Object.freeze([
+// Key blocks, URL userinfo and query, and addresses: first in both lists.
+const LEADING_SPANS = Object.freeze([
   [
     /-----BEGIN[ ](?:[A-Z]+ )?PRIVATE[ ]KEY-----[\s\S]*?(?:-----END[ ](?:[A-Z]+ )?PRIVATE[ ]KEY-----|$)/g,
     redacted,
@@ -214,6 +215,24 @@ const SECRET_SPANS = Object.freeze([
     /(?<![A-Za-z0-9._%+-])(?!git@[A-Za-z0-9.-]+:)[A-Za-z0-9._%+-]+@(?!\d+x\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
     redacted,
   ],
+]);
+const SECRET_SPAN = Object.freeze([global(SECRET), redacted]);
+// Token shapes, last in both lists.
+const TOKEN_SPANS = Object.freeze([
+  // Unanchored token shapes: file names glue `_suffix` onto a token.
+  [
+    /(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})/g,
+    redacted,
+  ],
+  // "Basic Auth URL" is covered by the userinfo rule; its `[^:]+` spans prose.
+  ...SECRET_TOKEN_FAMILIES.filter(({ name }) => name !== "Basic Auth URL").map(({ re }) => [
+    global(re),
+    redacted,
+  ]),
+]);
+
+const SECRET_SPANS = Object.freeze([
+  ...LEADING_SPANS,
   // X-F-2: passwords given on a command line. Not token families: they are
   // redacted, but too loose to report as findings. `mysql -p<password>` takes
   // no space (`-p dbname` prompts); quoted arguments and `\` line
@@ -235,7 +254,7 @@ const SECRET_SPANS = Object.freeze([
     /((\\{0,3})(["'])--password\2\3(?:\s|\\[nrt])*,(?:\s|\\[nrt])*\2\3)(?!\$|-{1,2}[A-Za-z][A-Za-z0-9-]*\2\3)(?:(?!\2\3)(?:\\[^\n]|[^\\\n]))+(?=\2\3)/g,
     (_match, lead) => `${lead}[redacted]`,
   ],
-  [global(SECRET), redacted],
+  SECRET_SPAN,
   // Header forms SECRET does not reach: escaped quotes, `headers["…"] =`,
   // `set("…", "…")` and the ApiKey scheme. Redaction only, never the gate.
   [
@@ -254,19 +273,33 @@ const SECRET_SPANS = Object.freeze([
     /(?<![A-Za-z0-9_$])([a-z0-9_]*?_(?:password|pwd|secret)(?:=|[ \t]*=[ \t]*(?=["'])))(?:"(?!\$|<|\{\{)(?:\\[^\n]|[^"\\\n])+"|'(?!\$|<|\{\{)(?:\\[^\n]|[^'\\\n])+'|(?!(?:[A-Za-z_]\w*(?:\??\.|::|->)[A-Za-z_]|(?:None|null|nil|true|false|undefined)(?![\w-])))[^\s"'`;&|$<>{}()[\]=,][^\s"'`;&|<>{}()[\],]*(?![^\s"'`;&|]))/g,
     (_match, key) => `${key}[redacted]`,
   ],
-  // Unanchored token shapes: file names glue `_suffix` onto a token.
-  [
-    /(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})/g,
-    redacted,
-  ],
-  // "Basic Auth URL" is covered by the userinfo rule; its `[^:]+` spans prose.
-  ...SECRET_TOKEN_FAMILIES.filter(({ name }) => name !== "Basic Auth URL").map(({ re }) => [
-    global(re),
-    redacted,
-  ]),
+  ...TOKEN_SPANS,
 ]);
 
 const ARTIFACT_SPANS = Object.freeze([...SECRET_SPANS, ...ABSOLUTE_PATH_SPANS]);
+
+// The floor: the narrower command-line and assignment rules that preceded the
+// ones above. A wider rule can take the label of another secret (`token:`) as
+// its value and so leave that secret in clear. Whatever these rules hide is
+// therefore hidden too (see `redactOnce`). Widen SECRET_SPANS, not this list.
+const FLOOR_SPANS = Object.freeze([
+  ...LEADING_SPANS,
+  [
+    /(\b(?:mysql|mysqldump|mysqladmin|mariadb)(?![\w-])(?:"[^"\n]{0,256}"|'[^'\n]{0,256}'|[^\n;&|"']){0,256}?[ \t]-p)(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|[^\s"'`;&|<>()$[\]{}][^\s"'`;&|<>()]*)/g,
+    (_match, command) => `${command}[redacted]`,
+  ],
+  [
+    /(--password(?:=|[ \t]+(?=["']|[^\s"'`;&|]*[0-9!@#%^*+=~_]|[^\s"'`;&|]+[ \t]*(?:$|[;&|]|-{1,2}[A-Za-z]))))(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+'|[^\s"'`;&|<>()$[\]{}-][^\s"'`;&|<>()]*)/gm,
+    (_match, option) => `${option}[redacted]`,
+  ],
+  SECRET_SPAN,
+  [
+    /(?<![A-Za-z0-9_$])(?=[A-Z0-9_]*?(?:PASSWORD|PASSWD|SECRET|TOKEN)(?![A-Z]))[A-Z0-9_]+=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;&|$<{([][^\s"'`;&|]*)/g,
+    redacted,
+  ],
+  ...TOKEN_SPANS,
+  ...ABSOLUTE_PATH_SPANS,
+]);
 
 // CO-14: the email span above passes over every `@<n>x.` domain; all but a
 // retina image are addresses. They are redacted only once the other spans have
@@ -292,19 +325,71 @@ function replaceSpans(text, spans) {
   return result;
 }
 
-// Whole lines grouped into segments; an over-long line is redacted outright.
-function splitSegments(text) {
-  const result = [];
-  let current = "";
-  for (const raw of text.split(/(?<=\n)/)) {
-    const line = raw.length <= SEGMENT ? raw : `[redacted]${raw.endsWith("\n") ? "\n" : ""}`;
-    if (current.length + line.length > SEGMENT) {
-      result.push(current);
-      current = "";
+// A traced text is `{ text, at }`. `at` says which input index each character
+// had: a number for an untouched run starting there, so that clean text costs
+// nothing, else one index per character, -1 for one a replacement wrote.
+const written = (text) => ({ text, at: Array.from({ length: text.length }, () => -1) });
+
+const indices = ({ text, at }) =>
+  typeof at === "number" ? Array.from({ length: text.length }, (_, index) => at + index) : at;
+
+const slice = ({ text, at }, start, end) => ({
+  text: text.slice(start, end),
+  at: typeof at === "number" ? at + start : at.slice(start, end),
+});
+
+function join(parts) {
+  const text = parts.map((part) => part.text).join("");
+  let next = parts[0]?.at;
+  const untouched = parts.every((part) => {
+    const follows = typeof part.at === "number" && part.at === next;
+    next += part.text.length;
+    return follows;
+  });
+  return { text, at: untouched ? (parts[0]?.at ?? 0) : parts.flatMap(indices) };
+}
+
+// `replaceSpans` on a traced text. Every replacement is a kept start of its
+// match (a scheme, an option name; often nothing), then the marker or nothing.
+function replaceTraced(traced, spans) {
+  let current = traced;
+  for (const [pattern, replacement] of spans) {
+    // `search` costs far less than `matchAll`, which copies the pattern.
+    if (current.text.search(pattern) < 0) continue;
+    const parts = [];
+    let done = 0;
+    for (const match of current.text.matchAll(pattern)) {
+      const next = replacement(...match);
+      const kept = next.endsWith("[redacted]") ? next.length - "[redacted]".length : next.length;
+      parts.push(slice(current, done, match.index + kept), written(next.slice(kept)));
+      done = match.index + match[0].length;
     }
-    current += line;
+    current = join([...parts, slice(current, done)]);
   }
-  result.push(current);
+  return current;
+}
+
+// Whole lines grouped into segments; an over-long line is redacted outright.
+function splitSegments(traced) {
+  const result = [];
+  let current = [];
+  let length = 0;
+  let start = 0;
+  for (const raw of traced.text.split(/(?<=\n)/)) {
+    const line =
+      raw.length <= SEGMENT
+        ? slice(traced, start, start + raw.length)
+        : written(`[redacted]${raw.endsWith("\n") ? "\n" : ""}`);
+    start += raw.length;
+    if (length + line.text.length > SEGMENT) {
+      result.push(join(current));
+      current = [];
+      length = 0;
+    }
+    current.push(line);
+    length += line.text.length;
+  }
+  result.push(join(current));
   return result;
 }
 
@@ -316,36 +401,82 @@ function seamOf(before, after) {
   return before.slice(start) + after.slice(0, end < 0 ? after.length : end + 1);
 }
 
-function redactPass(text, spans) {
-  if (text.length <= SEGMENT) return replaceSpans(text, spans);
+function redactPass(traced, spans) {
+  if (traced.text.length <= SEGMENT) return replaceTraced(traced, spans);
   // The key-block pattern is linear and spans many lines: apply it unsplit.
-  const parts = splitSegments(replaceSpans(text, SECRET_SPANS.slice(0, 1))).map((part) =>
-    replaceSpans(part, spans),
+  const parts = splitSegments(replaceTraced(traced, LEADING_SPANS.slice(0, 1))).map((part) =>
+    replaceTraced(part, spans),
   );
   for (let index = 1; index < parts.length; index += 1) {
-    const seam = seamOf(parts[index - 1], parts[index]);
-    if (replaceSpans(seam, spans) !== seam) return "[redacted]";
+    const seam = seamOf(parts[index - 1].text, parts[index].text);
+    if (replaceSpans(seam, spans) !== seam) return written("[redacted]");
   }
-  return parts.join("");
+  return join(parts);
 }
 
 // Replacing one span can create the word boundary another pattern needs, so
 // repeat until stable, and redact everything if that never happens.
-function redactUntilStable(text, spans) {
-  let current = text;
+function redactUntilStable(traced, spans) {
+  let current = traced;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const next = redactPass(current, spans);
+    if (next.text === current.text) return current;
+    current = next;
+  }
+  return written("[redacted]");
+}
+
+// The floor takes `-p3306:3306` for a password; it is a port mapping.
+const PORT_MAPPING = /^\d{1,5}:\d{1,5}(?:\/(?:tcp|udp))?$/;
+
+// Redacts what `floor` no longer holds and `wide` still does. Spaces and `\`
+// alone are not worth a marker.
+function hideBelowFloor(wide, floor) {
+  // An untouched floor hides nothing.
+  if (typeof floor.at === "number") return wide.text;
+  const shown = new Set(floor.at);
+  const at = indices(wide);
+  const parts = [];
+  let done = 0;
+  let index = 0;
+  const leaked = () => at[index] >= 0 && !shown.has(at[index]);
+  while (index < wide.text.length) {
+    if (!leaked()) {
+      index += 1;
+      continue;
+    }
+    let first = -1;
+    let last = -1;
+    for (; index < wide.text.length && leaked(); index += 1) {
+      if (/[\s\\]/.test(wide.text[index])) continue;
+      if (first < 0) first = index;
+      last = index;
+    }
+    if (first < 0) continue;
+    const leak = wide.text.slice(first, last + 1);
+    if (PORT_MAPPING.test(leak) && wide.text.startsWith("-p", first - 2)) continue;
+    parts.push(wide.text.slice(done, first), "[redacted]");
+    done = last + 1;
+  }
+  return parts.join("") + wide.text.slice(done);
+}
+
+function redactOnce(text) {
+  const input = { text, at: 0 };
+  let wide = redactUntilStable(input, ARTIFACT_SPANS);
+  // `search` ignores the global pattern's lastIndex.
+  if (wide.text.search(RETINA_LIKE_ADDRESS) >= 0) wide = redactUntilStable(wide, RETINA_SPANS);
+  return hideBelowFloor(wide, redactUntilStable(input, FLOOR_SPANS));
+}
+
+function redactString(text) {
+  let current = text;
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const next = redactOnce(current);
     if (next === current) return current;
     current = next;
   }
   return "[redacted]";
-}
-
-function redactString(text) {
-  const settled = redactUntilStable(text, ARTIFACT_SPANS);
-  // `search` ignores the global pattern's lastIndex.
-  if (settled.search(RETINA_LIKE_ADDRESS) < 0) return settled;
-  return redactUntilStable(settled, RETINA_SPANS);
 }
 
 // X-F-2: in an argument array the element after "--password" is the password,
