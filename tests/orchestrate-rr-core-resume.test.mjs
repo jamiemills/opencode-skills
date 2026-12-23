@@ -482,3 +482,366 @@ test("B-20b: trace redaction covers credential shapes inside strings", () => {
   assert.equal(redacted.list[0], "https://user:[REDACTED]@example.invalid/path");
   assert.equal(redacted.plain, "risk-assessment of the task-scheduler sha256 digest");
 });
+
+test("FU-001: a step cap between a failed attempt and its retry does not block the resume", async () => {
+  const base = hostFixture({ ideaSlug: "exp" });
+  let dispatches = 0;
+  const host = {
+    artifactResolver: base.artifactResolver,
+    async invokeSiblingSkill(request) {
+      dispatches += 1;
+      if (dispatches === 1)
+        return { status: "failed", failure: { class: "transport", code: "flaky", message: "x" } };
+      return base.invokeSiblingSkill(request);
+    },
+  };
+  const store = newStore("fu001");
+
+  const first = await orchestrate(options("run-rr-fu001", host, store, { maxSteps: 1 }));
+  assert.equal(first.reason, "max-steps-exceeded");
+  assert.equal(dispatches, 1);
+
+  const resumed = await orchestrate(options("run-rr-fu001", host, store));
+  assert.equal(resumed.outcome.status, "REQUIRES_REVIEW", resumed.reason);
+  assert.equal(dispatches, 2);
+});
+
+test("FU-003: the loser of two concurrent runs of one run id ends as a stale writer", async () => {
+  const runId = "run-rr-fu003";
+  const host = hostFixture({ ideaSlug: "exp" });
+  const store = newStore("fu003");
+  // Holds each run's first progress read until both have made it, so that both
+  // write from the same revision whatever the machine load.
+  const loadProgress = store.loadProgress;
+  let release;
+  const bothRead = new Promise((resolve) => (release = resolve));
+  let reads = 0;
+  store.loadProgress = async (...args) => {
+    const loaded = await loadProgress(...args);
+    reads += 1;
+    if (reads === 2) release();
+    await bothRead;
+    return loaded;
+  };
+  const run = () => orchestrate(options(runId, host, store));
+
+  const results = await Promise.all([run(), run()]);
+
+  const reasons = results.map((result) => result.reason);
+  assert.equal(reasons.includes("unhandled-exception"), false, reasons.join(", "));
+  assert.ok(reasons.includes("stale-writer"), reasons.join(", "));
+  assert.ok(host.calls <= 1, `host calls: ${host.calls}`);
+});
+
+// CO-13: credential-shaped values are built at run time, never written here.
+const CREDENTIAL = ["gh", "p_", "x".repeat(36)].join("");
+const CREDENTIAL_START = CREDENTIAL.slice(0, 8);
+// The credential starts `lead` characters into the message.
+const messageWithCredential = (lead) => `${"m".repeat(lead - 1)} ${CREDENTIAL} trailing text`;
+
+async function crashRecorded(name, message) {
+  const runId = `run-rr-co13-${name}`;
+  const transport = createMemoryTransport();
+  const result = await orchestrate(
+    options(runId, hostFixture({ ideaSlug: "exp" }), newStore(`co13-${name}`), {
+      telemetryEmitter: createTelemetryEmitter({ runId, transport }),
+      approvals: async () => {
+        throw new Error(message);
+      },
+    }),
+  );
+  assert.equal(result.reason, "unhandled-exception");
+  return transport.list().find((event) => event.eventType === "terminal").payload.crash;
+}
+
+test("CO-13: the recorded crash message is redacted before it is cut", async () => {
+  // Early in the message, and across the 200 character cut.
+  for (const lead of [20, 190]) {
+    const crash = await crashRecorded(`cut-${lead}`, messageWithCredential(lead));
+    assert.equal(crash.includes(CREDENTIAL_START), false, `leaked at ${lead}: ${crash.slice(-20)}`);
+    assert.ok(crash.length <= 200);
+  }
+});
+
+test("CO-13: the cut leaves no part of a redaction marker", async () => {
+  const crash = await crashRecorded("marker", messageWithCredential(195));
+  assert.equal(crash, `${"m".repeat(194)} `);
+});
+
+test("CO-13: the CSM_DEBUG2 crash stack is redacted", async (t) => {
+  const printed = [];
+  t.mock.method(console, "error", (...parts) => printed.push(parts.join(" ")));
+  const previous = process.env.CSM_DEBUG2;
+  process.env.CSM_DEBUG2 = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.CSM_DEBUG2;
+    else process.env.CSM_DEBUG2 = previous;
+  });
+  await crashRecorded("debug", messageWithCredential(20));
+  const stack = printed.find((line) => line.startsWith("CSM_DEBUG2 crash:"));
+  assert.equal(stack.includes(CREDENTIAL_START), false);
+});
+
+test("CO-13: a child's failure text is redacted before it is cut into the blocker", async () => {
+  for (const lead of [20, 490]) {
+    const host = {
+      artifactResolver: hostFixture({ ideaSlug: "exp" }).artifactResolver,
+      async invokeSiblingSkill() {
+        return {
+          status: "failed",
+          failure: { class: "child", code: CREDENTIAL, message: messageWithCredential(lead) },
+        };
+      },
+    };
+    const result = await orchestrate(
+      options(`run-rr-co13-blocker-${lead}`, host, newStore(`co13-blocker-${lead}`)),
+    );
+    const { code, message } = result.progress.items[0].blocker;
+    assert.equal(message.includes(CREDENTIAL_START), false, `leaked at ${lead}`);
+    assert.equal(code.includes(CREDENTIAL_START.toUpperCase()), false, code);
+  }
+});
+
+test("CO-13: store error text is redacted in the run's reconciliation events", async () => {
+  const runId = "run-rr-co13-store";
+  const transport = createMemoryTransport();
+  const store = newStore("co13-store");
+  const { loadProgress, saveCursor } = store;
+  let reads = 0;
+  store.loadProgress = (...args) => {
+    reads += 1;
+    if (reads === 1) throw new Error(messageWithCredential(190));
+    return loadProgress(...args);
+  };
+  store.saveCursor = (cursor, ...rest) => {
+    if (cursor.cursorId.startsWith("cursor-supersession-"))
+      throw new Error(messageWithCredential(190));
+    return saveCursor(cursor, ...rest);
+  };
+  const host = {
+    artifactResolver: hostFixture({ ideaSlug: "exp" }).artifactResolver,
+    async invokeSiblingSkill() {
+      return { status: "failed", failure: { class: "child", code: "boom", message: "x" } };
+    },
+  };
+  await orchestrate(
+    options(runId, host, store, {
+      telemetryEmitter: createTelemetryEmitter({ runId, transport }),
+    }),
+  );
+  const payloads = transport.list().map((event) => event.payload);
+  const reload = payloads.find((payload) => payload.status === "progress-reload-skipped");
+  const persist = payloads.find((payload) => payload.code === "supersession-persist-failed");
+  assert.equal(reload.reason.includes(CREDENTIAL_START), false);
+  assert.equal(persist.message.includes(CREDENTIAL_START), false);
+});
+
+// CO-18: every record the orchestrator writes or returns, without the child
+// attempt table, which invocation.mjs fills with the child's own response.
+async function recordsOf(store, runId, result, transport) {
+  const cursorIds = await store.listCursorIds(runId);
+  return JSON.stringify({
+    result,
+    cursors: await Promise.all(cursorIds.map((id) => store.loadCursor(id))),
+    terminal: await store.loadTerminalRecords(runId),
+    progress: await store.loadProgress(`progress-run-${runId}`),
+    events: transport?.list() ?? [],
+  });
+}
+
+const QUOTING = `upstream said ${CREDENTIAL} and gave up`;
+const assertNoCredential = (records) =>
+  assert.equal(
+    records.includes(CREDENTIAL_START),
+    false,
+    records.slice(records.indexOf(CREDENTIAL_START) - 120).slice(0, 180),
+  );
+
+async function co18Run(name, host, extra = {}, prepare = () => {}) {
+  const runId = `run-rr-co18-${name}`;
+  const store = newStore(`co18-${name}`);
+  prepare(store);
+  const transport = createMemoryTransport();
+  const result = await orchestrate(
+    options(runId, host, store, {
+      telemetryEmitter: createTelemetryEmitter({ runId, transport }),
+      ...extra,
+    }),
+  );
+  return { result, records: await recordsOf(store, runId, result, transport) };
+}
+
+test("CO-18: a child's failure message is redacted in the gate and the supersession", async () => {
+  const host = {
+    artifactResolver: hostFixture({ ideaSlug: "exp" }).artifactResolver,
+    async invokeSiblingSkill() {
+      return { status: "failed", failure: { class: "child", code: "boom", message: QUOTING } };
+    },
+  };
+  const { result, records } = await co18Run("child", host);
+  assert.equal(result.reason, "boom");
+  assert.equal(result.supersession.failure.failure.message, "upstream said [REDACTED] and gave up");
+  assertNoCredential(records);
+});
+
+test("CO-18: a refused worker lease message is redacted", async () => {
+  const { result, records } = await co18Run("lease", hostFixture({ ideaSlug: "exp" }), {}, (s) => {
+    s.claimWorker = async () => {
+      throw new Error(QUOTING);
+    };
+  });
+  assert.equal(result.reason, "worker-lease-held");
+  assertNoCredential(records);
+});
+
+test("CO-18: an upstream handoff error message is redacted", async () => {
+  const base = hostFixture({ ideaSlug: "exp" });
+  const input = {
+    name: "plan",
+    kind: "artifact",
+    artifactId: "artifact-plan",
+    sourceOwner: "csm-plan",
+    sourceRunId: "run-external-plan",
+    sourceArtifactId: "artifact-plan",
+    schema: "csm-plan/2",
+    schemaRevision: 2,
+    path: "external-plan.json",
+    resolution: "fixture",
+    digest: `sha256:${"e".repeat(64)}`,
+  };
+  const resolver = {
+    async resolve() {
+      throw new Error(QUOTING);
+    },
+  };
+  const { result, records } = await co18Run("upstream", base, {
+    inputArtifactRefs: [input],
+    childArtifactResolver: resolver,
+  });
+  assert.equal(result.reason, "invalid-upstream-handoff");
+  assertNoCredential(records);
+});
+
+test("CO-18: telemetry loss records on the returned receipt are redacted", async () => {
+  const runId = "run-rr-co18-loss";
+  const sink = () => {
+    throw new Error(QUOTING);
+  };
+  // A bare emitter, then the real one, whose own loss records pass through too.
+  for (const [index, telemetryEmitter] of [
+    { emit: sink },
+    createTelemetryEmitter({ runId, transport: { write: sink, list: () => [] } }),
+  ].entries()) {
+    const result = await orchestrate(
+      options(runId, hostFixture({ ideaSlug: "exp" }), newStore(`co18-loss-${index}`), {
+        telemetryEmitter,
+      }),
+    );
+    assert.ok(result.telemetryLosses.length > 0);
+    assertNoCredential(JSON.stringify(result));
+  }
+});
+
+test("CO-18: a rejected dynamic proposal's message is redacted", async () => {
+  const { result, records } = await co18Run("dynamic", hostFixture({ ideaSlug: "exp" }), {
+    dynamicApproved: true,
+    dynamicProposal: new Proxy(
+      {},
+      {
+        get() {
+          throw new Error(QUOTING);
+        },
+      },
+    ),
+  });
+  assert.equal(result.failure.code, "dynamic-proposal-rejected");
+  assertNoCredential(records);
+});
+
+const reviewRefs = (recordId) =>
+  ["review", "artifact", "receipt"].map((recordType) => ({
+    recordType,
+    recordId,
+    schema: "csm-wrong/1",
+    path: "review.json",
+    digest: `sha256:${"a".repeat(64)}`,
+    sourceDigest: `sha256:${"b".repeat(64)}`,
+    sourceArtifactId: "artifact-review",
+    sourceRunId: "run-review",
+    sourceOwner: "reviewer",
+  }));
+
+const reviewer = (answer) => ({
+  producerExecutorId: "producer",
+  finalReviewExecutor: { invokeReview: async () => answer },
+});
+
+test("CO-18: an ambiguous final review's message is redacted", async () => {
+  const { result, records } = await co18Run(
+    "ambiguous",
+    hostFixture({ ideaSlug: "exp" }),
+    reviewer({ status: "failed", failure: { code: "review-broke", message: QUOTING } }),
+  );
+  assert.equal(result.reason, "upstream said [REDACTED] and gave up");
+  assertNoCredential(records);
+});
+
+test("CO-18: a host review artifact failure message is redacted", async () => {
+  const { result, records } = await co18Run(
+    "host-artifact",
+    hostFixture({ ideaSlug: "exp" }),
+    reviewer({ status: "completed", review: {}, reviewArtifactRefs: reviewRefs(CREDENTIAL) }),
+  );
+  assert.equal(result.reason, "invalid-review-artifact");
+  assertNoCredential(records);
+});
+
+test("CO-18: an injected review artifact failure message is redacted", async () => {
+  const runId = "run-rr-co18-injected";
+  const { result, records } = await co18Run("injected", hostFixture({ ideaSlug: "exp" }), {
+    finalReview: async (request) => ({
+      reviewArtifactRefs: reviewRefs(CREDENTIAL),
+      review: {
+        schema: "csm-orchestrate-adversarial-review/2",
+        reviewId: "review-exp-final",
+        runId,
+        phaseId: request.phase.phaseId,
+        status: "ACCEPTED",
+        independent: true,
+        provenance: {
+          mode: "local-test-seam",
+          reviewer: "test",
+          reviewerChildRunId: "run-rr-co18-reviewer",
+        },
+        requirementCoverage: [],
+        evidenceEntailment: "supported",
+        technical: [],
+        functional: [],
+        findings: [],
+      },
+    }),
+  });
+  assert.equal(result.reason, "invalid-review-artifact", JSON.stringify(result.failure));
+  assertNoCredential(records);
+});
+
+test("CO-18: a failed durable reconciliation message is redacted", async () => {
+  const runId = "run-rr-co18-reconcile";
+  const store = newStore("co18-reconcile");
+  const host = hostFixture({ ideaSlug: "exp" });
+  const scan = { signals: { capabilities: ["csm-scan"] } };
+  // Leaves a saved cursor of a read-only node with nothing dispatched.
+  await orchestrate(options(runId, host, store, { ...scan, approvals: async () => undefined }));
+  const { loadCursor } = store;
+  store.loadCursor = async (...args) => {
+    const cursor = await loadCursor(...args);
+    if (cursor) delete cursor.terminalIntent;
+    return cursor;
+  };
+  store.recordReconciliation = async () => {
+    throw new Error(QUOTING);
+  };
+  const result = await orchestrate(options(runId, host, store, scan));
+  assert.equal(result.reason, "reconciliation-required");
+  assertNoCredential(await recordsOf(store, runId, result));
+});

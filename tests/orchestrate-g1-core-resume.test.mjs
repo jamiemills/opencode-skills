@@ -511,3 +511,152 @@ test("X-A-1: a resolver that declares itself process-local falls back on resume"
   const resumed = await orchestrate(options(runId, host, store));
   assert.equal(resumed.outcome.status, "REQUIRES_REVIEW", resumed.reason);
 });
+
+test("FU-002: a node refused by the orchestrator's isolation gate is dispatched once on resume", async () => {
+  const runId = "run-g1-fu002";
+  const caps = structuredClone(capabilities);
+  const build = caps.skills.find((item) => item.skill === "csm-build");
+  build.execution = { ...build.execution, attestation: "required" };
+  caps.contentDigest = digest(caps.skills);
+  const host = hostFixture({ ideaSlug: "exp" });
+  const store = newStore();
+
+  const first = await orchestrate(options(runId, host, store, { capabilities: caps }));
+  assert.equal(first.reason, "isolation-unavailable");
+  assert.equal(host.calls, 0);
+
+  const resumed = await orchestrate(options(runId, host, store));
+  assert.equal(resumed.outcome.status, "REQUIRES_REVIEW", resumed.reason);
+  assert.equal(host.calls, 1);
+});
+
+test("FU-004: a node that failed before its first cursor reads completed after a killed run", async () => {
+  const stream = workerStream("run-g1-fu004");
+  const base = hostFixture({ ideaSlug: "exp" });
+  const input = {
+    name: "plan",
+    kind: "artifact",
+    artifactId: "artifact-plan",
+    sourceOwner: "csm-plan",
+    sourceRunId: "run-external-plan",
+    sourceArtifactId: "artifact-plan",
+    schema: "csm-plan/2",
+    schemaRevision: 2,
+    path: "external-plan.json",
+    resolution: "fixture",
+    digest: `sha256:${"e".repeat(64)}`,
+  };
+  let missing = true;
+  const resolver = {
+    async resolve(path, expected) {
+      if (path !== input.path) return base.artifactResolver.resolve(path, expected);
+      return missing
+        ? { status: "missing", code: "missing" }
+        : {
+            status: "resolved",
+            owner: expected.expectedOwner,
+            fileDigest: expected.expectedFileDigest,
+            value: {
+              artifactId: expected.expectedArtifactId,
+              sourceRunId: expected.expectedSourceRunId,
+            },
+          };
+    },
+  };
+  const extra = {
+    inputArtifactRefs: [input],
+    childArtifactResolver: resolver,
+    artifactResolver: resolver,
+  };
+  const store = newStore();
+  // A process killed before its receipt leaves no terminal record behind.
+  const saveTerminalReceipt = store.saveTerminalReceipt;
+  store.saveTerminalReceipt = async () => true;
+  const blocked = await stream.run(base, store, extra);
+  assert.equal(blocked.reason, "invalid-upstream-handoff");
+  assert.equal(stream.row().state, "failed");
+  store.saveTerminalReceipt = saveTerminalReceipt;
+  missing = false;
+  const resumed = await stream.run(base, store, extra);
+  assert.equal(resumed.outcome.status, "REQUIRES_REVIEW", resumed.reason);
+  assert.equal(base.calls, 1);
+  assert.equal(stream.row().state, "completed");
+});
+
+for (const [name, times] of [
+  ["a date-only expiresAt", { expiresAt: "2099-09-01" }],
+  ["a date-only approvedAt", { approvedAt: "2026-09-01" }],
+  ["a Date object", { expiresAt: new Date("2099-09-01T00:00:00.000Z") }],
+  ["a day the month does not have", { expiresAt: "2099-02-30T00:00:00.000Z" }],
+]) {
+  test(`X3-G202-2: an approval with ${name} ends BLOCKED instead of throwing`, async () => {
+    const runId = "run-g1-x3";
+    const granted = approvalsFor(runId);
+    const host = hostFixture({ ideaSlug: "exp" });
+    const result = await orchestrate(
+      options(runId, host, newStore(), {
+        approvals: async (context) => ({ ...(await granted(context)), ...times }),
+      }),
+    );
+    assert.equal(result.outcome.status, "BLOCKED");
+    assert.equal(result.reason, "invalid-invocation");
+    assert.equal(host.calls, 0);
+  });
+}
+
+// Forms that both the invocation check and the receipt schema accept.
+for (const [name, times] of [
+  ["a colon-less offset", { expiresAt: "2099-09-01T00:00:00+0100" }],
+  ["a space separator", { approvedAt: "2026-09-01 00:00:00Z", expiresAt: "2099-09-01 00:00:00Z" }],
+  // Date.parse cannot read it, and the invocation check does not parse approvedAt.
+  ["an hour-only approvedAt offset", { approvedAt: "2026-09-01T00:00:00+01" }],
+]) {
+  test(`X3-G202-2: a dispatched approval with ${name} is recorded in the receipt`, async () => {
+    const runId = "run-g1-x3-recorded";
+    const granted = approvalsFor(runId);
+    const host = hostFixture({ ideaSlug: "exp" });
+    let approval;
+    const result = await orchestrate(
+      options(runId, host, newStore(), {
+        approvals: async (context) => (approval = { ...(await granted(context)), ...times }),
+      }),
+    );
+    assert.equal(result.outcome.status, "REQUIRES_REVIEW", result.reason);
+    assert.equal(host.calls, 1);
+    const { approvalId, approvedAt, expiresAt } = result.receipt.approval;
+    assert.deepEqual(
+      { approvalId, approvedAt, expiresAt },
+      {
+        approvalId: approval.approvalId,
+        approvedAt: approval.approvedAt,
+        expiresAt: approval.expiresAt,
+      },
+    );
+  });
+}
+
+test("CO-18: a sandbox runtime's failure message is redacted", async () => {
+  const credential = ["gh", "p_", "x".repeat(36)].join("");
+  const store = newStore();
+  const result = await orchestrate(
+    options("run-g1-co18-sandbox", hostFixture({ ideaSlug: "exp" }), store, {
+      signals: { capabilities: ["csm-scan"], inputs: ["repository"] },
+      executorRegistry: registry,
+      executorBindings: { "csm-scan": scanBinding },
+      executorAdapter: {
+        effectiveIsolation: async () => ({ isolation: "verified-sandbox" }),
+        async invoke() {
+          throw new Error("the sandbox runtime runs this node");
+        },
+      },
+      verifiedSandboxRuntime: {
+        async invoke() {
+          throw new Error(`worker said ${credential}`);
+        },
+      },
+    }),
+  );
+  assert.equal(result.reason, "isolation-unavailable");
+  assert.match(result.supersession.failure.failure.message, /verified-sandbox runtime failed/);
+  assert.equal(JSON.stringify(result).includes(credential.slice(0, 8)), false);
+});
