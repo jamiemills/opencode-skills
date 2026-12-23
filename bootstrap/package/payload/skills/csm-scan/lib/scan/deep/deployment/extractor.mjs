@@ -610,6 +610,38 @@ function heredocWords(instruction) {
   return words;
 }
 
+// Candidate heredoc terminators, indexed once per file so that each heredoc
+// word costs a binary search rather than a scan to the end of the file.
+// Entries are `[word, value]` pairs with ascending positions.
+function indexTerminators(entries) {
+  const index = new Map();
+  for (const [word, value] of entries) {
+    if (!index.has(word)) index.set(word, []);
+    index.get(word).push(value);
+  }
+  return index;
+}
+
+// The first terminator at or after `position`, or undefined.
+function nextTerminator(candidates, position, positionOf) {
+  if (candidates === undefined) return undefined;
+  let low = 0;
+  let high = candidates.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (positionOf(candidates[middle]) < position) low = middle + 1;
+    else high = middle;
+  }
+  return candidates[low];
+}
+
+// Lines that can end a heredoc, keyed by word; `<<-` words allow leading tabs.
+function dockerTerminators(lines, stripTabs) {
+  return indexTerminators(
+    lines.map((line, at) => [(stripTabs ? line.replace(/^\t+/, "") : line).trimEnd(), at]),
+  );
+}
+
 // Join continuation lines into instructions and skip heredoc bodies, keeping
 // the first physical line number of each instruction.
 function dockerInstructions(lines) {
@@ -622,28 +654,30 @@ function dockerInstructions(lines) {
   const instructions = [];
   let pending = "";
   let start = null;
+  const terminators = new Map();
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
     if (trimmed === "" || trimmed.startsWith("#")) continue;
+    // A continuation line's indentation can be all that separates an
+    // instruction from its argument: keep it, as one space.
+    const part = start !== null && /^\s/.test(lines[i]) ? ` ${trimmed}` : trimmed;
     if (start === null) start = i + 1;
-    if (trimmed.endsWith(escape)) {
-      pending += trimmed.slice(0, -1);
+    if (part.endsWith(escape)) {
+      pending += part.slice(0, -1);
       continue;
     }
-    const instruction = (pending + trimmed).trim();
+    const instruction = (pending + part).trim();
     instructions.push({ text: instruction, line: start });
     pending = "";
     start = null;
     if (!/^(?:RUN|COPY|ADD)\s/i.test(instruction)) continue;
     for (const { stripTabs, word } of heredocWords(instruction)) {
-      let end = i + 1;
-      while (end < lines.length) {
-        const body = stripTabs ? lines[end].replace(/^\t+/, "") : lines[end];
-        if (body.trimEnd() === word) break;
-        end++;
+      if (!terminators.has(stripTabs)) {
+        terminators.set(stripTabs, dockerTerminators(lines, stripTabs));
       }
+      const end = nextTerminator(terminators.get(stripTabs).get(word), i + 1, (at) => at);
       // An unterminated heredoc is left in place rather than hiding the rest.
-      if (end < lines.length) i = end;
+      if (end !== undefined) i = end;
     }
   }
   if (start !== null) instructions.push({ text: pending.trim(), line: start });
@@ -1168,6 +1202,11 @@ function extractHelmChart(text, path) {
   return ctx.finalize();
 }
 
+// A quoted template scalar states the same value as a parsed YAML one.
+function unquoted(value) {
+  return value.replace(/^(["'])(.*)\1$/, "$2");
+}
+
 function extractHelmTemplate(text, path) {
   const ctx = new ExtractionContext(path, DEPLOYMENT_LIMITS);
   ctx.kind = "helm_template";
@@ -1219,12 +1258,13 @@ function extractHelmTemplate(text, path) {
       metadata.childIndent ??= indent;
       if (indent === metadata.childIndent) {
         const nameMatch = stripped.match(/^name:\s*([^\s]+)\s*$/);
-        if (nameMatch && metadata.record === null && boundedToken(nameMatch[1]) !== null) {
+        const name = nameMatch === null ? undefined : unquoted(nameMatch[1]);
+        if (name !== undefined && metadata.record === null && boundedToken(name) !== null) {
           const kind = normalizeK8sKind(metadata.kind);
           if (kind !== "cloud_resource") {
             metadata.record = {
               kind,
-              name: nameMatch[1],
+              name,
               line: i + 1,
               namespace: metadata.namespace,
             };
@@ -1235,9 +1275,10 @@ function extractHelmTemplate(text, path) {
           continue;
         }
         const namespaceMatch = stripped.match(/^namespace:\s*([^\s]+)\s*$/);
-        if (namespaceMatch && boundedToken(namespaceMatch[1]) !== null) {
-          metadata.namespace = namespaceMatch[1];
-          if (metadata.record !== null) metadata.record.namespace = namespaceMatch[1];
+        const namespace = namespaceMatch === null ? undefined : unquoted(namespaceMatch[1]);
+        if (namespace !== undefined && boundedToken(namespace) !== null) {
+          metadata.namespace = namespace;
+          if (metadata.record !== null) metadata.record.namespace = namespace;
           continue;
         }
       }
@@ -1263,6 +1304,18 @@ function extractHelmTemplate(text, path) {
 // Terraform HCL (bounded literal subset)
 // ---------------------------------------------------------------------------
 
+// Every line that can end an HCL heredoc: a bare word, optionally indented.
+const HCL_TERMINATOR = /^[ \t]*([A-Za-z_][\w-]*)[ \t\r]*$/gm;
+
+function hclTerminators(text) {
+  return indexTerminators(
+    Array.from(text.matchAll(HCL_TERMINATOR), (match) => [
+      match[1],
+      { index: match.index, end: match.index + match[0].length },
+    ]),
+  );
+}
+
 // Strip comments and lift heredoc bodies out of the line stream. Body lines are
 // blanked (line numbers are kept) so their text can never open a comment, a
 // string, or a block; each body is returned under its opening line index.
@@ -1273,6 +1326,7 @@ function stripHclComments(text) {
   // Open string (`"`) and `${` interpolation (`{`) contexts, innermost last.
   const open = [];
   let pendingHeredocs = [];
+  let terminators = null;
   let i = 0;
   const n = text.length;
   while (i < n) {
@@ -1284,15 +1338,14 @@ function stripHclComments(text) {
       open.length = 0;
       i++;
       for (const { word, opened } of pendingHeredocs) {
-        const terminator = new RegExp(`^[ \\t]*${word}[ \\t\\r]*$`, "gm");
-        terminator.lastIndex = i;
-        const end = terminator.exec(text);
-        if (end === null) continue;
+        terminators ??= hclTerminators(text);
+        const end = nextTerminator(terminators.get(word), i, (candidate) => candidate.index);
+        if (end === undefined) continue;
         const body = text.slice(i, end.index).split("\n");
         body.pop();
         heredocs.set(opened, `${heredocs.get(opened) ?? ""}${body.join("\n")}\n`);
         for (let blank = 0; blank < body.length; blank++) lines.push("");
-        i = end.index + end[0].length;
+        i = end.end;
       }
       pendingHeredocs = [];
       continue;

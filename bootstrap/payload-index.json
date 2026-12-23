@@ -1802,14 +1802,14 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/deployment/extractor.mjs",
-        "sha256": "4968942f71844638af7848f8a23a86d0400e2e799a836ace99906a64f7cd03a4",
-        "bytes": 72618,
+        "sha256": "ee007f13ce9a50687f42e70e6ff7465d9f3c8c9c582f885fe56e6305c03a0b3e",
+        "bytes": 74596,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/deep/deployment/model.mjs",
-        "sha256": "5df095d514218423fd8e876a9e84d227231c2f1de5d5d8a3e9b35b0b79cab5d5",
-        "bytes": 22512,
+        "sha256": "b5c3f438db0d051483ff1cc343dabfea63b3fc3ce781ccf15519528c071234fc",
+        "bytes": 22895,
         "mode": "0644"
       },
       {
