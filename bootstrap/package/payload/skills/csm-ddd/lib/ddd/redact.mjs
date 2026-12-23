@@ -40,16 +40,12 @@ const UNC_PATH_RE =
 //   (\\srv\\share);
 // - four or more leading backslashes and an odd number as the separator;
 // - a separator of two or more characters that includes a forward slash;
-// - forward slashes in front (//srv/share): it reads like a URL without a
-//   scheme, or a comment;
 // - a share name starting with a space, quote, apostrophe, backtick, comma,
 //   semicolon, ")", "]", ":", "*", "<", ">" or "|";
 // - a host name holding anything but letters, digits and _ . $ @ - (a lone "?"
 //   is accepted), such as "+", "~", "%", a space, a bracketed IPv6 address or a
 //   separate combining mark;
-// - a path glued to a letter or digit in front, and a host with no share;
-// - whatever follows a space, quote, apostrophe, backtick, comma, semicolon,
-//   ")" or "]" inside a path: every path rule stops there;
+// - a host with no share;
 // - a backslash written in another encoding, such as %5C, \u005c, \x5c,
 //   &#92; or the full-width character.
 const UNC_VARIANT_RE =
