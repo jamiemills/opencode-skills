@@ -374,9 +374,14 @@ const SENSITIVE_KEY = /(pass(word)?|token|secret|api[-_]?key|auth|cookie|credent
 // csm-browse/SKILL.md, "What redaction hides, and what it does not".
 const URL_CREDENTIAL_PARAM = /^(code|key|sig|(x-(amz|goog)-)?signature|mac|jwt|sid|state)$/i;
 
+// For callers that write a URL into a message that may be redacted again. In a
+// string that does not parse as a URL, replacing a parameter can stop the line
+// rules from reading the rest (a password before `;token=x`), so for such a
+// string the result is joined with what those rules leave of it.
 export function redactUrl(value) {
   if (typeof value !== "string") return value;
-  return redactLate(redactUrlParts(value));
+  const parts = redactLate(redactUrlParts(value));
+  return URL.canParse(value) ? parts : shownByBoth(parts, redactString(value));
 }
 
 function redactUrlParts(value) {
@@ -685,8 +690,8 @@ function redactLate(value) {
   return redactWrappedPairs(redactNestedPairs(redactFragments(params)));
 }
 
-// The rules one after another.
-function redactChain(value) {
+// The rules one after another. Exported for the tests of redactString.
+export function redactChain(value) {
   const redacted = redactPairs(redactAuthSchemes(redactQueryParams(redactProse(value))));
   // Once before the URL pass, which would encode quotes and spaces, and once
   // on what it leaves in a fragment.
@@ -858,7 +863,7 @@ const RESYNC = 64;
 // of the result between markers occurs in both. Where `first` runs on for more
 // than that with text `second` does not have, the two may not be lined up
 // again, and what follows is then replaced, readable text included.
-function shownByBoth(first, second) {
+export function shownByBoth(first, second) {
   const a = first.match(PIECE_RE) ?? [];
   const b = second.match(PIECE_RE) ?? [];
   const marker = "[REDACTED]";
@@ -889,10 +894,35 @@ function shownByBoth(first, second) {
   return out;
 }
 
-// Both sets of rules read the text as it arrived; the result keeps what both show.
+// A rule set is applied to a text until the text stops changing, because a
+// second application can hide what the first left. A text still changing after
+// SETTLE_ROUNDS applications is replaced whole.
+const SETTLE_ROUNDS = 8;
+
+function settle(rules, value) {
+  let text = value;
+  for (let round = 0; round < SETTLE_ROUNDS; round += 1) {
+    const next = redactValue(text, "", rules);
+    if (next === text) return text;
+    text = next;
+  }
+  return "[REDACTED]";
+}
+
+// Both rule sets read the text as it arrived, and their settled texts are
+// joined. The collectors redact their output a second time. Why that shows
+// nothing that two applications of either rule set hid:
+//   - the join shows no more than either settled text, and a settled text no
+//     more than its rule set applied fewer times;
+//   - a second call shows no more than the first.
+// Both steps assume that an application does not bring back text it replaced or
+// dropped. That was compared on generated inputs, not proved; a URL can come
+// out re-encoded. Every rule set uses the walk in redactValue: keys do not
+// change, and where a redacted `name` no longer marks its `value` as sensitive,
+// the first call has already replaced that value.
 function redactString(value) {
-  const current = redactChain(value);
-  const before = redactBefore(value);
+  const current = settle(redactChain, value);
+  const before = settle(redactBefore, value);
   return current === before ? current : shownByBoth(current, before);
 }
 
@@ -901,27 +931,33 @@ const HEADER_NAME_RE = /^(?:(?:proxy-)?authorization|(?:set-)?cookie)$/i;
 // What this hides and what it leaves is shown by example in one place:
 // csm-browse/SKILL.md, "What redaction hides, and what it does not".
 export function redactTelemetry(value, key = "") {
+  return redactValue(value, key, redactString);
+}
+
+// The walk over a logged value; `rules` is applied to the strings that the walk
+// neither replaces nor parses as JSON.
+function redactValue(value, key, rules) {
   if (typeof value === "string") {
     if (key && SENSITIVE_KEY.test(key)) return "[REDACTED]";
     if (/^\s*[{[]/.test(value)) {
       try {
-        return JSON.stringify(redactTelemetry(JSON.parse(value)));
+        return JSON.stringify(redactValue(JSON.parse(value), "", rules));
       } catch {}
     }
-    return redactString(value);
+    return rules(value);
   }
   if (Array.isArray(value)) {
     // A header as a [name, value] pair.
     if (value.length === 2 && typeof value[0] === "string" && HEADER_NAME_RE.test(value[0]))
       return [value[0], "[REDACTED]"];
-    return value.map((item) => redactTelemetry(item));
+    return value.map((item) => redactValue(item, "", rules));
   }
   if (!value || typeof value !== "object") return value;
   const namedSensitive = typeof value.name === "string" && SENSITIVE_KEY.test(value.name);
   return Object.fromEntries(
     Object.entries(value).map(([k, v]) => [
       k,
-      namedSensitive && k === "value" ? "[REDACTED]" : redactTelemetry(v, k),
+      namedSensitive && k === "value" ? "[REDACTED]" : redactValue(v, k, rules),
     ]),
   );
 }

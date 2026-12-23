@@ -2,8 +2,18 @@
 // the scheme word in front of it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { redactBefore, redactTelemetry, redactUrl } from "../../lib/security.mjs";
+import { readFileSync, realpathSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collectorsHook } from "../../lib/collectors.mjs";
+import {
+  redactBefore,
+  redactChain,
+  redactTelemetry,
+  redactUrl,
+  shownByBoth,
+} from "../../lib/security.mjs";
 
 // Assembled at run time so no credential-shaped literal is committed.
 const secret = ["Zm9v", "YmFyMTIz", "NDU2"].join("");
@@ -74,8 +84,14 @@ test("H-08 a quoted Authorization value ends at its closing quote", () => {
     'x {"authorization":"[REDACTED]","accept":"text/html"} y',
   );
   assert.equal(
-    redactTelemetry(`Authorization: NTLM ${secret}\nAccept: text/html`).includes("text/html"),
+    redactTelemetry(`sent Authorization: NTLM ${secret}\nAccept: text/html`).includes("text/html"),
     true,
+  );
+  // A line that begins "name:" parses as one URL and loses its line break, so a
+  // second application reads the rest as part of the header value.
+  assert.equal(
+    redactTelemetry(`Authorization: NTLM ${secret}\nAccept: text/html`),
+    "authorization:[REDACTED]",
   );
 });
 
@@ -507,6 +523,24 @@ test("CO-26 a value that is another name's value is not found by either set of r
 // Inputs and the outputs of the code before the T025 change, taken from that
 // code. "<v>" stands for a value put in at run time.
 const BEFORE_ROWS = [
+  ["session=<v>", "session=[REDACTED]"],
+  ["d:?cookie=<v>", "d:?cookie=%5BREDACTED%5D"],
+  ["s://<v>@h", "s://:%5BREDACTED%5D@h"],
+  ["b:#code:<v>", "b:#code:[REDACTED]"],
+  ["[ws://[::]/?key", "[ws://[::]/?key=%5BREDACTED%5D"],
+  ["ws://= d", "ws://=/%20d"],
+  ['authorization:"\\" <v>', "authorization:[REDACTED]"],
+  ['"authorization:= "', '"authorization:[REDACTED]'],
+  ['authorization:""<v>', "authorization:[REDACTED]"],
+  ['"AUTHORIZATION"=7"', '"AUTHORIZATION"=[REDACTED]'],
+  ['authorization="Basic",', "authorization=[REDACTED],"],
+  ["Bearer:abcdefghij:", "bearer:[REDACTED]:"],
+  [
+    'authorization: \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"Bearer\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\" <v>',
+    "authorization:[REDACTED] <v>",
+  ],
+  ['authorization: "x=" <v>', "authorization:[REDACTED]"],
+  ['x authorization: "Digest a=" <v>" y', "x authorization:[REDACTED]"],
   ["plain words with no credential", "plain words with no credential"],
   ["Exit code: 1", "Exit code: 1"],
   ["password=<v>", "password=[REDACTED]"],
@@ -640,44 +674,233 @@ test("CO-26 redaction time grows with the length of the text, not its square", (
   }
 });
 
-// The examples in SKILL.md say what is hidden; each is run here.
-const KINDS = {
-  value: "Qm7Kx2Vd9Rb4",
-  "letters and digits": "Hn5Tq8Wz3Lc6",
-  digits: "5839201746",
-};
-function secretFor(count, kind) {
-  return KINDS[kind].repeat(Math.ceil(count / KINDS[kind].length)).slice(0, count);
+// The collectors redact a payload and then the whole entry again, so each value
+// here is read back from events.jsonl, after both calls.
+const bearer = "Bearer abcdefg1";
+const twiceLines = [
+  `app:log [${authWord}] ${bearer}&${tokenKey}=x\n${shortValue}`,
+  `b:${authWord}] ${bearer} x\n${authWord}:7\n${shortValue}`,
+];
+
+async function eventsFor(line) {
+  const dir = await mkdtemp(join(realpathSync(tmpdir()), "csm-browse-redaction-"));
+  try {
+    const handlers = {};
+    const client = {
+      send: async () => ({}),
+      on: (event, handle) => {
+        handlers[event] = handle;
+      },
+    };
+    const collectors = await collectorsHook(client, "s", dir);
+    handlers["Runtime.consoleAPICalled"]({ type: "log", args: [{ type: "string", value: line }] });
+    handlers["Runtime.exceptionThrown"]({
+      exceptionDetails: { text: line, exception: { description: line } },
+    });
+    handlers["Log.entryAdded"]({ entry: { source: "javascript", level: "info", text: line } });
+    handlers["Network.requestWillBeSent"]({ requestId: "1", request: { url: line } });
+    handlers["Network.responseReceived"]({ requestId: "1", response: { url: line, status: 200 } });
+    await collectors.drain();
+    return (await readFile(join(dir, "events.jsonl"), "utf8")).trim().split("\n");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("CO-26 no kind of collected event writes a value that the second call hid before", async () => {
+  for (const line of twiceLines) {
+    const events = await eventsFor(line);
+    assert.equal(events.length, 5);
+    for (const event of events) assert.ok(!event.includes(shortValue), `written: ${event}`);
+  }
+});
+
+test("CO-26 property: two calls show nothing that two calls of either rule set hide", () => {
+  const value = ["Qx7v", "Lm2k", "Rt9w"].join("");
+  const fronts = ["", "app:log ", "b:", "pwd:", "x ", "cookie: ", "https://u:"];
+  const heads = [
+    `[${authWord}] ${bearer}`,
+    `${authWord}] token abcdefgh1`,
+    `${authWord}: x`,
+    `${tokenKey}: y`,
+    "note: z",
+  ];
+  const mids = ["", " ", "\n", "&", "?", "#", " x", ": ", "="];
+  const names = [`${tokenKey}=x`, `${authWord}:7`, `#access_${tokenKey}=x`, "cookie:>", "a:b", ""];
+  const pick = seeded(0x7c1);
+  let judged = 0;
+  for (let round = 0; round < 4000; round += 1) {
+    const input =
+      pick(fronts) +
+      pick(heads) +
+      pick(mids) +
+      pick(names) +
+      pick(mids) +
+      pick(names) +
+      pick(mids) +
+      value;
+    const hiddenByOne = [redactBefore, redactChain].some(
+      (rules) => !rules(rules(input)).includes(value),
+    );
+    if (!hiddenByOne) continue;
+    judged += 1;
+    const out = redactTelemetry(redactTelemetry(input));
+    assert.ok(!out.includes(value), `shown for ${JSON.stringify(input)}: ${out}`);
+  }
+  assert.ok(judged > 1000, `${judged}`);
+});
+
+test("CO-26 property: an unbroken stretch of the joined text is in both texts", () => {
+  const marker = "[REDACTED]";
+  const pieces = ["aa", "bb", "cc", "-", " ", ", ", ":", marker, "%5BREDACTED%5D", "\n"];
+  const pick = seeded(0x10b);
+  const lengths = [0, 1, 2, 3, 5, 8, 13, 21, 90];
+  const text = () => Array.from({ length: pick(lengths) }, () => pick(pieces)).join("");
+  for (let round = 0; round < 3000; round += 1) {
+    const first = text();
+    // Half the pairs are unrelated, half differ by one cut and one insertion.
+    const at = pick([0, 1, 3, 7, 20]);
+    const second =
+      round % 2 ? text() : first.slice(0, at) + pick(pieces) + first.slice(at + pick([0, 2, 9]));
+    for (const stretch of shownByBoth(first, second).split(marker)) {
+      assert.ok(
+        first.includes(stretch) && second.includes(stretch),
+        JSON.stringify({ first, second, stretch }),
+      );
+    }
+  }
+});
+
+test("CO-26 a URL redacted before it is written into a line leaves nothing the line hid", () => {
+  // The daemon's connect line and the fetch error: redactUrl, then the line.
+  const url = `ftp://u:${shortValue}@h.invalid;${tokenKey}=true trailing`;
+  for (const [before, after] of [
+    ["Connecting to ", "..."],
+    ["CDP HTTP 401 from ", ""],
+  ]) {
+    const line = redactTelemetry(`${before}${redactUrl(url)}${after}`);
+    assert.ok(!line.includes(shortValue), line);
+  }
+});
+
+// What a rule set shows once its text has stopped changing.
+function settled(rules, input) {
+  let text = input;
+  for (let next = rules(text); next !== text; next = rules(text)) text = next;
+  return text;
+}
+
+// The definition sentence in SKILL.md names code; the names are read from the
+// document, so an added or misspelt one fails.
+test("CO-26 every name in the SKILL.md definition is declared in the code", () => {
+  const document = readFileSync(new URL("../../SKILL.md", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../lib/security.mjs", import.meta.url), "utf8");
+  const paragraph = document.split("\n").find((line) => line.startsWith("The definition is "));
+  const names = [...paragraph.matchAll(/`([^`]+)`/g)].map((found) => found[1]);
+  const symbols = names.filter((name) => name !== "lib/security.mjs");
+  assert.equal(symbols.length, names.length - 1, "lib/security.mjs is named once");
+  assert.ok(symbols.includes("redactTelemetry"));
+  for (const name of symbols) {
+    assert.match(name, /^\w+$/);
+    const declared = new RegExp(
+      `^(?:export )?(?:async )?(?:function ${name}\\(|const ${name} =)`,
+      "m",
+    );
+    assert.match(source, declared, `not declared in lib/security.mjs: ${name}`);
+  }
+});
+
+// The examples in SKILL.md say what is hidden; each is run here, on many values
+// of the kind its placeholder stands for.
+const LOWER = [..."abcdefghijklmnopqrstuvwxyz"];
+const UPPER = LOWER.map((letter) => letter.toUpperCase());
+const DIGITS = [..."0123456789"];
+const RUNS = 200;
+
+// `digits` is any run of digits; the other kinds are any run of ASCII letters
+// and digits with at least one of each. Every seventh draw takes one edge case.
+function drawSecret(pick, count, kind, run) {
+  const chars = (from, length) => Array.from({ length }, () => pick(from));
+  if (kind === "digits") return chars(DIGITS, count).join("");
+  const edge = run % 7;
+  const letters = edge === 5 ? UPPER : edge === 6 ? LOWER : [...LOWER, ...UPPER];
+  const any = [...letters, ...DIGITS];
+  const value =
+    edge === 3 ? chars(letters, count) : edge === 4 ? chars(DIGITS, count) : chars(any, count);
+  const at = pick([...value.keys()]);
+  if (edge === 1) value[0] = pick(DIGITS);
+  if (edge === 2) value[count - 1] = pick(DIGITS);
+  if (edge === 3) value[at] = pick(DIGITS);
+  if (edge === 4) value[at] = pick(letters);
+  // One of each, without moving what an edge case has placed.
+  if (!value.some((char) => DIGITS.includes(char))) value[count >> 1] = pick(DIGITS);
+  if (!value.some((char) => !DIGITS.includes(char))) value[count >> 2] = pick(letters);
+  return value.join("");
+}
+
+const PLACEHOLDER_RE = /<(?:(value)|(\d+) (letters and digits|digits))>/g;
+
+// A hidden secret leaves no six characters of itself in a row; a clear one is
+// there whole.
+function exampleHolds(item, side, planted) {
+  const out = redactTelemetry(item.replace(PLACEHOLDER_RE, planted));
+  if (side === "clear") return out.includes(planted);
+  return Array.from({ length: planted.length - 5 }, (_, at) => planted.slice(at, at + 6)).every(
+    (part) => !out.includes(part),
+  );
 }
 
 test("CO-26 every redaction example in SKILL.md holds", () => {
   const document = readFileSync(new URL("../../SKILL.md", import.meta.url), "utf8");
   const lists = [
     ...document.matchAll(
-      /<!-- redaction-examples: (\S+) (hidden|clear) -->([\s\S]*?)<!-- \/redaction-examples -->/g,
+      /<!-- redaction-examples: (\S+) (hidden|clear|lost|changed) -->([\s\S]*?)<!-- \/redaction-examples -->/g,
     ),
   ];
   assert.deepEqual(
     lists.map((list) => list[2]),
-    ["hidden", "clear"],
+    ["hidden", "clear", "lost", "changed"],
   );
-  for (const [, id, side, body] of lists) {
+  const pick = seeded(0x5ec);
+  const wrong = [];
+  for (const [, id, side, body] of lists.slice(0, 2)) {
     assert.equal(id, "redactTelemetry");
     const items = [...body.matchAll(/^- (`+)(.+?)\1/gm)].map((item) => item[2]);
     assert.ok(items.length > 0, `no ${side} examples`);
     assert.equal(items.length, body.match(/^- /gm).length, `unread ${side} item`);
     for (const item of items) {
-      const secrets = [];
-      const input = item.replace(
-        /<(?:(value)|(\d+) (letters and digits|digits))>/g,
-        (_whole, value, count, kind) => {
-          secrets.push(value ? secretFor(12, "value") : secretFor(Number(count), kind));
-          return secrets.at(-1);
-        },
-      );
-      assert.equal(secrets.length, 1, `one placeholder in ${item}`);
-      const shown = redactTelemetry(input).includes(secrets[0]);
-      assert.equal(shown, side === "clear", `${side} example is wrong: ${item}`);
+      const found = [...item.matchAll(PLACEHOLDER_RE)];
+      assert.equal(found.length, 1, `one placeholder in ${item}`);
+      const [, value, count, kind] = found[0];
+      for (let run = 0; run < RUNS; run += 1) {
+        const planted = drawSecret(pick, value ? 12 : Number(count), value ? "value" : kind, run);
+        if (exampleHolds(item, side, planted)) continue;
+        wrong.push(`${side}: ${item} with ${planted}`);
+        break;
+      }
     }
+  }
+  assert.deepEqual(wrong, []);
+
+  // Text that both rule sets show, and the join replaces all the same.
+  const [, , lost, changed] = lists;
+  assert.equal(lost[1], "redactTelemetry");
+  const losses = [...lost[3].matchAll(/^- `(.+?)` loses `(.+?)`/gm)];
+  assert.ok(losses.length > 0, "no lost examples");
+  assert.equal(losses.length, lost[3].match(/^- /gm).length, "unread lost item");
+  for (const [, input, text] of losses) {
+    for (const rules of [redactBefore, redactChain])
+      assert.ok(settled(rules, input).includes(text), `a rule set hides it: ${input}`);
+    assert.ok(!redactTelemetry(input).includes(text), `lost example is wrong: ${input}`);
+  }
+
+  // Inputs that are written differently, with exactly what is written.
+  assert.equal(changed[1], "redactTelemetry");
+  const changes = [...changed[3].matchAll(/^- `(.+?)` is written as `(.+?)`$/gm)];
+  assert.ok(changes.length > 0, "no changed examples");
+  assert.equal(changes.length, changed[3].match(/^- /gm).length, "unread changed item");
+  for (const [, input, written] of changes) {
+    assert.notEqual(input, written);
+    assert.equal(redactTelemetry(input), written, input);
   }
 });

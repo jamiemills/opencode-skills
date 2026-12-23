@@ -258,8 +258,8 @@ if (!state || !state.wsUrl) {
   process.exit(1);
 }
 
-// Redact BEFORE interpolation: redactTelemetry cannot parse a URL embedded in
-// prose, so the wsUrl value itself must be scrubbed first.
+// Redact BEFORE interpolation, so that the URL is also read by itself: inside a
+// line, only some schemes are read as URLs.
 console.log(`Connecting to ${redactUrl(state.wsUrl)}...`);
 let client = null;
 let tabSessionId;
