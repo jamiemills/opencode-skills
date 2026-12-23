@@ -15,11 +15,16 @@ The cited claims were re-checked against the code when the line numbers were rem
 counts and results recorded "at implementation time" are historical.
 The same test keeps one class of environment variable names complete: names starting `CSM_`
 that are written out in full in a tracked `.mjs`, `.cjs`, `.js` or `.sh` file,
-a `Makefile`, or a file under `.github/workflows/` or `scripts/hooks/`, outside
-`bootstrap/package/`, `.agents/` and folders named `test`, `tests` or `fixtures*`. Each such
-name appears in this document, except the strings the test lists as not being environment
-variables. The test checks that a name is present, not what the document says about it. Other
-variable names are listed where found and are not checked.
+a `Makefile`, or a file under `.github/workflows/` or `scripts/hooks/`. It does not read
+the files under `bootstrap/package/` that `bootstrap/payload-index.json` lists under
+`classes` (the packer's copies), files under `.agents/` or `node_modules/`, or files in folders
+named `test`, `tests` or `fixtures*`. It does read the end-to-end programs in a `tests` folder
+(files named e2e.mjs or ending in -e2e.mjs). Each name found appears in this document, except
+the strings the test lists as not being environment variables. The test also lists names that
+no such file holds and that this document records with the `SKILL.md` files naming them. The
+test checks that a name is present, not what the document says about it. Other variable names
+are listed where found and are not checked.
+
 Values are classified per the plan's taxonomy:
 
 | Classification             | Meaning                                                                                                                                           |
@@ -176,7 +181,8 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 - `CSM_BROWSE_REVEAL_COOKIES=1` — gates cookie value reveal, `subCookies` in `csm-browse/lib/verbs/log.mjs` (**host ceiling**: explicit per-run unlock only).
 - `CSM_CDP_GATE_TOKEN` — CDP funnel token, read by `csm-browse/scripts/cdp-gate.mjs` and passed to the host-side gate process by `realSpawnGate` in `csm-browse/lib/docker.mjs` (**host-owned secret, never config**).
 - `XDG_RUNTIME_DIR` — session root default, `defaultSessionsRoot` in `csm-browse/lib/security.mjs` (**user setting candidate**, XDG standard).
-- `CSM_BROWSE_FIXTURE_BASE` — tests only (noted in a comment in `csm-browse/lib/constants.mjs`) (**fixture**).
+- `CSM_BROWSE_FIXTURE_BASE` — the fixture server address for the end-to-end programs, used instead of detecting the Docker gateway: `csm-browse/tests/e2e.mjs` reads it as the origin and `csm-browse/tests/progress-e2e.mjs` takes the host from it (also noted in a comment in `csm-browse/lib/constants.mjs`) (**fixture**).
+- `CSM_SKILLS_DIR` — named in `csm-browse/SKILL.md`; no code reads it. It is also named in `csm-deep-research/SKILL.md` and `csm-upload/SKILL.md`. It is the skills install root that commands in those files expand in the user's shell (**user setting candidate**).
 
 ### Output paths and artifacts
 
@@ -219,7 +225,7 @@ All in `csm-browse/lib/constants.mjs` unless noted:
 
 - `TMUX` / tmux session detection — `csm-build/SKILL.md` "Tmux Session Bootstrap" (**host environment sensing**, not configuration).
 - `CSM_AGENT_SESSION_EXEC` and other `CSM_AGENT_SESSION_*` markers — same section (**host environment sensing**).
-- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-build/lib/loop-guard.mjs` (**skill-owned behavior**).
+- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-build/lib/loop-guard.mjs` (**skill-owned behavior**). The other readers of this variable are listed under Repository script and CI environment variables.
 
 Read by the continuation supervisor for builds (`scripts/opencode-plugin/` and `scripts/csm-continue.mjs`):
 
@@ -431,7 +437,7 @@ Typed decisions:
 Tracing:
 
 - `CSM_TRACE_ENFORCE` — `off`, `auto` or `required`, `scripts/lib/trace-enforcement.mjs`. An explicit `--require-trace`/`--no-require-trace` flag wins, and with typed decisions active only the latter turns enforcement off (**user setting candidate**).
-- `CSM_TRACE_LOG` — absolute path of the shared trace log, `scripts/lib/trace-config.mjs` (**user setting candidate**).
+- `CSM_TRACE_LOG` — absolute path of the shared trace log, read by `scripts/lib/trace-config.mjs` and by `traceTarget` in `scripts/opencode-plugin/csm-continue.js` (**user setting candidate**).
 
 ### Output paths and artifacts
 
@@ -466,7 +472,7 @@ Tracing:
 
 ### Environment variables
 
-- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-plan/lib/loop-evaluator.mjs` (**skill-owned behavior**).
+- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-plan/lib/loop-evaluator.mjs` (**skill-owned behavior**). The other readers of this variable are listed under Repository script and CI environment variables.
 
 ### Output paths and artifacts
 
@@ -501,7 +507,7 @@ Tracing:
 
 ### Environment variables
 
-- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-review/lib/loop-closure.mjs` (**skill-owned behavior**).
+- `CSM_RUN_ID` — fallback trace run id, `traceRunId` in `csm-review/lib/loop-closure.mjs` (**skill-owned behavior**). The other readers of this variable are listed under Repository script and CI environment variables.
 
 ### Output paths and artifacts
 
@@ -639,16 +645,18 @@ Tracing:
 
 ## Repository script and CI environment variables
 
-These belong to repository tooling, not to one skill.
+These belong to repository tooling or the shipped bootstrap command, not to one skill.
 
-- `CSM_RUN_ID` — run id recorded by `scripts/trace.mjs`, `scripts/wt-session.mjs` and `scripts/lib/temp-registry.mjs`.
+- `CSM_RUN_ID` — run id recorded by `scripts/trace.mjs`, `scripts/wt-session.mjs` and `scripts/lib/temp-registry.mjs`. It is also the fallback trace run id in `csm-build/lib/loop-guard.mjs`, `csm-plan/lib/loop-evaluator.mjs` and `csm-review/lib/loop-closure.mjs`.
+- `CSM_BOOTSTRAP_REQUIRE_SIGNATURE` — the value `1` makes `validateEnvelope` in `bootstrap/package/bin/csm-skills-bootstrap.js` reject a release envelope that has no signature (`SIGNATURE_REQUIRED`). A signature that is present is checked whatever the variable holds (**host ceiling**).
 - `CSM_TRACE_FIXTURE` — the value `1` labels a trace entry `fixture` when the caller sets no label, `scripts/lib/trace-log.mjs`.
 - `CSM_ALLOWLIST_TODAY` — **escape hatch**: an ISO date that replaces today's date for the test-allowlist expiry in `allowlistToday`, `scripts/check-suite.mjs`. A past date lets an expired entry pass.
-- `CSM_ADAPTER_INTEGRATIONS` — the value `1` opts in to `make test-adapter-integrations` (`Makefile`).
-- `CSM_ADAPTER_INTEGRATIONS_APPROVED` — the value `1` stands for approval of those gates; the target skips without it. It is a variable the caller sets, not a checked approval record.
-- `CSM_ADAPTER_INTEGRATIONS_REQUIRED` — set to `1` by the `Makefile`, `.github/workflows/ci.yml` and `scripts/adapter-required-tests.mjs` which live integration tests read to decide whether to run or skip.
-- `CSM_BROWSE_E2E_REQUIRE` — the value `1` turns a skipped browser end-to-end run into a failure.
-- `CSM_BROWSE_E2E_SUMMARY` — where the browser end-to-end run writes its summary; set by `scripts/adapter-required-tests.mjs`.
+- `CSM_ADAPTER_INTEGRATIONS` — the value `1` opts in to `make test-adapter-integrations`; read by the `Makefile` and `.github/workflows/ci.yml`.
+- `CSM_ADAPTER_INTEGRATIONS_APPROVED` — the value `1` stands for approval of those gates; the target skips without it. It is a variable the caller sets, not a checked approval record. Read by the `Makefile` and `.github/workflows/ci.yml`.
+- `CSM_ADAPTER_INTEGRATIONS_REQUIRED` — set to `1` by the `Makefile`, `.github/workflows/ci.yml` and `scripts/adapter-required-tests.mjs`; live integration tests read it to decide whether to run or skip.
+- `CSM_BROWSE_E2E_REQUIRE` — the value `1` turns a skipped browser end-to-end run into a failure; read by `csm-browse/tests/e2e.mjs` and `csm-browse/tests/progress-e2e.mjs`, set by the `Makefile` and `scripts/adapter-required-tests.mjs`.
+- `CSM_BROWSE_E2E_SKIP` — the value `1` skips the browser end-to-end run in `csm-browse/tests/e2e.mjs` and `csm-browse/tests/progress-e2e.mjs`; with `CSM_BROWSE_E2E_REQUIRE=1` the skip is a failure.
+- `CSM_BROWSE_E2E_SUMMARY` — where the browser end-to-end run writes its summary; read by `csm-browse/tests/e2e.mjs`, set by `scripts/adapter-required-tests.mjs`.
 - `CSM_DECISION_LIVE_PARITY` — set to `1` by `make test-decision-live-parity` to opt in to the live provider parity test.
 - `CSM_WS_EVENT`, `CSM_WS_BEFORE`, `CSM_WS_DEFAULT_BRANCH` — inputs that choose the commit range for `.github/scripts/check-whitespace.sh`, set by `.github/workflows/ci.yml` (`Makefile` sets `CSM_WS_BEFORE`).
 

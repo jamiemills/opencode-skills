@@ -241,7 +241,13 @@ test("every repository path cited by the inventory exists", () => {
 const ENV_NAME = /(?<![A-Za-z0-9_])CSM_[A-Z0-9_]*[A-Z0-9](?![A-Za-z0-9_])/g;
 const ENV_SOURCE =
   /\.(?:mjs|cjs|js|sh)$|(?:^|\/)Makefile$|^\.github\/workflows\/|^scripts\/hooks\//;
-const NOT_SOURCE = /(?:^|\/)(?:node_modules|\.agents|tests?|fixtures[^/]*)\/|^bootstrap\/package\//;
+const NEVER_SOURCE = /(?:^|\/)(?:node_modules|\.agents)\//;
+const TEST_FOLDER = /(?:^|\/)(?:tests?|fixtures[^/]*)\//;
+// End-to-end programs sit in a tests folder but are run directly, with switches
+// the user sets.
+const E2E_PROGRAM = /(?:^|\/)tests\/(?:[\w-]+-)?e2e\.mjs$/;
+// Names a SKILL.md asks the user to set and no source file holds.
+const READ_BY_NO_CODE = ["CSM_SKILLS_DIR"];
 const NOT_VARIABLES = new Map([
   ["CSM_BUILD_OUTPUT_SCHEMA", "an export alias in csm-build/lib/current-context.mjs"],
   ["CSM_EGRESS_DROP", "shorthand for the next name in a comment"],
@@ -250,6 +256,19 @@ const NOT_VARIABLES = new Map([
   ["CSM_EGRESS_RELAY_V1", "a marker inside the generated relay script"],
 ]);
 
+// The packer's copies under bootstrap/package/, from the index it writes. The
+// files there that it does not copy (the bootstrap command) are originals.
+function packedCopies() {
+  const index = JSON.parse(
+    fs.readFileSync(path.join(REPO, "bootstrap", "payload-index.json"), "utf8"),
+  );
+  return new Set(
+    Object.values(index.classes)
+      .flat()
+      .map((entry) => `bootstrap/package/${entry.path}`),
+  );
+}
+
 function sourceEnvNames() {
   // Tracked files only, so that a stray untracked file cannot change the result.
   const files = execFileSync("git", ["ls-files", "-z", "--cached"], {
@@ -257,8 +276,10 @@ function sourceEnvNames() {
     encoding: "utf8",
   });
   const names = new Set();
+  const copies = packedCopies();
   for (const file of files.split("\0")) {
-    if (!ENV_SOURCE.test(file) || NOT_SOURCE.test(file)) continue;
+    if (!ENV_SOURCE.test(file) || NEVER_SOURCE.test(file) || copies.has(file)) continue;
+    if (TEST_FOLDER.test(file) && !E2E_PROGRAM.test(file)) continue;
     const full = path.join(REPO, file);
     if (!fs.existsSync(full)) continue;
     for (const name of fs.readFileSync(full, "utf8").match(ENV_NAME) ?? []) names.add(name);
@@ -275,7 +296,9 @@ test("inventory and source agree on the CSM_ environment variable names", () => 
     [],
     `in the source, not in the document: ${missing.join(" ")}`,
   );
-  const unknown = [...documented].filter((name) => !source.has(name));
+  const unknown = [...documented].filter(
+    (name) => !source.has(name) && !READ_BY_NO_CODE.includes(name),
+  );
   assert.deepEqual(
     unknown.toSorted(),
     [],
@@ -283,6 +306,21 @@ test("inventory and source agree on the CSM_ environment variable names", () => 
   );
   const stale = [...NOT_VARIABLES.keys()].filter((name) => !source.has(name));
   assert.deepEqual(stale, [], `excluded names no longer in the source: ${stale.join(" ")}`);
+});
+
+test("a name no code reads is listed with every SKILL.md that names it", () => {
+  const source = sourceEnvNames();
+  const lines = fs.readFileSync(DOC, "utf8").split("\n");
+  for (const name of READ_BY_NO_CODE) {
+    assert.ok(!source.has(name), `${name} is in a source file: give it an ordinary entry`);
+    const naming = SKILLS.map((skill) => `${skill}/SKILL.md`).filter((file) =>
+      fs.readFileSync(path.join(REPO, file), "utf8").includes(name),
+    );
+    assert.ok(naming.length > 0, `no SKILL.md names ${name}: drop it`);
+    const entry = lines.find((line) => line.startsWith(`- \`${name}\``));
+    assert.ok(entry?.includes("no code reads it"), `no entry for ${name}`);
+    for (const file of naming) assert.ok(entry.includes(`\`${file}\``), `${name}: add ${file}`);
+  }
 });
 
 const NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split(
