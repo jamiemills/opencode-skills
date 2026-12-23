@@ -9,13 +9,12 @@ import { createNormsArtifact, createNormsEnvelope, serializeNormsArtifact } from
 
 // T005 privacy cutover, R1 threading: WRITE_RENDER_CONTEXT is passed into
 // every deep renderer (write.mjs render call and the pipeline's render
-// registry), so all structure/stack/conventions/operations/... escapeField
-// surfaces run the sanitizer. That closes the structured leak channels (dep
-// names+specs, import sample lines, workflow job.if/matrix/volumes, package
-// name/main) at render time. The hook is scoped-name-aware: legitimate
-// `@scope/pkg@spec` dependency names and scope labels render unmangled while
-// token-shaped substrings anywhere are still redacted. Script bodies remain
-// dropped by the stack renderer; Path/Git render relative/basename below.
+// registry); its hook is what the structure/stack/conventions/operations/...
+// escapeField surfaces call (dep names+specs, import sample lines, workflow
+// job.if/matrix/volumes, package name/main). The hook is
+// `sanitizeStructuredText`, which masks `@scope/pkg@spec` names and scope labels
+// around the free-text sanitizer. Script bodies remain dropped by the stack
+// renderer; Path/Git render relative/basename below.
 export const WRITE_RENDER_CONTEXT = createRenderContext({ privacyHook: sanitizeStructuredText });
 
 function symlinkRefusal() {
@@ -73,10 +72,8 @@ export function assertCanonicalOutputPath(outPath) {
 }
 
 // Repo-controlled free text (overview description, cross-observation
-// descriptions) keeps the full T224 sanitizer: owner handles and identities
-// redact there even though the structured hook would preserve @scope shapes.
-// F-024: markdownSafe additionally neutralizes the HTML-significant token set
-// so repo-controlled prose cannot smuggle markup into the report.
+// descriptions) is rendered with a context whose hook is `sanitizeText`. F-024:
+// markdownSafe additionally escapes the HTML-significant token set.
 const FREE_TEXT_RENDER_CONTEXT = createRenderContext({
   privacyHook: sanitizeText,
   markdownSafe: true,

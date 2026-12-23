@@ -572,7 +572,7 @@ Tracing:
 - Skill-canonical artifact path `NORMS.json` (or the `--out` path, resolved against the cwd) — `csm-scan/SKILL.md`, "Interface" (**skill-owned behavior**; see Collisions below).
 - Atomic write mode `0o600`, `quarantine: false` — `writeAtomic` in `csm-scan/lib/scan/write.mjs`; canonical output must be a `.json` path — `assertCanonicalOutputPath` (**immutable invariant**).
 - Version resolution order package.json -> git hash -> `"csm-scan"` — `resolveVersion` in `csm-scan/scripts/scan.mjs`.
-- Verbose trace file name `.csm-scan-debug-<pid>-<time>.log` next to `--out` or OS temp dir — `openVerboseTrace` in `csm-scan/lib/scan/report/verbose-trace.mjs` (**host ceiling**: unredacted local-only artifact; ignored by git only where an ignore file lists it).
+- Verbose trace file name `.csm-scan-debug-<pid>-<time>-<counter>.log` (the time in base 36) next to `--out` or OS temp dir — `openVerboseTrace` in `csm-scan/lib/scan/report/verbose-trace.mjs` (**host ceiling**: unredacted local-only artifact; ignored by git only where an ignore file lists it).
 
 ### CLI flags and options
 

@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertArtifactRedacted,
@@ -14,6 +16,8 @@ import { SECRET_TOKEN_FAMILIES } from "../lib/scan/shared/token-families.mjs";
 import { analyzeCommitStyle } from "../lib/scan/deep/git.mjs";
 import { extractAssuranceArtifact } from "../lib/scan/deep/assurance/parsers.mjs";
 import { assertFindingsPrivacy } from "../lib/scan/pipeline/run.mjs";
+import { DIMENSION_REGISTRY } from "../lib/scan/registry/dimensions.mjs";
+import { openVerboseTrace } from "../lib/scan/report/verbose-trace.mjs";
 
 // Secret-shaped values are assembled at run time so none is committed.
 const PW = `hunter2${"pass"}`;
@@ -947,10 +951,21 @@ function countedValue(random, draw, kind, size) {
   return drawFrom(random, parts[draw] ?? ALPHABETS[kind], size);
 }
 
-// Built at run time, so that no secret-shaped literal is committed.
+// True when four characters in a row of the value also stand in the text.
+const sharesRun = (value, text) =>
+  Array.from({ length: value.length - 3 }, (_, at) => value.slice(at, at + 4)).some((run) =>
+    text.includes(run),
+  );
+
+// Built at run time, so that no secret-shaped literal is committed. A value that
+// shares four characters with the example's own text or with the marker is
+// drawn again: `holds.hidden` could not tell it from a remainder.
 function expand(example, random, draw) {
   const values = [];
-  const take = (value) => {
+  const fixed = `${example.replace(PLACEHOLDER, "\n")}\n[redacted]`;
+  const take = (make) => {
+    let value = make(draw);
+    for (let next = DRAWS; sharesRun(value, fixed); next += 1) value = make(next);
     values.push(value);
     return value;
   };
@@ -959,9 +974,9 @@ function expand(example, random, draw) {
     if (name === "backtick") return "`";
     if (name === "address")
       return [drawFrom(random, LOWER, 6), `${drawFrom(random, LOWER, 5)}.invalid`].join("@");
-    if (name === "word") return take(drawFrom(random, [UPPER, LOWER][draw] ?? LETTERS, 12));
-    if (name === "value") return take(secretValue(random, draw));
-    return take(countedValue(random, draw, kind, Number(length)));
+    if (name === "word") return take((at) => drawFrom(random, [UPPER, LOWER][at] ?? LETTERS, 12));
+    if (name === "value") return take((at) => secretValue(random, at));
+    return take((at) => countedValue(random, at, kind, Number(length)));
   });
   return { input, values };
 }
@@ -995,12 +1010,7 @@ function exampleLists(text) {
 
 // Hidden: no four characters in a row of a value remain. Clear: each is whole.
 const holds = {
-  hidden: (output, values) =>
-    values.every((value) =>
-      Array.from({ length: value.length - 3 }, (_, at) => value.slice(at, at + 4)).every(
-        (run) => !output.includes(run),
-      ),
-    ),
+  hidden: (output, values) => values.every((value) => !sharesRun(value, output)),
   clear: (output, values) => values.every((value) => output.includes(value)),
 };
 
@@ -1023,19 +1033,29 @@ function falseExamples(text) {
   );
 }
 
-// The symbols the sentence that names the code gives.
-function undeclared(text) {
+// The name in a span that is plain or written as a call.
+const nameOf = (span) => /^([A-Za-z_$][\w$]*)(?:\(.*\))?$/.exec(span)?.[1];
+
+// The names the sentence that names the code gives, plain or written as a call,
+// that privacy.mjs does not bind. The module is loaded with a probe for each
+// name, so comments and strings in it cannot stand in for a declaration.
+async function undeclared(text, source = read("../lib/scan/shared/privacy.mjs")) {
   const sentence = /^The definition is (.+)$/m.exec(text)?.[1];
   assert.ok(sentence, "no sentence names the code");
-  const names = [...sentence.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`/g)].map((match) => match[1]);
-  assert.ok(names.length > 1, "the sentence names no symbols");
-  const source = read("../lib/scan/shared/privacy.mjs");
-  return names.filter(
-    (name) =>
-      !new RegExp(`^(?:export )?(?:const|function) ${name}\\b|^import \\{ ${name} \\}`, "m").test(
-        source,
-      ),
-  );
+  const spans = [...sentence.matchAll(/`([^`]+)`/g)]
+    .map((match) => match[1])
+    .filter((span) => !span.includes("/"));
+  assert.ok(spans.length > 1, "the sentence names no symbols");
+  const names = [...new Set(spans.map(nameOf).filter((name) => name && !(name in globalThis)))];
+  const base = new URL("../lib/scan/shared/privacy.mjs", import.meta.url);
+  const module = `${source.replace(
+    /from "(\.[^"]+)"/g,
+    (_, path) => `from "${new URL(path, base).href}"`,
+  )}\nexport const declaredProbe = { ${names
+    .map((name) => `"${name}": typeof ${name} !== "undefined"`)
+    .join(", ")} };\n`;
+  const { declaredProbe } = await import(`data:text/javascript,${encodeURIComponent(module)}`);
+  return spans.filter((span) => !declaredProbe[nameOf(span)]);
 }
 
 const skill = () => read("../SKILL.md");
@@ -1075,8 +1095,8 @@ test("R5-S5 the CLI prints a missing repository path to stderr as typed", () => 
   assert.ok(result.stderr.includes(`/${missing}`), result.stderr);
 });
 
-test("R4-S3 the symbols SKILL.md names are declared in privacy.mjs", () => {
-  assert.deepEqual(undeclared(skill()), []);
+test("R4-S3 the symbols SKILL.md names are declared in privacy.mjs", async () => {
+  assert.deepEqual(await undeclared(skill()), []);
 });
 
 // FU-069: the prose line SKILL.md quotes, with the output it states.
@@ -1089,7 +1109,8 @@ test("FU-069 the prose line SKILL.md quotes is written as it says", () => {
 
 const oneExample = (kind, example) =>
   `<!-- redaction-examples: redactArtifactValue ${kind} -->\n\n- \`${example}\`\n\n<!-- /redaction-examples -->\n`;
-test("R4-S3 a false example or an unknown symbol is noticed", () => {
+const sentenceNaming = (name) => `The definition is \`redactArtifactValue\` and \`${name}\`.`;
+test("R4-S3 a false example or an unknown symbol is noticed", async () => {
   for (const [kind, example] of [
     ["hidden", "Bearer <value>"],
     ["clear", "password=<value>"],
@@ -1099,13 +1120,24 @@ test("R4-S3 a false example or an unknown symbol is noticed", () => {
       falseExamples(oneExample(kind, example)).map((found) => found.example),
       [example],
     );
-  assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `NO_SPANS`."), [
-    "NO_SPANS",
-  ]);
-  assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `SEGMNT`."), ["SEGMNT"]);
-  assert.deepEqual(undeclared("The definition is `redactArtifactValue` and `NO_SPANS2`."), [
-    "NO_SPANS2",
-  ]);
+  for (const name of ["NO_SPANS", "SEGMNT", "NO_SPANS2", "$NOPE", "redactNothing(value)"])
+    assert.deepEqual(await undeclared(sentenceNaming(name)), [name]);
+  assert.deepEqual(await undeclared(sentenceNaming("redactArtifactValue(value)")), []);
+  // A declaration written in a comment or a template string is not one.
+  const hidden =
+    "export const redactArtifactValue = 1;\n/*\nconst GHOST = 1;\n*/\nexport const text = `\nconst SPECTRE = 1;\n`;\n";
+  for (const name of ["GHOST", "SPECTRE"])
+    assert.deepEqual(await undeclared(sentenceNaming(name), hidden), [name]);
+});
+
+test("R7-S3 a drawn value shares no four characters with the example or the marker", () => {
+  // The first twelve draws spell a piece of the marker.
+  const script = [..."redactedreda"].map((char) => LETTERS.indexOf(char));
+  const fallback = seeded(20261223);
+  const random = (bound) => script.shift() ?? fallback(bound);
+  const { values } = expand("password=<word>", random, 2);
+  assert.ok(!/reda|acte|cted|pass|word/.test(values[0]), values[0]);
+  assert.equal(script.length, 0);
 });
 
 // R6: what the Privacy paragraph states, by the inputs it names.
@@ -1157,18 +1189,69 @@ const gate = (dimension, text, extra = {}) =>
     global: null,
   });
 
-test("R6-S3 assertFindingsPrivacy rejects what SKILL.md says and no more for these inputs", () => {
-  stated("a legacy finding `password=<value>` passes it");
-  stated("not a repository's `overview` or `crossObservations`");
-  const random = seeded(20261223);
-  for (let draw = 0; draw < DRAWS; draw += 1) {
-    const { input } = expand("password=<value>", random, draw);
-    for (const dimension of LEGACY) assert.doesNotThrow(() => gate(dimension, input), input);
+// The number the paragraph writes as a word.
+const COUNTS = { seven: 7, ten: 10 };
+// The dimensions `assertFindingsPrivacy` enforces, as run.mjs lists them.
+const enforcedInSource = () =>
+  [
+    .../const PRIVACY_ENFORCED_DIMENSIONS = Object\.freeze\(\[([^\]]*)\]/
+      .exec(read("../lib/scan/pipeline/run.mjs"))[1]
+      .matchAll(/"(\w+)"/g),
+  ].map((match) => match[1]);
+// A backticked input of the paragraph, with its placeholders filled.
+const filled = (input) => expand(input, seeded(20261223), DRAWS).input;
+const oneRepo = (entry, extra = {}) =>
+  assertFindingsPrivacy({ repos: [{ deep: [entry], ...extra }], global: null });
+
+test("R6-S3 the dimension counts in SKILL.md are those of the code", () => {
+  const figures = /on the (\w+) `PRIVACY_ENFORCED_DIMENSIONS`.*? on the other (\w+)\./.exec(
+    skill(),
+  );
+  assert.ok(figures, "SKILL.md no longer gives the counts");
+  assert.deepEqual(enforcedInSource(), ENFORCED);
+  assert.equal(COUNTS[figures[1]], ENFORCED.length);
+  assert.equal(COUNTS[figures[2]], LEGACY.length);
+  assert.deepEqual(
+    [...ENFORCED, ...LEGACY].toSorted(),
+    DIMENSION_REGISTRY.map(({ id }) => id.split("-")[1]).toSorted(),
+  );
+});
+
+test("R6-S3 the legacy check rejects and passes the inputs SKILL.md names", () => {
+  const sentence =
+    /`assertLegacyPrivacySafe` rejects the values (.+?), and a legacy finding `([^`]+)` passes it\./.exec(
+      skill(),
+    );
+  assert.ok(sentence, "SKILL.md no longer names the legacy inputs");
+  const rejected = [...sentence[1].matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+  assert.equal(rejected.length, 4);
+  for (const dimension of LEGACY) {
+    for (const input of rejected)
+      assert.throws(() => gate(dimension, filled(input)), /legacy scanner/, input);
+    assert.doesNotThrow(() => gate(dimension, filled(sentence[2])));
   }
-  const path = ["", "home", "someone"].join("/");
-  const secret = expand("password=<value>", random, DRAWS).input;
-  for (const dimension of LEGACY) assert.throws(() => gate(dimension, path), /legacy scanner/);
-  for (const dimension of ENFORCED) assert.throws(() => gate(dimension, secret), /prohibited/);
+  const skipped = /keys that start with an underscore: `([^`]+)` passes it/.exec(skill());
+  assert.ok(skipped, "SKILL.md no longer gives the underscore input");
+  const findings = JSON.parse(filled(skipped[1]));
+  assert.doesNotThrow(() => oneRepo({ dimension: "git", findings }));
+});
+
+test("R6-S3 what assertFindingsPrivacy reads is what SKILL.md says", () => {
+  stated("not `overview` or `crossObservations`");
+  stated("It also reads `findings.global`");
+  stated("(their `providerObservations` in a second call)");
+  const unread = /it reads `dimension` and `findings`, so `([^`]+)` passes it/.exec(skill());
+  assert.ok(unread, "SKILL.md no longer gives the unread input");
+  assert.doesNotThrow(() => oneRepo(JSON.parse(filled(unread[1]))));
+  const path = filled("/home/<word>");
+  const secret = filled("password=<value>");
+  for (const dimension of ENFORCED) {
+    assert.throws(() => gate(dimension, secret), /prohibited/);
+    assert.throws(
+      () => oneRepo({ dimension, findings: { providerObservations: [{ note: secret }] } }),
+      /prohibited/,
+    );
+  }
   assert.doesNotThrow(() =>
     gate("git", "clean", {
       overview: { name: path },
@@ -1178,38 +1261,86 @@ test("R6-S3 assertFindingsPrivacy rejects what SKILL.md says and no more for the
   assert.throws(() => assertFindingsPrivacy({ repos: [], global: { note: secret } }), /global/);
 });
 
-const sarifOf = (name, ruleId) => ({
-  version: "2.1.0",
-  runs: [{ tool: { driver: { name } }, results: [{ ruleId }] }],
+// What the paragraph says of two functions it only names.
+test("R7-S3 the calls SKILL.md names are in the functions it names", () => {
+  stated("`collectProviderEvidence` (same file) calls `assertPrivacySafe`");
+  const run = read("../lib/scan/pipeline/run.mjs");
+  const collect = run.slice(run.indexOf("function collectProviderEvidence("));
+  assert.match(collect.slice(0, collect.indexOf("\n}\n")), /^ +assertPrivacySafe\(record\);$/m);
+  stated("then calls `assertLegacyPrivacySafe` and `assertArtifactRedacted`, in that order");
+  const norms = read("../lib/scan/norms.mjs");
+  const create = norms.slice(norms.indexOf("export function createNormsArtifact("));
+  const body = create.slice(0, create.indexOf("\n}\n"));
+  const calls = [
+    ...body.matchAll(/^ +(assertLegacyPrivacySafe|assertArtifactRedacted)\(artifact\);$/gm),
+  ];
+  assert.deepEqual(
+    calls.map((match) => match[1]),
+    ["assertLegacyPrivacySafe", "assertArtifactRedacted"],
+  );
 });
-const sbomOf = (component) => ({
-  bomFormat: "CycloneDX",
-  specVersion: "1.6",
-  components: [component],
-});
+
+// The documents of a projection list of SKILL.md, as [path, JSON].
+function projectionExamples(kind) {
+  const list = new RegExp(
+    `^<!-- projection-examples: ${kind} -->\\n([\\s\\S]*?)^<!-- /projection-examples -->$`,
+    "m",
+  ).exec(skill());
+  assert.ok(list, `no ${kind} list`);
+  return list[1]
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => {
+      const item = /^- `([^`]+)`: `([^`]+)`$/.exec(line);
+      assert.ok(item, line);
+      return [item[1], JSON.parse(item[2])];
+    });
+}
 const extract = (path, value) =>
   extractAssuranceArtifact({ path, value, format: "json", text: JSON.stringify(value) });
+const kindOf = (path) => (path.endsWith(".sarif") ? "sarif" : "sbom");
 
-test("R6-S3 the four inputs SKILL.md names give PROJECTION_FAILED and no record", () => {
-  stated(
-    "for a document with the tool name `two words`, the rule id `two words`, the component name `two words` or the license expression `MIT OR Apache-2.0`",
-  );
-  for (const [path, value] of [
-    ["result.sarif", sarifOf("two words", "RULE-1")],
-    ["result.sarif", sarifOf("safe-tool", "two words")],
-    ["bom.cdx.json", sbomOf({ name: "two words" })],
-    ["bom.cdx.json", sbomOf({ name: "pkg", licenses: [{ expression: "MIT OR Apache-2.0" }] })],
-  ]) {
+test("R6-S3 the documents SKILL.md lists give PROJECTION_FAILED or a record", () => {
+  stated("for each document in the first list after this paragraph");
+  const fails = projectionExamples("fails");
+  const records = projectionExamples("records");
+  assert.equal(fails.length, 7);
+  assert.equal(records.length, 4);
+  for (const [path, value] of fails) {
     const result = extract(path, value);
     assert.deepEqual(result.records, [], JSON.stringify(value));
     assert.deepEqual(
       result.diagnostics.map(({ reason }) => reason),
       ["PROJECTION_FAILED"],
+      JSON.stringify(value),
     );
   }
-  // The same documents without the named value give a record.
-  assert.ok(extract("result.sarif", sarifOf("safe-tool", "RULE-1")).records.length > 0);
-  assert.ok(extract("bom.cdx.json", sbomOf({ name: "pkg" })).records.length > 0);
+  for (const [path, value] of records) {
+    const result = extract(path, value);
+    assert.ok(
+      result.records.some(({ category }) => category === kindOf(path)),
+      JSON.stringify(value),
+    );
+    assert.deepEqual(result.diagnostics, [], JSON.stringify(value));
+  }
+});
+
+test("R7-S4 the trace openVerboseTrace creates has the documented name", async (t) => {
+  const form = ".csm-scan-debug-<pid>-<time>-<counter>.log";
+  for (const rel of ["../SKILL.md", "../../docs/config-inventory.md"])
+    assert.ok(read(rel).includes(`\`${form}\` (the time in base 36)`), rel);
+  assert.ok(read("../scripts/scan.mjs").includes(`\`${form}\``));
+  const directory = mkdtempSync(join(tmpdir(), "csm-trace-name-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const before = Date.now();
+  const debug = openVerboseTrace(join(directory, "NORMS.json"));
+  await new Promise((done) => debug.stream.end(done));
+  assert.equal(dirname(debug.path), directory);
+  const name = /^\.csm-scan-debug-(\d+)-([0-9a-z]+)-(\d+)\.log$/.exec(basename(debug.path));
+  assert.ok(name, debug.path);
+  assert.equal(Number(name[1]), process.pid);
+  const time = Number.parseInt(name[2], 36);
+  assert.ok(time >= before && time <= Date.now(), name[2]);
 });
 
 test("R6-S2 the CLI bullet and the usage text point to the redaction section", () => {
@@ -1218,11 +1349,19 @@ test("R6-S2 the CLI bullet and the usage text point to the redaction section", (
   const bullet = skill()
     .split("\n")
     .find((line) => line.startsWith("- **Privacy** "));
-  assert.ok(bullet.includes(`[${section}](#`), bullet);
+  // The link text is the heading, and its anchor is the one that heading gets.
+  const anchor = section
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, "")
+    .replaceAll(" ", "-");
+  assert.ok(bullet.includes(`[${section}](#${anchor})`), bullet);
   const cli = fileURLToPath(new URL("../scripts/scan.mjs", import.meta.url));
   const help = spawnSync(process.execPath, [cli, "--help"], { encoding: "utf8" }).stdout;
   assert.ok(help.replaceAll("\n", " ").includes(`see SKILL.md, section "${section}"`), help);
-  for (const text of [bullet, help]) assert.ok(text.includes("can miss a value"), text);
+  for (const text of [bullet, help]) {
+    assert.ok(text.includes("can miss a value"), text);
+    assert.doesNotMatch(text, /privacy-safe|are redacted\s+before\s+they\s+reach/i);
+  }
 });
 
 // A clear example asks only that the value stays readable. These name a path on

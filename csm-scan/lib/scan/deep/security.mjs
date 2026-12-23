@@ -36,11 +36,9 @@ const SCAN_FILE_LIMIT = 400;
 const SCAN_BYTE_LIMIT = 1024 * 1024;
 
 // F-002: within the bounded scan window, likely-config files are read before
-// source files before everything else, so a secret in a config file deep in
-// the alphabetical listing still lands inside the cap. Dotfiles, env-style
-// basenames, and config extensions are tier 0; source extensions tier 1; the
-// rest tier 2. The sort is stable (index tiebreak), so alphabetical order is
-// preserved within each tier.
+// source files before everything else. Dotfiles, env-style basenames, and config
+// extensions are tier 0; source extensions tier 1; the rest tier 2. The sort is
+// stable (index tiebreak), so alphabetical order is preserved within each tier.
 const LIKELY_CONFIG_EXTENSIONS = new Set([
   ".env",
   ".yml",
@@ -263,7 +261,7 @@ function unionMatches(depNames, table, ecosystems) {
 // tree for module clusters named auth/token/oauth/session/encryption/cookies
 // (directory or module basenames). A basename matches when it equals a cluster
 // name or starts with `<cluster>_` / `<cluster>-` (e.g. oauth_handler.py,
-// token_manager.py). Deterministic, sorted, privacy-safe.
+// token_manager.py). Deterministic, sorted.
 function detectFirstPartyAuth(files) {
   const clusters = new Set();
   const evidence = [];
@@ -337,9 +335,8 @@ export function isSecretPatternName(name) {
   return secretPatterns().some((p) => p.name === name);
 }
 
-// F-025: the detection vocabulary is the single source for the report
-// redactors too (shared/token-families.mjs) so a family the scanner flags can
-// never pass through the sanitizer unredacted.
+// F-025: the report redactors import the detection vocabulary too
+// (shared/token-families.mjs).
 function secretPatterns() {
   return SECRET_TOKEN_FAMILIES;
 }
@@ -608,8 +605,7 @@ function parseDependabotBranches(stdout) {
 // (exact-file exception entries and stopwords) and the .gitleaksignore entry
 // count. Where the policy declares exact-file fixture exceptions, a
 // secret-pattern finding whose matching files are all excepted is labelled
-// fixture-allowlisted (inferred). Never emits secret values; only counts and
-// the allowlisted pattern names.
+// fixture-allowlisted (inferred).
 function detectGitleaksContext(repoPath, overview, tallies) {
   const context = {
     configPresent: hasFile(repoPath, overview, ".gitleaks.toml"),
@@ -767,10 +763,9 @@ function matchGitleaksPaths(matchers, files, budgetMs) {
   return { matched: files.length > 0, watchdogTripped: false };
 }
 
-// G2-04: command bodies (package scripts, Procfile lines) routinely carry
-// credentials in shapes no secret pattern can enumerate, so no scanner copies
-// them into its findings. Only tokens from this closed vocabulary survive; every
-// other run of text collapses to one marker.
+// G2-04: command bodies (package scripts, Procfile lines) can carry credentials.
+// The code below splits them into words and keeps those of this vocabulary,
+// collapsing each other run of text to one marker.
 const SAFE_COMMAND_TOKENS = new Set(
   [
     // programs
