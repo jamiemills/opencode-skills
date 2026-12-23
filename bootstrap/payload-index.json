@@ -1064,8 +1064,8 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/lib/recovery.mjs",
-        "sha256": "5aaee9d68bcb128389de348b2b3d677b06b951d4b5f7c3b30385d19154d5660e",
-        "bytes": 24344,
+        "sha256": "02296ab0c620ac0faee6818462563012a47cfa6d819414a198e55023d6548cd8",
+        "bytes": 28352,
         "mode": "0644"
       },
       {
