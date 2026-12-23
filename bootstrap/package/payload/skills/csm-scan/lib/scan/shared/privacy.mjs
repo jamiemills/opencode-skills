@@ -93,9 +93,8 @@ function sensitiveText(value) {
     OWNER_IDENTITY.test(value) ||
     PERSONAL_NAME.test(value) ||
     COMMIT_SUBJECT.test(value) ||
-    // F-025: the redactor vocabulary is unified with the deep scanner's token
-    // families (JWT, Slack, Stripe, NPM, GitHub, AWS, ...) — a family the
-    // scanner detects must never pass through the sanitizer unredacted.
+    // F-025: the deep scanner's token families (`SECRET_TOKEN_FAMILIES`) are
+    // tested here too.
     SECRET_TOKEN_FAMILIES.some(({ re }) => re.test(value))
   );
 }
@@ -144,14 +143,11 @@ export function assertPrivacySafe(value, limits) {
 // (`name`, `path`, `message`, `owner`, ...), label strings that look like
 // personal names ("Basic Auth URL"), bare scopes and scoped package names
 // (`@typescript-eslint`, `@scope/pkg`), emails embedded in repo-relative paths
-// (`docs/alice@example.test.md`), and pre-render secret shapes that the
-// write-path sanitizer redacts at render time — so the full assertPrivacySafe
-// gate cannot run over them. This structural gate enforces the ONE invariant
-// every legacy model documents: repository-relative paths only. Absolute host
-// paths (POSIX/Windows/UNC/double-slash) are rejected; underscore-prefixed
-// keys are internal scanner state, never report content; everything else is
-// the F-025-unified render redactor's job. Keys are never inspected; object
-// shape, depth, and size still pass the node budget.
+// (`docs/alice@example.test.md`), and secret shapes that later redactors
+// handle — so the full assertPrivacySafe gate is not run over them. This gate
+// tests values with the four patterns of `legacySensitiveValue` and rejects a
+// match. Keys are not inspected, and values under underscore-prefixed keys are
+// skipped.
 function legacySensitiveValue(text) {
   return (
     POSIX_ABSOLUTE.test(text) ||
@@ -168,10 +164,9 @@ function walkLegacyValues(value, visit) {
     if (typeof current === "string") visit(current);
     else if (current !== null && typeof current === "object") {
       for (const [key, child] of Object.entries(current)) {
-        // F-026 allowlist: underscore-prefixed keys are internal scanner
-        // working state (e.g. architecture `layers._repoPath`), never report
-        // content — they are skipped so host paths stored there are not
-        // treated as a report leak.
+        // F-026 allowlist: underscore-prefixed keys hold scanner working state
+        // (e.g. architecture `layers._repoPath`, which `createNormsArtifact`
+        // drops); they are skipped here.
         if (key.startsWith("_")) continue;
         stack.push(child);
       }
@@ -192,8 +187,7 @@ export function assertLegacyPrivacySafe(value) {
 }
 
 // F-02: span redaction for the persisted NORMS.json artifact. Unlike the render
-// redactors it keeps ordinary text (labels, scoped names, long diagrams) and
-// replaces only secret, email, URL-credential and absolute-path spans.
+// redactors it replaces spans; what it replaces is what `redactString` returns.
 const global = (re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
 
 const ABSOLUTE_PATH_SPANS = Object.freeze(
@@ -295,8 +289,9 @@ const ARTIFACT_SPANS = Object.freeze([...SECRET_SPANS, ...ABSOLUTE_PATH_SPANS]);
 
 // The floor: the narrower command-line and assignment rules that preceded the
 // ones above. A wider rule can take the label of another secret (`token:`) as
-// its value and so leave that secret in clear. Whatever these rules hide is
-// therefore hidden too (see `redactOnce`). Widen SECRET_SPANS, not this list.
+// its value and so leave that secret in clear. `redactOnce` therefore runs
+// these too and passes both results to `hideBelowFloor`. Widen SECRET_SPANS,
+// not this list.
 const FLOOR_SPANS = Object.freeze([
   ...LEADING_SPANS,
   [
@@ -569,7 +564,7 @@ function mapStrings(value, mapText, options) {
   );
 }
 
-/** Copy of `value` with sensitive spans redacted from every string and key. */
+/** Copy of `value` with its strings and keys passed through `redactString`. */
 export function redactArtifactValue(value, { dropKeys = [] } = {}) {
   return mapStrings(value, redactString, {
     dropKeys: new Set(dropKeys),
@@ -578,7 +573,7 @@ export function redactArtifactValue(value, { dropKeys = [] } = {}) {
   });
 }
 
-/** Copy of a legacy dimension model with absolute host paths redacted (F-05). */
+/** Copy of a legacy dimension model, values passed through ABSOLUTE_PATH_SPANS (F-05). */
 export function redactAbsolutePaths(value) {
   return mapStrings(value, (text) => replaceSpans(text, ABSOLUTE_PATH_SPANS), {
     dropKeys: new Set(),
@@ -586,7 +581,7 @@ export function redactAbsolutePaths(value) {
   });
 }
 
-/** Verification pass: throws when any string or key still holds a sensitive span. */
+/** Verification pass: throws on a string or key `redactString` would change, or a password element. */
 export function assertArtifactRedacted(value) {
   const stack = [value];
   const check = (text) => {

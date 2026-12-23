@@ -28,14 +28,15 @@ const USAGE = [
   "  --verbose          Write an unredacted local diagnostic trace (reporter lines +",
   "                     per-stage durations) to a per-run-unique .csm-scan-debug-*.log",
   "                     next to --out (or the OS temp dir) — never to stdout. Delete it",
-  "                     after debugging; it is gitignored, not a report artifact.",
+  "                     after debugging; it is not a report artifact. Git ignores it",
+  "                     only where an ignore file lists the name.",
   "  --help             Print this usage information and exit.",
   "  --version          Print the version and exit.",
   "",
-  "Report contents are privacy-safe: absolute paths, identities, and secrets",
-  "are redacted before they reach the report and pipeline stdout/stderr.",
-  "Exception: user-typed CLI arguments (for example a --repos path named in",
-  "an error message) are echoed verbatim on stderr.",
+  "Redaction for privacy is by patterns, which can miss a value: see SKILL.md, section",
+  '"What span redaction hides, and what it does not".',
+  "Text you type can be printed on stderr as typed: an error message names a",
+  "missing --repos path that way.",
 ].join("\n");
 
 const USAGE_HINT = "Try 'scan.mjs --help' for usage.";
@@ -150,9 +151,9 @@ async function resolveVersion() {
 // F-075/F-051: --verbose writes an UNREDACTED, local-only trace (never stdout —
 // the sanitized stdout/stderr guards stay installed) via the registered
 // special-reader module; per-stage durations come from the phase() fan-out.
-// The trace file name is per-run unique (`.csm-scan-debug-<pid>-<time>.log`)
-// and gitignored so a concurrent run cannot clobber it and `git add .` cannot
-// sweep an unredacted trace into a commit.
+// The trace file name is per-run unique (`.csm-scan-debug-<pid>-<time>.log`),
+// so concurrent runs write separate files. Git ignores it only where an ignore
+// file lists the name, as this repository's `.gitignore` does.
 async function main() {
   const rawStderrWrite = process.stderr.write.bind(process.stderr);
   const guard = installSanitizedStdio();

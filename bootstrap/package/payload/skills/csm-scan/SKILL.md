@@ -123,7 +123,7 @@ A shared foundation in `lib/scan/shared/` is the single source of truth that eve
 | `shared/detection.mjs`    | Generic database, external API, authentication, validation, rate-limit, monitoring, and security-tool maps        |
 | `shared/comments.mjs`     | Single language-aware comment metric source for conventions and documentation                                     |
 | `shared/command.mjs`      | Sole production child-process owner — a broker accepting command IDs with exact `rg`/Git argv forms               |
-| `shared/privacy.mjs`      | Output-safe evidence serialization, redaction, opaque identities, SARIF/SBOM projections                          |
+| `shared/privacy.mjs`      | Evidence serialization, redaction, opaque identities, SARIF/SBOM projections                                      |
 | `shared/artifacts.mjs`    | Bounded reads, normalized repository-relative references, search-space records                                    |
 | `shared/declarations.mjs` | Static declaration extraction from supported artifacts with unsupported-construct diagnostics                     |
 
@@ -162,11 +162,11 @@ The claim contract (`lib/scan/contracts/dimension.mjs`, `evidence.mjs`) gives a 
 | `unverified`     | Applicable inspection was incomplete, capped, unreadable, malformed, ambiguous, or failed |
 | `not_applicable` | Registry applicability predicate proven false by positive evidence                        |
 
-Coverage counts complete eligible claims divided by all eligible claims. `not_applicable` and `unsupported` are separately counted; `unverified` remains uncovered. Evidence IDs are deterministic hashes of claim, detector, source kind, repository-relative path, stable locator, and matched key — never absolute paths, secrets, identities, timestamps, or scan order.
+Coverage counts complete eligible claims divided by all eligible claims. `not_applicable` and `unsupported` are separately counted; `unverified` remains uncovered. Evidence IDs are deterministic hashes of claim, detector, source kind, category, repository-relative path, stable locator, matched key, and details (`identityFor` in `lib/scan/contracts/evidence.mjs`).
 
 ## Privacy
 
-The CLI run checks the assembled findings with `assertFindingsPrivacy` (`lib/scan/pipeline/run.mjs`) before `writeNormsArtifact` writes `NORMS.json`; a rejection by that check aborts the run. Before that check, `redactAbsolutePaths` rewrites the findings of the ten legacy dimensions (Structure through Operations). For SARIF input, `projectSarif` returns the format, schema version, run and result counts, tool names and rule ids; for SBOM input, `projectSbom` returns the format, specification version, component count, licenses and package coordinates. `createOpaqueOwnerSummary` turns CODEOWNERS owners into report-local labels such as `Owner-001`, the git dimension reports `contributorCount`, and `analyzeCommitStyle` returns counts by commit prefix. Secrets, addresses, URL parts and paths quoted in the remaining text are matched by patterns, which can miss one: see [What span redaction hides](#what-span-redaction-hides-and-what-it-does-not). `scripts/scan.mjs` puts `installSanitizedStdio` on stdout and stderr; what it prints with `printCliError`, such as the message for a repository path that does not exist, goes to stderr around that guard, with the path as typed. `createNormsArtifact` passes each repository's source record and dimensions, the plugin records, the cross-repository observations and the global snapshot through `redactArtifactValue`, then checks the assembled artifact with `assertArtifactRedacted`; `privacy.status: "passed"` records that check, and a string it would still change aborts the write. Redaction does not make a password a security finding: the security dimension counts its secret findings from `SECRET_TOKEN_FAMILIES`, so a password is one only if the text also matches a token family. For instance, `tool --password "<20 letters and digits>"` matches the `Generic Token` family. The Google API Key family also matches public browser keys (for example Firebase client configuration), so such a finding needs a manual check.
+The CLI run checks the assembled findings with `assertFindingsPrivacy` (`lib/scan/pipeline/run.mjs`) before `writeNormsArtifact` writes `NORMS.json`; a rejection by that check aborts the run. It reads each repository's `deep` entries and `findings.global`, not a repository's `overview` or `crossObservations`. It runs `assertPrivacySafe` on the seven `PRIVACY_ENFORCED_DIMENSIONS` and on `findings.global`, and `assertLegacyPrivacySafe`, which looks for the absolute-path patterns of `legacySensitiveValue`, on the other ten: a legacy finding `password=<value>` passes it. `collectProviderEvidence` (same file) filters provider and plugin observation records with `assertPrivacySafe`; a record for which it throws is left out, and that filter writes no count, diagnostic or message. Before that check, `redactAbsolutePaths` rewrites the findings of the ten legacy dimensions (Structure through Operations). For SARIF input, `projectSarif` returns the format, schema version, run and result counts, tool names and rule ids; for SBOM input, `projectSbom` returns the format, specification version, component count, licenses and package coordinates. `extractAssuranceArtifact` returns no `sarif` or `sbom` record, and a `PROJECTION_FAILED` diagnostic, for a document with the tool name `two words`, the rule id `two words`, the component name `two words` or the license expression `MIT OR Apache-2.0`. `createOpaqueOwnerSummary` turns CODEOWNERS owners into report-local labels such as `Owner-001`, and the git dimension reports `contributorCount`. For the log line `1a2b3c4 feat: <word>`, `analyzeCommitStyle` returns `Conventional-style prefixes dominate: 1 of 1 commits (feat 1); task-identified prefixes 0`; for two lines `1a2b3c4 <word>`, `No conventional-style or task-identified prefixes: 2 commits (plain 2)`; for an empty log, `unknown`. Secrets, addresses, URL parts and paths quoted in the remaining text are matched by patterns, which can miss one: see [What span redaction hides](#what-span-redaction-hides-and-what-it-does-not). `scripts/scan.mjs` puts `installSanitizedStdio` on stdout and stderr; what it prints with `printCliError`, such as the message for a repository path that does not exist, goes to stderr around that guard, with the path as typed. `createNormsArtifact` passes each repository's source record and dimensions, the plugin records, the cross-repository observations and the global snapshot through `redactArtifactValue`, then checks the assembled artifact with `assertArtifactRedacted`; `privacy.status: "passed"` records that check, and a string it would still change aborts the write. Redaction does not make a password a security finding: the security dimension counts its secret findings from `SECRET_TOKEN_FAMILIES`, so a password is one only if the text also matches a token family. For instance, `tool --password "<20 letters and digits>"` matches the `Generic Token` family. The Google API Key family also matches public browser keys (for example Firebase client configuration), so such a finding needs a manual check.
 
 ### What span redaction hides, and what it does not
 
@@ -318,6 +318,42 @@ Some inputs whose secret is left in clear, for example:
 - `curl -u name:<value>`
 - `redis-cli -a <value>`
 - `<password><value></password>`
+- `file:///home/<word>/x`
+- `file:///Users/<word>/x`
+- `file:///C:/Users/<word>/x`
+- `file://localhost/home/<word>/x`
+- `file://localhost/C:/Users/<word>/x`
+- `file://host.invalid/home/<word>/x`
+- `file://server/share/<word>`
+- `file://///server/<word>`
+- `file:/home/<word>/x`
+- `file:/Users/<word>/x`
+- `file:///C:\Users\<word>\x`
+- `file:C:\Users\<word>\x`
+- `FILE:///home/<word>/x`
+- `jar:file:///home/<word>/x`
+- `git+file:///home/<word>/x`
+- `vscode:///home/<word>/x`
+- `vscode://file/home/<word>/x`
+- `sftp:///home/<word>/x`
+- `ssh:///home/<word>/x`
+- `smb:///home/<word>/x`
+- `http:///home/<word>/x`
+- `https:///home/<word>/x`
+- `see:/home/<word>`
+- `path:/home/<word>`
+- `a,/home/<word>`
+- `;/home/<word>`
+- `|/home/<word>`
+- `>/home/<word>`
+- `[/home/<word>]`
+- `{/home/<word>}`
+- `</home/<word>>`
+- `<backtick>/home/<word><backtick>`
+- `-I/home/<word>`
+- `x:C:\Users\<word>`
+- `a,C:\Users\<word>`
+- `<backtick>C:\Users\<word><backtick>`
 
 <!-- /redaction-examples -->
 
@@ -343,7 +379,7 @@ Every detector applies file, byte, record, and depth caps with deterministic tru
 
 ## Determinism
 
-Identical immutable inputs, a fixed clock, the same plugin set, and the same repository order produce **byte-identical Markdown** with deterministic dimension, claim, provider, evidence, and edge ordering, LF line endings, and exactly one terminal newline. Unknown renderer IDs, schema violations, privacy violations, or plugin errors abort before the sole write.
+Identical immutable inputs, a fixed clock, the same plugin set, and the same repository order produce **byte-identical Markdown** with deterministic dimension, claim, provider, evidence, and edge ordering, LF line endings, and exactly one terminal newline. Unknown renderer IDs, schema violations, a rejection by `assertFindingsPrivacy` or `assertArtifactRedacted`, and an invalid plugin abort before the sole write.
 
 ## Constraints (non-negotiable)
 
@@ -376,13 +412,13 @@ node scripts/scan.mjs [--repos <path>...] [--out <path>] [--verbose]
 - **Zero-argument default** — with no `--repos`, the current working directory is scanned; with no `--out`, the authoritative JSON report is written to `NORMS.json` in the current working directory.
 - `--repos <path>...` — one or more repository paths to scan (default: current working directory).
 - `--out <path>` — authoritative JSON output file (default: `NORMS.json` in the current working directory).
-- `--verbose` — write an unredacted local diagnostic trace (reporter lines + per-stage durations) to a per-run-unique `.csm-scan-debug-<pid>-<time>.log` next to `--out` (or the OS temp dir) — never to stdout. The trace is gitignored and never part of the report; delete it after debugging.
+- `--verbose` — write an unredacted local diagnostic trace (reporter lines + per-stage durations) to a per-run-unique `.csm-scan-debug-<pid>-<time>.log` next to `--out` (or the OS temp dir) — never to stdout. This repository's `.gitignore` lists the name; the trace is not part of the report. Delete it after debugging.
 - `--help` — print the full usage text and exit 0.
 - `--version` — print the version (package.json `version`, else the git commit hash, else `csm-scan`) and exit 0.
 - **Errors (exit 2)** — an unknown flag, a missing `--out` value, or a `--repos` path that is not a directory or does not exist is reported on stderr with a usage hint and the process exits with status **2**.
 - `--repos` with no value is an error (exit 2), so an unset shell variable cannot silently scan the current directory. A repository named twice is scanned once.
 - An unwritable `--out` path is a pipeline error with exit status **1**. A `--out` path through a symbolic link is refused before the scan starts (root-owned system links such as macOS `/tmp` are resolved).
-- **Privacy** — report contents are privacy-safe: absolute paths, identities, and secrets are redacted before they reach the report and pipeline stdout/stderr. Exception: user-typed CLI arguments (for example a `--repos` path named in an error message) are echoed verbatim on stderr.
+- **Privacy** — redaction is by patterns, which can miss a value: see [What span redaction hides, and what it does not](#what-span-redaction-hides-and-what-it-does-not). Text you type can be printed on stderr as typed: an error message names a missing `--repos` path that way.
 
 ## Testing
 

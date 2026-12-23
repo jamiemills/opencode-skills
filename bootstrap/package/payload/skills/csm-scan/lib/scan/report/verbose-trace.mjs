@@ -14,8 +14,9 @@ import { performance } from "node:perf_hooks";
 const TRACE_PREFIX = ".csm-scan-debug";
 
 // F-051: per-run-unique trace name so two concurrent scans can never clobber
-// the shared `.csm-scan-debug.log` path. The `.gitignore` entry for the prefix
-// keeps an unredacted trace out of `git add .`. A monotonic counter disambiguates
+// the shared `.csm-scan-debug.log` path. Git ignores the unredacted trace only
+// where an ignore file lists the prefix, as this repository's `.gitignore` does.
+// A monotonic counter disambiguates
 // two opens in the same millisecond; pid + time36 disambiguate across processes.
 let traceCounter = 0;
 

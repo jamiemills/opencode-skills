@@ -96,8 +96,8 @@
       },
       {
         "path": "payload/skills/csm-scan/SKILL.md",
-        "sha256": "11685c1bb8e7bd5301453af7573060bc7110808fc39b2a89aee0f3c6204294be",
-        "bytes": 67432,
+        "sha256": "d4f2966d45bbf3599f7fcf42991261b5203a524ee32ba97c9fd9dc477e41f8aa",
+        "bytes": 69543,
         "mode": "0644"
       },
       {
@@ -800,7 +800,7 @@
       },
       {
         "path": "payload/skills/csm-orchestrate/capabilities.json",
-        "sha256": "6dc238ddc321602198967024207698cb86eaa13729a5db9a3806ad8888abfffd",
+        "sha256": "ffa33b3e1f8355e4ef3783d1e9827dbcfad13199681387c82de24a6f86853250",
         "bytes": 26286,
         "mode": "0644"
       },
@@ -2192,14 +2192,14 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/report/reporter.mjs",
-        "sha256": "4657b7c60d89e2bd9112e1df9b6da874f359d8cad991431aee9f287b39a67692",
-        "bytes": 8057,
+        "sha256": "975627092573e6734f0b4b12f32153ddc69df7ebd4315620a79286c9c8cc09d6",
+        "bytes": 7848,
         "mode": "0644"
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/report/verbose-trace.mjs",
-        "sha256": "f21b26177804f52fd99cf0fa1a8ae4a4ae063dbc6730f0d0221596048979086c",
-        "bytes": 3365,
+        "sha256": "b2cf2daab43def52edd655e4488e86404c5182b87be9b3c01bfcfea506fef6e8",
+        "bytes": 3401,
         "mode": "0644"
       },
       {
@@ -2282,8 +2282,8 @@
       },
       {
         "path": "payload/skills/csm-scan/lib/scan/shared/privacy.mjs",
-        "sha256": "c7d1be5d7f6d6cc5276e46df2f850ef4e1bab4b61e7b33a02238aed2d7701eb6",
-        "bytes": 35267,
+        "sha256": "291feb94ffd435d75b1a4d65de713710770b1f3cc7f578fb5552c5d5f463707d",
+        "bytes": 34781,
         "mode": "0644"
       },
       {
@@ -2348,8 +2348,8 @@
       },
       {
         "path": "payload/skills/csm-scan/scripts/scan.mjs",
-        "sha256": "7f0f1c81c1f3eae28e5f254804aabaf0c59c5c35993a127b0570aba19253ca74",
-        "bytes": 7717,
+        "sha256": "7bfafa004994688e967ba3ca10668edcee686def3702675cdabcf3ad5497994a",
+        "bytes": 7784,
         "mode": "0644"
       },
       {
