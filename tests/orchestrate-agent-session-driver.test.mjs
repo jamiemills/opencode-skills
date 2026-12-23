@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import "./helpers/trace-isolation.mjs";
 
@@ -377,6 +377,107 @@ test("(v) approvals denied (env approved unset) + env on blocks the spawn with a
   } finally {
     await rm(sandbox, { recursive: true, force: true });
     await rm(agentRoot, { recursive: true, force: true });
+    await cleanupEvidence([runId]);
+  }
+});
+
+// Hides one durable-state file from the driver's first existence check, which is
+// what a start that overlaps the end of another run sees.
+const HIDE_ONCE = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.existsSync;
+let hidden = false;
+fs.existsSync = (path) => {
+  if (!hidden && String(path).endsWith(process.env.HIDE_ONCE)) {
+    hidden = true;
+    return false;
+  }
+  return real(path);
+};
+syncBuiltinESMExports();
+`;
+
+async function runDriverHiding(file, args, env) {
+  const dir = await mkdtemp(join(tmpdir(), "driver-agent-session-hide-"));
+  try {
+    const preload = join(dir, "hide-once.mjs");
+    await writeFile(preload, HIDE_ONCE);
+    return await exec(driverNode, ["--import", pathToFileURL(preload).href, driverPath, ...args], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: 90_000,
+      env: driverEnv({ ...env, HIDE_ONCE: file }),
+    }).then(
+      ({ stderr }) => ({ code: 0, stderr }),
+      (error) => ({ code: error.code ?? 1, stderr: error.stderr ?? "" }),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("FU-005: bypass state that appears after the first check still refuses a fresh start", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "driver-agent-session-late-"));
+  const wt = await fixtureWorktree();
+  const runId = uniqueRunId("late");
+  const marker = join(sandbox, "agent-ran.marker");
+  const agentCli = join(sandbox, "agent-stub");
+  await writeExecutable(agentCli, SUCCESS_STUB);
+  try {
+    const planPath = join(sandbox, "plan.json");
+    await writeFile(planPath, JSON.stringify(planFixture(runId, "driver-late-state")));
+    await mkdir(join(evidenceRoot, runId), { recursive: true });
+    await writeFile(join(evidenceRoot, runId, "bypass-result.json"), '{"status":"completed"}');
+    const { code, stderr } = await runDriverHiding("bypass-result.json", ["--plan", planPath], {
+      CSM_AGENT_SESSION_EXEC: "1",
+      CSM_AGENT_SESSION_APPROVED: "1",
+      CSM_AGENT_SESSION_AGENT_CLI: agentCli,
+      CSM_AGENT_SESSION_WORKTREE_ROOT: wt,
+      CSM_AGENT_SESSION_TIMEOUT_MS: "20000",
+      CSMA_AGENT_SESSION_MARKER: marker,
+    });
+    assert.equal(code, 1, stderr);
+    assert.match(stderr, /already has durable bypass state/);
+    assert.equal(existsSync(marker), false, "the stub agent must not be started");
+    assert.equal(existsSync(join(evidenceRoot, runId, ".run-lock")), false, "lease released");
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+    await rm(wt, { recursive: true, force: true });
+    await cleanupEvidence([runId]);
+  }
+});
+
+test("FU-005: approach state that appears after the first check still refuses a fresh start", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "driver-agent-session-late-approach-"));
+  const runId = uniqueRunId("late-approach");
+  try {
+    const approachPath = join(sandbox, "approach.json");
+    await writeFile(
+      approachPath,
+      JSON.stringify({
+        schema: "csm-approach/1",
+        schemaRevision: 1,
+        status: "agreed",
+        runId,
+        ideaSlug: "driver-late-state",
+        signals: { capabilities: [], inputs: [] },
+        phases: [],
+      }),
+    );
+    await mkdir(join(evidenceRoot, runId), { recursive: true });
+    await writeFile(join(evidenceRoot, runId, "cursor.db"), "");
+    const hostPath = join(sandbox, "host.mjs");
+    await writeFile(hostPath, 'throw new Error("host module was loaded");\n');
+    const { code, stderr } = await runDriverHiding(
+      "cursor.db",
+      ["--approach", approachPath, "--host", hostPath],
+      {},
+    );
+    assert.equal(code, 1, stderr);
+    assert.match(stderr, /already has durable state/);
+    assert.equal(existsSync(join(evidenceRoot, runId, ".run-lock")), false, "lease released");
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
     await cleanupEvidence([runId]);
   }
 });

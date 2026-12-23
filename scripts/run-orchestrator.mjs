@@ -19,6 +19,8 @@
 //                                              { outputArtifactRefs, evidence } must come from
 //                                              an .mjs config (a .json config cannot supply it);
 //                                              without it a run ends `no-artifacts`)
+//            [--require-verified]  (--approach only: exit 0 only for VERIFIED, so a
+//                                              run ending REQUIRES_REVIEW exits 1)
 //            [--use-jev]  (T009: opt in to the provider-pluggable typed-decision layer;
 //                                              dormant — no adapter, no network — without the
 //                                              flag and without a resolved provider + key)
@@ -40,7 +42,9 @@
 //
 // Exit status: 0 when an --approach run ends VERIFIED or REQUIRES_REVIEW, or a
 // plan/request run ends completed; 1 for every other outcome (FAILED, BLOCKED,
-// INCOMPLETE, REFUSED, a crash, a denied approval, a failed trace gate).
+// INCOMPLETE, REFUSED, a crash, a denied approval, a failed trace gate). With
+// --require-verified, REQUIRES_REVIEW also exits 1. An unsuccessful run writes
+// each distinct failure message to stderr, redacted and truncated.
 "use strict";
 
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile, copyFile } from "node:fs/promises";
@@ -71,6 +75,7 @@ import { intakeArtifact } from "../csm-orchestrate/lib/intake.mjs";
 import { persistAdapterDecisions } from "../csm-orchestrate/lib/decision-adapter/artifact.mjs";
 import { createTraceLifecycleHooks } from "../csm-orchestrate/lib/trace-hooks.mjs";
 import { appendTrace, recordDecision } from "./lib/trace-log.mjs";
+import { redactTraceValue } from "../csm-orchestrate/lib/recovery.mjs";
 import { acquireRunLease } from "./lib/run-lease.mjs";
 import { resolveTracePolicy, evaluateTraceGate } from "./lib/trace-enforcement.mjs";
 import { resolveVerificationPath, verifyTraces } from "./verify-traces.mjs";
@@ -268,6 +273,62 @@ async function resolveDecisionAdapter(artifact, kind, runId = null) {
     );
     return null;
   }
+}
+
+const LIVE_WORKER_RENDER_MS = 2000;
+const FINAL_WORKER_READ_ATTEMPTS = 5;
+const FINAL_WORKER_READ_RETRY_MS = 100;
+
+// Renders the observational worker table from the telemetry events. Renders run
+// one at a time, so that the forced final one starts after any live render still
+// reading and its table is the last one printed.
+export function createWorkerTableRenderer({
+  getEvents,
+  print,
+  warn = (text) => console.error(text),
+}) {
+  const reducer = createWorkerStateReducer();
+  let lastText = "";
+  let lastRenderAt = 0;
+  let tail = Promise.resolve();
+
+  // null when every attempt failed.
+  const readEvents = async (attempts) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await getEvents();
+      } catch {
+        if (attempt >= attempts) return null;
+        await new Promise((resolve) => setTimeout(resolve, FINAL_WORKER_READ_RETRY_MS));
+      }
+    }
+  };
+
+  const renderOnce = async (force) => {
+    // The live JSONL is being appended while the run proceeds; reading it on
+    // every progress tick raced the writer and threw concurrent-replacement.
+    // Throttle, and treat a mid-read replacement as a skipped live render.
+    if (!force && Date.now() - lastRenderAt < LIVE_WORKER_RENDER_MS) return;
+    const events = await readEvents(force ? FINAL_WORKER_READ_ATTEMPTS : 1);
+    if (events === null) {
+      if (force) warn("worker table may be incomplete: the telemetry events could not be read");
+      return;
+    }
+    lastRenderAt = Date.now();
+    reducer.applyEvents(events, { now: new Date().toISOString() });
+    const projection = reducer.snapshot();
+    if (!projection.workers.length) return;
+    const text = projectWorkerTable(projection).text;
+    if (text === lastText) return;
+    lastText = text;
+    print(text);
+  };
+
+  return ({ force = false } = {}) => {
+    const run = tail.then(() => renderOnce(force));
+    tail = run.catch(() => {});
+    return run;
+  };
 }
 
 async function fixtureMode() {
@@ -688,15 +749,20 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
   const resultPath = join(evidenceDir, "bypass-result.json");
   const resume = args.includes("--resume");
   await mkdir(evidenceDir, { recursive: true });
-  if (!resume && existsSync(resultPath))
-    throw new Error(
-      `run ${runId} already has durable bypass state; pass --resume to continue or use a fresh artifact runId`,
-    );
+  const refuseDurableState = () => {
+    if (!resume && existsSync(resultPath))
+      throw new Error(
+        `run ${runId} already has durable bypass state; pass --resume to continue or use a fresh artifact runId`,
+      );
+  };
+  refuseDurableState();
   // T005: the bypass path must also hold the run lease so two concurrent
   // --plan/--request runs on one artifact cannot share the evidence dir or the
   // derived worktree. Acquired before dispatch, released on every path.
   const lease = await acquireRunLease({ evidenceDir, runId, resume });
   try {
+    // Again under the lease: another run may have finished since the first check.
+    refuseDurableState();
     // --resume of a completed dispatch reports it; it never runs the work twice.
     const previous = resume ? await readBypassResult(resultPath) : null;
     if (previous?.status === "completed") {
@@ -805,6 +871,7 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
     }
     console.log("status:", result.status);
     console.log("evidence:", evidenceDir);
+    if (result.status !== "completed") reportFailureMessages([result.failure]);
     if (!traceGate.ok) {
       console.error(`trace enforcement failed: ${traceGate.reason}`);
       return 1;
@@ -818,6 +885,24 @@ async function realModeBypass({ kind, artifact, artifactPath }) {
 // REQUIRES_REVIEW is the normal end of a run with no --final-review reviewer.
 const SUCCESSFUL_OUTCOMES = new Set(["VERIFIED", "REQUIRES_REVIEW"]);
 
+const MAX_CONSOLE_MESSAGE = 500;
+
+// For text the run did not write itself (a child's failure, a crash): put on
+// one line, redacted as a trace value is, and only then truncated, so that a cut
+// cannot hide a secret's shape from the redactor.
+function consoleLine(text) {
+  const line = redactTraceValue(text.replace(/[\p{Cc}\u2028\u2029]+/gu, " "));
+  return line.length > MAX_CONSOLE_MESSAGE ? `${line.slice(0, MAX_CONSOLE_MESSAGE)}...` : line;
+}
+
+function reportFailureMessages(failures) {
+  const messages = failures
+    .map((failure) => failure?.message)
+    .filter((message) => typeof message === "string" && message !== "")
+    .map(consoleLine);
+  for (const message of new Set(messages)) console.error(`failure: ${message}`);
+}
+
 // A crashed run's receipt carries no error text; orchestrate() records it on the
 // terminal telemetry event, so surface it (best-effort) on stderr.
 async function reportCrash(telemetryEmitter) {
@@ -829,7 +914,9 @@ async function reportCrash(telemetryEmitter) {
   }
   const crash = events.findLast((event) => event.payload?.crash)?.payload.crash;
   console.error(
-    crash ? `crash: ${crash}` : "crash: no detail recorded (rerun with CSM_DEBUG2=1 for the stack)",
+    crash
+      ? `crash: ${consoleLine(String(crash))}`
+      : "crash: no detail recorded (rerun with CSM_DEBUG2=1 for the stack)",
   );
 }
 
@@ -845,6 +932,12 @@ async function realMode() {
     return 1;
   }
   const { kind, artifact } = await loadInput(inputPath, inputFlag);
+  const requireVerified = args.includes("--require-verified");
+  // A plan/request run never ends VERIFIED: refuse the flag before any dispatch
+  // rather than accept "completed" in its place.
+  if (requireVerified && kind !== "approach")
+    throw new Error("--require-verified applies to --approach runs only");
+  const successful = requireVerified ? new Set(["VERIFIED"]) : SUCCESSFUL_OUTCOMES;
   // plan/request kinds take the deterministic bypass: no host is involved (host
   // stays approach-only). A csm-build route under CSM_AGENT_SESSION_EXEC=1 runs
   // the T005 agent-session executor handoff directly; everything else terminates
@@ -881,10 +974,13 @@ async function realMode() {
   const skillProgressRollupDir = skillProgressDir;
   // honest-failure guard: silently reusing durable state surfaces as progress
   // fencing staleness; require an explicit --resume or a fresh approach.runId
-  if (!args.includes("--resume") && existsSync(join(evidenceDir, "cursor.db")))
-    throw new Error(
-      `run ${runId} already has durable state; pass --resume to continue recovery or use a fresh approach.runId`,
-    );
+  const refuseDurableState = () => {
+    if (!args.includes("--resume") && existsSync(join(evidenceDir, "cursor.db")))
+      throw new Error(
+        `run ${runId} already has durable state; pass --resume to continue recovery or use a fresh approach.runId`,
+      );
+  };
+  refuseDurableState();
   // S1: fail-fast run lease — the atomic claim for two concurrent fresh starts
   // on one runId. Acquired after the honest-failure guard (its message stays
   // preserved) and before the host module loads; released on every path below.
@@ -894,6 +990,8 @@ async function realMode() {
     resume: args.includes("--resume"),
   });
   try {
+    // Again under the lease: another run may have started since the first check.
+    refuseDurableState();
     const host = await loadHostModule(hostPath, runId, skillProgressDir);
     const hostArtifactResolver = host.artifactResolver ?? null;
     const hostChildArtifactResolver = host.childArtifactResolver ?? hostArtifactResolver;
@@ -934,29 +1032,11 @@ async function realMode() {
       };
     })();
     // T003: fold worker lifecycle events into an observational worker table.
-    const workerReducer = createWorkerStateReducer();
-    let lastWorkerText = "";
-    let lastWorkerRenderAt = 0;
-    const renderWorkerTableOnChange = async ({ force = false } = {}) => {
-      // The live JSONL is being appended while the run proceeds; reading it on
-      // every progress tick raced the writer and threw concurrent-replacement.
-      // Throttle, and treat a mid-read replacement as a skipped render.
-      if (!force && Date.now() - lastWorkerRenderAt < 2000) return;
-      let events;
-      try {
-        events = await telemetryEmitter.getEvents();
-      } catch {
-        return;
-      }
-      lastWorkerRenderAt = Date.now();
-      workerReducer.applyEvents(events, { now: new Date().toISOString() });
-      const projection = workerReducer.snapshot();
-      if (!projection.workers.length) return;
-      const text = projectWorkerTable(projection).text;
-      if (text === lastWorkerText) return;
-      lastWorkerText = text;
-      console.log(text);
-    };
+    // The emitter is created below, before the first render.
+    const renderWorkerTableOnChange = createWorkerTableRenderer({
+      getEvents: () => telemetryEmitter.getEvents(),
+      print: (text) => console.log(text),
+    });
     const onProgress = (snapshot) => {
       renderProgressOnChange(snapshot);
       renderWorkerTableOnChange().catch(() => {});
@@ -1232,6 +1312,14 @@ async function realMode() {
         /* advisory best-effort */
       }
     }
+    const succeeded = successful.has(result.receipt.outcome.status);
+    if (!succeeded)
+      reportFailureMessages([
+        result.failure,
+        ...(result.gate?.failures ?? []),
+        // A failed phase that a remainder phase continued past.
+        result.supersession?.failure?.failure ?? result.supersession?.failure,
+      ]);
     if (!traceGate.ok) {
       console.error(`trace enforcement failed: ${traceGate.reason}`);
       return 1;
@@ -1244,7 +1332,7 @@ async function realMode() {
     console.log("reason:", result.reason ?? "none");
     console.log("evidence:", evidenceDir);
     if (result.reason === "unhandled-exception") await reportCrash(telemetryEmitter);
-    return SUCCESSFUL_OUTCOMES.has(result.receipt.outcome.status) ? 0 : 1;
+    return succeeded ? 0 : 1;
   } finally {
     await lease.release();
   }
@@ -1266,7 +1354,7 @@ if (isMainModule()) {
     if (args[0] === "--fixture") process.exit(await fixtureMode());
     if (["--approach", "--plan", "--request"].includes(args[0])) process.exit(await realMode());
     console.error(
-      "usage: run-orchestrator.mjs --fixture | --approach <approach.json> [--host <host.mjs>] [--run-id <runId>] | --plan <plan.json> | --request <request.json> [--approvals <module.mjs>] [--final-review <reviewer.mjs>] [--timeout-ms <ms>] [--progress-poll-ms <ms>] [--allow-host-dispatch] [--quiet-progress] [--resume] [--config <config.json>] [--verified-sandbox <config.json|config.mjs>] [--thin-worker-handler <module.mjs>] [--thin-worker-skills <skill,skill>] [--use-jev]",
+      "usage: run-orchestrator.mjs --fixture | --approach <approach.json> [--host <host.mjs>] [--run-id <runId>] | --plan <plan.json> | --request <request.json> [--approvals <module.mjs>] [--final-review <reviewer.mjs>] [--timeout-ms <ms>] [--progress-poll-ms <ms>] [--allow-host-dispatch] [--quiet-progress] [--resume] [--config <config.json>] [--verified-sandbox <config.json|config.mjs>] [--thin-worker-handler <module.mjs>] [--thin-worker-skills <skill,skill>] [--require-verified] [--use-jev]",
     );
     console.error(
       "       --host is required for --approach only; --plan/--request route by schema marker (blocked agent-session-required unless CSM_AGENT_SESSION_EXEC=1 + a csm-build route, when an agent session runs under an approvals gate)",

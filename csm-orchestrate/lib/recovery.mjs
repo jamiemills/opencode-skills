@@ -423,13 +423,43 @@ const SECRET_KEY =
 // or a JSON pair such as `"passphrase":`. "bypass", "compass" and "passed" do
 // not match. Every repetition is bounded, so matching stays linear.
 const ASSIGNMENT = String.raw`(?:passw(?:or)?d|passphrase|(?<![A-Za-z])pass|[_-]pwd)(?:(?:\\{0,16}["'])?\s{0,8}=|\\{0,16}["']\s{0,8}:)\s{0,8}`;
+// The same names before `:=` or `=>`.
+const OPERATOR_ASSIGNMENT = String.raw`(?:passw(?:or)?d|passphrase|(?<![A-Za-z])pass|[_-]pwd)(?:\\{0,16}["'])?\s{0,8}:?=>?\s{0,8}`;
+// Forms that also reach a console: `password: value` with no quote round the
+// name, `api_key: value` or `api_key=value`, and a credential flag with its
+// value. A bare `pass:` is left alone, as prose uses it.
+const COLON = String.raw`[^\S\r\n]{0,8}:[^\S\r\n]{0,8}`;
+const PASSWORD_COLON = String.raw`(?:passw(?:or)?d|passphrase|_(?:pass|pwd))${COLON}`;
+const API_KEY = String.raw`api[-_]?key(?:\\{0,16}["'])?`;
+const API_KEY_COLON = `${API_KEY}${COLON}`;
+const API_KEY_EQUALS = String.raw`${API_KEY}[^\S\r\n]{0,8}:?=>?[^\S\r\n]{0,8}`;
+// `--token`, `--db-password`, `--client-secret` and the like. `--token-file`,
+// `--secretary` and a flag followed by another flag do not match.
+const flagNamed = (names) =>
+  String.raw`(?<![A-Za-z0-9-])--(?:[A-Za-z0-9]{1,32}[-_]){0,4}(?:${names})(?:[^\S\r\n]{0,8}:?=>?[^\S\r\n]{0,8}|[^\S\r\n]{1,8}(?!-))`;
+const TOKEN_FLAG = flagNamed("token");
+const CREDENTIAL_FLAG = flagNamed("passw(?:or)?d|passphrase|secret|api[-_]?key");
+// One pattern for each form: inside a combined one, the value of a match can
+// swallow the name of the next.
+const ADDED_STARTS = [
+  OPERATOR_ASSIGNMENT,
+  PASSWORD_COLON,
+  API_KEY_COLON,
+  API_KEY_EQUALS,
+  TOKEN_FLAG,
+  CREDENTIAL_FLAG,
+];
 // The value in each way it can be written; the assignment itself is kept.
-const ASSIGNED_VALUES = [
+const VALUE_FORMS = [
   String.raw`")(?:\\.|[^"\\\n]){1,4096}`,
   String.raw`')[^'\n]{1,4096}`,
   String.raw`\\{1,16}["'])[^"'\\\n]{1,4096}`,
   String.raw`)[^\s"'\\&;]{1,4096}`,
-].map((value) => new RegExp(`(${ASSIGNMENT}${value}`, "gi"));
+];
+const patternsFor = (starts) =>
+  VALUE_FORMS.flatMap((value) => starts.map((start) => new RegExp(`(${start}${value}`, "gi")));
+const ASSIGNED_VALUES = patternsFor([ASSIGNMENT]);
+const ADDED_VALUES = patternsFor(ADDED_STARTS);
 // Credential shapes that can sit inside an otherwise harmless string.
 const SECRET_SHAPES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
@@ -452,11 +482,65 @@ const PREFIXED_SHAPES = [
   ...ASSIGNED_VALUES,
 ];
 
+// What the decision redactor, which runs after this one, finds by the words in
+// front of it. Hiding one of those words as a value must hide its token too.
+const BEARER_PAIR = /()\bBearer\s+\S+/gi;
+const BASIC_PAIR =
+  /(authorization(?:\\{0,16}["'])?\s{0,8}[:=,]\s{0,8}(?:\\{0,16}["'])?Basic\s{1,8})[A-Za-z0-9+/=_-]{8,}/gi;
+
+// A "value" of operator characters only, as after `api_key == other`: a marker
+// on it would read as if the value had been hidden. An assignment that was
+// already redacted keeps its marker.
+const OPERATOR_ONLY = /^[=:<>!]+$/;
+
+// Every prefixed shape reads the same text and the values are then hidden
+// together: replacing them in turn let one match destroy the start of another,
+// which left that other value in view.
+function redactPrefixed(text) {
+  // [start of the match, start of what is hidden, end, start of the value].
+  // After `=>` the `>` is hidden with the value, as it may belong to it.
+  const matchesOf = (shape) =>
+    Array.from(text.matchAll(shape), (match) => {
+      const value = match.index + match[1].length;
+      const arrow = match[1].lastIndexOf("=>");
+      const from = arrow < 0 ? value : match.index + arrow + 1;
+      return [match.index, from, match.index + match[0].length, value];
+    });
+  const operatorOnly = ([, , end, value]) => OPERATOR_ONLY.test(text.slice(value, end));
+  const spans = [
+    ...PREFIXED_SHAPES.flatMap(matchesOf),
+    ...ADDED_VALUES.flatMap(matchesOf).filter((match) => !operatorOnly(match)),
+  ].map(([, from, to]) => [from, to]);
+  // A span over the token, or over the words in front of it, takes the token.
+  // One pass per scheme: its matches and the sorted spans are walked together,
+  // as matches never overlap, and `reach` is the furthest end of any span that
+  // starts before the match ends.
+  for (const scheme of [BEARER_PAIR, BASIC_PAIR]) {
+    spans.sort((a, b) => a[0] - b[0]);
+    const covered = [];
+    let next = 0;
+    let reach = 0;
+    for (const [at, from, to] of matchesOf(scheme)) {
+      while (next < spans.length && spans[next][0] < to) reach = Math.max(reach, spans[next++][1]);
+      if (reach > at) covered.push([from, to]);
+    }
+    for (const span of covered) spans.push(span);
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  let result = "";
+  let covered = -1;
+  for (const [start, end] of spans) {
+    if (start > covered) result += `${text.slice(Math.max(covered, 0), start)}[REDACTED]`;
+    covered = Math.max(covered, end);
+  }
+  return result + text.slice(Math.max(covered, 0));
+}
+
 export function redactTraceValue(value, key = "") {
   if (SECRET_KEY.test(key)) return "[REDACTED]";
   if (typeof value === "string") {
     const bare = SECRET_SHAPES.reduce((text, shape) => text.replace(shape, "[REDACTED]"), value);
-    return PREFIXED_SHAPES.reduce((text, shape) => text.replace(shape, "$1[REDACTED]"), bare);
+    return redactPrefixed(bare);
   }
   if (Array.isArray(value)) return value.map((item) => redactTraceValue(item));
   if (value && typeof value === "object")

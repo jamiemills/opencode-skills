@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { approachFor } from "./helpers-final-review.mjs";
+import * as driver from "../scripts/run-orchestrator.mjs";
 import { resolveTracePolicy } from "../scripts/lib/trace-enforcement.mjs";
 
 const exec = promisify(execFile);
@@ -394,4 +395,244 @@ test("A-18: a mistyped CSM_TRACE_ENFORCE never silently weakens enforcement", ()
   for (const value of ["require", "on"]) assert.equal(resolve(value), "required", value);
   assert.equal(warnings.length, 2);
   assert.match(warnings[0], /CSM_TRACE_ENFORCE.*require/);
+});
+
+// A read-only host whose evidence passes the runtime's own schemas, so that a
+// run without a reviewer ends REQUIRES_REVIEW.
+const PASSING_HOST = `const DIGEST = "sha256:" + "a".repeat(64);
+export default () => {
+  const artifacts = new Map();
+  return {
+    async invokeSiblingSkill(request) {
+      const source = {
+        path: "result-1.json",
+        artifactId: "art-result-1",
+        digest: DIGEST,
+        schema: "csm-orchestrate-evidence/2",
+        sourceRunId: request.childRunId,
+      };
+      const item = {
+        schema: source.schema,
+        evidenceId: "ev-rr-1",
+        kind: "acceptance",
+        status: "current",
+        owner: request.skill,
+        runId: request.childRunId,
+        requirementIds: [request.phaseId.replace(/^phase-/, "req-")],
+        acceptanceSignalId: request.acceptanceSignalIds?.[0],
+        validation: { signal: "deliverable produced", status: "pass" },
+        source,
+        digest: DIGEST,
+      };
+      artifacts.set(source.path, item);
+      const passed = (id) => [{ id, status: "pass", evidenceRefs: [item.evidenceId] }];
+      return {
+        status: "completed",
+        technical: passed("technical"),
+        functional: passed("functional"),
+        evidence: [item],
+        childReceipt: {
+          receiptId: "receipt-rr-1",
+          schema: "csm-orchestrate-child-receipt/1",
+          runId: request.childRunId,
+          digest: DIGEST,
+          owner: request.skill,
+          status: "completed",
+        },
+      };
+    },
+    artifactResolver: {
+      async resolve(path, expected = {}) {
+        const item = artifacts.get(path);
+        if (!item) return { status: "missing", code: "missing", message: "missing: " + path };
+        return {
+          status: "resolved",
+          path,
+          owner: expected.expectedOwner ?? item.owner,
+          fileDigest: expected.expectedFileDigest ?? DIGEST,
+          value: item,
+        };
+      },
+    },
+  };
+};
+`;
+
+test("FU-006: --require-verified fails a run that ends REQUIRES_REVIEW", async () => {
+  const reviewer = join(repoRoot, "scripts", "independent-reviewer.mjs");
+  const results = [];
+  for (const extra of [
+    [],
+    ["--require-verified"],
+    ["--require-verified", "--final-review", reviewer],
+  ]) {
+    await withSandbox(async (dir) => {
+      await writeFile(
+        join(dir, "approach.json"),
+        JSON.stringify(scanApproach("run-rr-driver-review")),
+      );
+      await writeFile(join(dir, "host.mjs"), PASSING_HOST);
+      const args = ["--approach", "approach.json", "--host", "host.mjs"];
+      results.push(
+        await runDriver(dir, [...args, "--allow-host-dispatch", "--quiet-progress", ...extra]),
+      );
+    });
+  }
+  const detail = results.map((result) => result.stdout + result.stderr).join("\n");
+  assert.deepEqual(
+    results.map((result) => /status: (\w+)/.exec(result.stdout)?.[1]),
+    ["REQUIRES_REVIEW", "REQUIRES_REVIEW", "VERIFIED"],
+    detail,
+  );
+  assert.deepEqual(
+    results.map((result) => result.code),
+    [0, 1, 0],
+    detail,
+  );
+});
+
+test("FU-006: --require-verified is refused before a plan run dispatches", async () => {
+  await withSandbox(async (dir) => {
+    const { env, spawns } = await bypassSandbox(dir);
+    env.CSM_AGENT_SESSION_APPROVED = "1";
+    await writeFile(join(dir, "plan.json"), JSON.stringify(plan("run-rr-verified-plan")));
+    const result = await runDriver(dir, ["--plan", "plan.json", "--require-verified"], env);
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /--require-verified applies to --approach runs only/);
+    assert.equal(await spawns(), 0);
+  });
+});
+
+test("FU-009: a failed run prints the failure message, redacted and truncated", async () => {
+  // Built at run time so that no secret-shaped literal is committed.
+  const value = ["fake", "value", "9f3a"].join("-");
+  const message = `tests failed in the widget suite, password: ${value}\n${"x".repeat(2000)}`;
+  await withSandbox(async (dir) => {
+    await writeFile(
+      join(dir, "approach.json"),
+      JSON.stringify(scanApproach("run-rr-driver-message")),
+    );
+    await writeFile(
+      join(dir, "host.mjs"),
+      `export default () => ({ async invokeSiblingSkill() {
+  return { status: "failed", failure: { class: "child", code: "boom", message: ${JSON.stringify(message)} } };
+} });\n`,
+    );
+    const args = ["--approach", "approach.json", "--host", "host.mjs"];
+    const result = await runDriver(dir, [...args, "--allow-host-dispatch", "--quiet-progress"]);
+    assert.equal(result.code, 1);
+    const lines = result.stderr
+      .split("\n")
+      .filter((line) => line.includes("tests failed in the widget suite"));
+    assert.equal(lines.length, 1, result.stderr);
+    assert.match(lines[0], /^failure: .*password: \[REDACTED\] x+/);
+    assert.ok(lines[0].length < 600, `${lines[0].length} characters`);
+    assert.ok(!(result.stdout + result.stderr).includes(value), "the fake value is not printed");
+  });
+});
+
+test("FU-009: a failed plan run prints the failure message", async () => {
+  await withSandbox(async (dir) => {
+    const { env } = await bypassSandbox(dir);
+    env.CSM_AGENT_SESSION_APPROVED = "1";
+    await writeFile(join(dir, "plan.json"), JSON.stringify(plan("run-rr-plan-message")));
+    const result = await runDriver(dir, ["--plan", "plan.json"], { ...env, AGENT_MODE: "silent" });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /^failure: \S.*$/m);
+  });
+});
+
+const workerEvents = (count) =>
+  Array.from({ length: count }, (_, index) => ({
+    schema: "csm-orchestrate-telemetry-event/2",
+    eventId: `event-${index}`,
+    eventType: "worker.completed",
+    runId: "run-rr-table",
+    workerId: `worker-${index}`,
+  }));
+
+test("CO-4: the forced final render retries a failed telemetry read", async () => {
+  const printed = [];
+  const warned = [];
+  let calls = 0;
+  const render = driver.createWorkerTableRenderer({
+    getEvents: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("concurrent replacement");
+      return workerEvents(5);
+    },
+    print: (text) => printed.push(text),
+    warn: (text) => warned.push(text),
+  });
+  await render({ force: true });
+  assert.equal(printed.length, 1, warned.join("\n"));
+  assert.match(printed[0], /WORKERS\s+total=5\b/);
+  assert.deepEqual(warned, []);
+});
+
+test("CO-4: a forced final render that cannot read says the table may be incomplete", async () => {
+  const printed = [];
+  const warned = [];
+  let calls = 0;
+  const render = driver.createWorkerTableRenderer({
+    getEvents: async () => {
+      calls += 1;
+      throw new Error("unreadable");
+    },
+    print: (text) => printed.push(text),
+    warn: (text) => warned.push(text),
+  });
+  await render({ force: true });
+  assert.deepEqual(printed, []);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /worker table may be incomplete/);
+  assert.ok(calls > 1 && calls <= 10, `bounded retries: ${calls}`);
+});
+
+test("CO-4: the forced final render starts after a live render in flight", async () => {
+  const printed = [];
+  let finishSlowRead;
+  const slowRead = new Promise((resolve) => (finishSlowRead = resolve));
+  let calls = 0;
+  const render = driver.createWorkerTableRenderer({
+    getEvents: () => (++calls === 1 ? slowRead : Promise.resolve(workerEvents(5))),
+    print: (text) => printed.push(text),
+    warn: () => {},
+  });
+  const live = render();
+  const final = render({ force: true });
+  setTimeout(() => finishSlowRead(workerEvents(4)), 50);
+  await Promise.all([live, final]);
+  assert.match(printed.at(-1), /WORKERS\s+total=5\b/, printed.join("\n---\n"));
+});
+
+test("CO-9: the crash line is printed on one line, redacted and truncated", async () => {
+  // Built at run time so that no secret-shaped literal is committed.
+  const value = ["fake", "value", "c09"].join("-");
+  const word = ["pass", "word"].join("");
+  const message = `approvals broke, ${word}: ${value}\n${"x".repeat(150)}`;
+  await withSandbox(async (dir) => {
+    await writeFile(join(dir, "approach.json"), JSON.stringify(scanApproach("run-rr-crash-line")));
+    await writeFile(
+      join(dir, "host.mjs"),
+      "export default () => ({ async invokeSiblingSkill() {} });\n",
+    );
+    await writeFile(
+      join(dir, "approvals.mjs"),
+      `export default () => { throw new Error(${JSON.stringify(message)}); };\n`,
+    );
+    const args = [
+      "--approach",
+      "approach.json",
+      "--host",
+      "host.mjs",
+      "--approvals",
+      "approvals.mjs",
+    ];
+    const result = await runDriver(dir, [...args, "--allow-host-dispatch", "--quiet-progress"]);
+    assert.equal(result.code, 1, result.stdout + result.stderr);
+    const line = result.stderr.split("\n").find((entry) => entry.startsWith("crash: "));
+    assert.match(line ?? "", /approvals broke, .*\[REDACTED\] x+/, result.stdout + result.stderr);
+    assert.ok(!(result.stdout + result.stderr).includes(value), "the fake value is not printed");
+  });
 });
