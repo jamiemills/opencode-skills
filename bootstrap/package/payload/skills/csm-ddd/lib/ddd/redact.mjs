@@ -5,11 +5,14 @@ import { SECRET_TOKEN_FAMILIES, spanMatcher } from "./token-families.mjs";
 // A slash preceded by a path-segment character (or by an earlier redaction
 // marker) continues a relative path; it does not start an absolute one.
 const PATH_START_RE = /(?:[A-Za-z]:\\|(?<![\p{L}\p{N}/_.\-)\]+@%]|<redacted-[a-z]+>)\/(?!\/))/u;
-// Well-known absolute roots are redacted after any punctuation or non-ASCII
-// letter too ("-d @/home/..."). Apart from /Users, "./" and "../" stay relative.
-// A root name with nothing after it, glued to punctuation ("@/home"), is left as
-// is: it names only a system directory, and requiring the trailing slash keeps
-// import aliases such as "@/app" readable.
+// Well-known absolute roots are also redacted after punctuation other than "/"
+// and after non-ASCII letters ("-d @/home/..."). Apart from /Users, "./" and
+// "../" stay relative. ROOTED_PATH_RE needs a slash after the root name, so the
+// bare import alias "@/data" stays readable ("@/data/x" does not). PATH_START_RE
+// still redacts a bare "/home", unless its slash follows a letter, a digit, a
+// redaction marker or one of / _ . - ) ] + @ %: "@/home" is left as is, and
+// names only a system directory. ("@/app/x" is readable because "app" is not a
+// listed root.)
 const ROOTED_PATH_RE =
   /(?<![A-Za-z0-9/])(?:\/Users\/|(?<!(?<![\p{L}\p{N}_.-])\.{1,2})\/(?:home|root|private|tmp|var|etc|opt|usr|Volumes|mnt|srv|data|workspaces?|Library|Applications|System|nfs|builds|run|proc|nix)\/)/u;
 const ABSOLUTE_PATH_RE = new RegExp(
@@ -25,10 +28,27 @@ const FILE_URL_RE = /(?<![A-Za-z0-9+.-])file:\/+[^\s"'`,;)\]]+/giu;
 // name is valid.
 const UNC_PATH_RE =
   /(?:(?<![\p{L}\p{N}\\])|(?<=\\[nrt]))(?:\\{4}(?:\?|[\p{L}\p{N}_.$@-]+)\\{2}|\\{2}(?:\?|[\p{L}\p{N}_.$@-]+)\\)[\p{L}\p{N}_$?{%~-][^\s"'`,;)\]]*/gu;
-// Further UNC forms: forward slashes after the leading backslashes, more than one
-// level of escaping, and a share name that starts with punctuation. A path glued
-// to a letter or digit (x\\server\share) is not matched. This runs after the
-// other path rules, so that it cannot split a drive path they remove whole.
+// Further UNC forms: after the leading backslashes, a single forward slash
+// between host and share, or a share name that starts with punctuation; after
+// four or more (an even number, as escaping produces), also an even number of
+// backslashes between them. This runs after the other path rules, so that it
+// cannot split a drive path they remove whole.
+// Not matched as UNC paths, so left in clear wholly or in part:
+// - three, five or any other odd number of leading backslashes above one;
+// - two leading backslashes and two or more backslashes as the separator
+//   (\\srv\\share);
+// - four or more leading backslashes and an odd number as the separator;
+// - a separator of two or more characters that includes a forward slash;
+// - forward slashes in front (//srv/share): it reads like a URL without a
+//   scheme, or a comment;
+// - a share name starting with a space, quote, apostrophe, backtick, comma,
+//   semicolon, ")", "]", ":", "*", "<", ">" or "|";
+// - a host name holding anything but letters, digits and _ . $ @ - (a lone "?"
+//   is accepted), such as "+", "~", "%", a space, a bracketed IPv6 address or a
+//   separate combining mark;
+// - a path glued to a letter or digit in front, and a host with no share;
+// - whatever follows a space, quote, apostrophe, backtick, comma, semicolon,
+//   ")" or "]" inside a path: every path rule stops there.
 const UNC_VARIANT_RE =
   /(?:(?<![\p{L}\p{N}\\])|(?<=\\[nrt]))(?:(?:\\{2}){2,}(?:\?|[\p{L}\p{N}_.$@-]+)(?:(?:\\{2})+|\/)|\\{2}(?:\?|[\p{L}\p{N}_.$@-]+)[\\/])[^\s\\/"'`,;)\]:*<>|][^\s"'`,;)\]]*/gu;
 // The lookbehind allows one attempt per run of address characters, so a long run
@@ -38,14 +58,21 @@ const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z
 const ADJACENT_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/y;
 const SECRET_TOKEN_RE =
   /(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
+// An assignment to a secret-named variable, tried at a line start (see
+// redactAssignments). The lookahead finds the keyword once, so a long name stays
+// linear.
 const ASSIGN_SECRET_RE =
-  /^\s*(?:[A-Z0-9_]*?(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(.+)$/gm;
+  /\s*(?=[A-Z0-9_]*?(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY))[A-Z0-9_]+\s*=\s*(.+)$/my;
+const LINE_START_RE = /^/gm;
+const BLANK_RUN_RE = /\s*/y;
 const WEBHOOK_TOKEN_RE =
   /https?:\/\/hooks\.[^/\s]+\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9_-]{8,}/g;
 const PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+// "sk-" is matched alone here; redactPrefixedTokens reads what follows it.
 const PREFIXED_TOKEN_RE =
-  /(?<![A-Za-z0-9])(?:sk-(?=[A-Za-z0-9_-]*[A-Z0-9])[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|github_pat_[A-Za-z0-9_]{22,}|gh[pousr]_[A-Za-z0-9]{20,})/g;
+  /(?<![A-Za-z0-9])(?:(sk-)|glpat-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|github_pat_[A-Za-z0-9_]{22,}|gh[pousr]_[A-Za-z0-9]{20,})/g;
+const TOKEN_RUN_RE = /[A-Za-z0-9_-]*/y;
 const AUTHORIZATION_RE =
   /(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)[^\s"',;]+/gi;
 // Bare "Bearer x": require a digit or real length so prose is left alone.
@@ -77,6 +104,58 @@ function redactEmails(text) {
   }
 }
 
+// An "sk-" token needs 16 or more token characters with a capital or a digit
+// among them. When one "sk-" fails that, so does every later one in the same run,
+// so each run is read once.
+function redactPrefixedTokens(text) {
+  let out = "";
+  let end = 0;
+  let deadEnd = 0;
+  PREFIXED_TOKEN_RE.lastIndex = 0;
+  for (let match; (match = PREFIXED_TOKEN_RE.exec(text));) {
+    let stop = PREFIXED_TOKEN_RE.lastIndex;
+    if (match[1]) {
+      if (match.index < deadEnd) continue;
+      TOKEN_RUN_RE.lastIndex = stop;
+      const [run] = TOKEN_RUN_RE.exec(text);
+      stop += run.length;
+      if (run.length < 16 || !/[A-Z0-9]/.test(run)) {
+        deadEnd = stop;
+        continue;
+      }
+      PREFIXED_TOKEN_RE.lastIndex = stop;
+    }
+    out += `${text.slice(end, match.index)}<redacted-secret>`;
+    end = stop;
+  }
+  return out + text.slice(end);
+}
+
+// Every line start in one run of blank lines leads to the same attempt, so only
+// the first is tried: retrying each of them is quadratic.
+function redactAssignments(text) {
+  let out = "";
+  let end = 0;
+  let from = 0;
+  for (;;) {
+    LINE_START_RE.lastIndex = from;
+    const line = LINE_START_RE.exec(text);
+    if (!line) return out + text.slice(end);
+    ASSIGN_SECRET_RE.lastIndex = line.index;
+    const match = ASSIGN_SECRET_RE.exec(text);
+    if (match) {
+      const [whole, value] = match;
+      const kept = whole.slice(0, whole.indexOf(value));
+      out += `${text.slice(end, line.index)}${kept}<redacted-secret>`;
+      end = from = ASSIGN_SECRET_RE.lastIndex;
+    } else {
+      BLANK_RUN_RE.lastIndex = line.index;
+      BLANK_RUN_RE.exec(text);
+      from = BLANK_RUN_RE.lastIndex + 1;
+    }
+  }
+}
+
 export function redactText(text) {
   let out = String(text);
   // Secrets go first: path, email and handle rules would otherwise consume part
@@ -84,7 +163,7 @@ export function redactText(text) {
   out = out.replace(PRIVATE_KEY_BLOCK_RE, "<redacted-secret>");
   out = out.replace(AUTHORIZATION_RE, "$1<redacted-secret>");
   out = out.replace(BEARER_RE, "$1<redacted-secret>");
-  out = out.replace(PREFIXED_TOKEN_RE, "<redacted-secret>");
+  out = redactPrefixedTokens(out);
   out = out.replace(SECRET_TOKEN_RE, "<redacted-secret>");
   for (const { re } of SECRET_TOKEN_FAMILIES) {
     out = out.replace(spanMatcher(re), "<redacted-secret>");
@@ -97,11 +176,7 @@ export function redactText(text) {
   out = out.replace(UNC_VARIANT_RE, "<redacted-path>");
   out = redactEmails(out);
   out = out.replace(HANDLE_RE, "<redacted-identity>");
-  out = out.replace(
-    ASSIGN_SECRET_RE,
-    (_m, value) => `${_m.slice(0, _m.indexOf(value))}<redacted-secret>`,
-  );
-  return out;
+  return redactAssignments(out);
 }
 
 function boundedText(value, limits) {

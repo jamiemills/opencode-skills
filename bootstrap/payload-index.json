@@ -584,8 +584,8 @@
       },
       {
         "path": "payload/skills/csm-ddd/lib/ddd/redact.mjs",
-        "sha256": "742a733957da16dc4be1bedbe86915915d66c34cc8cab7f16ab75e9458802c0c",
-        "bytes": 7661,
+        "sha256": "f200bec00dec86ef247f8b1b142088e8e9044ee21aad59c621d0081de6defdc6",
+        "bytes": 10776,
         "mode": "0644"
       },
       {
