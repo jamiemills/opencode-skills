@@ -2378,8 +2378,8 @@
       },
       {
         "path": "payload/skills/csm-upload/scripts/upload.mjs",
-        "sha256": "a695c9d46783e1790e6cc72e9085d10a72e933fe34b229c530e9f4184b437a03",
-        "bytes": 32473,
+        "sha256": "23cccf710ba839b845dc3c334844c0774e108d7620825545ad577cdc65c35326",
+        "bytes": 33447,
         "mode": "0644"
       }
     ],
