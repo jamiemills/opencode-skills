@@ -1,0 +1,1508 @@
+{
+  "schema": "csm-lane-verification/1",
+  "planId": "repo-review-followups",
+  "note": "Results as the verifier agents wrote them. V1 to V8 checked a1f7f62; W checked dddcecc.",
+  "results": [
+    {
+      "verifier": "V1",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "FU-034",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 3/3. Targeted undo in the new code: making a plain key name suppress all later triggers: fails on the primaryKey input. Passes with source restored."
+        },
+        {
+          "id": "FU-035",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 6/6. Targeted undo in the new code: requiring space and token after Bearer and dropping the Basic trigger: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-036",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 3/3. Targeted undo in the new code: keeping the lines after the trigger line (fails, all 3 inputs); dropping the flag trigger (fails on the args list). Passes with source restored."
+        },
+        {
+          "id": "FU-037",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 2/4. Targeted undo in the new code: replacing one value only after the trigger: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-038",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 2/2. Targeted undo in the new code: using the last name trigger instead of the first: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-039",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 6/6. Targeted undo in the new code: separately removing value-before-name, the quote-comma separator, array marking, and header-object marking: each fails. Passes with source restored."
+        },
+        {
+          "id": "FU-040",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 2/3. Targeted undo in the new code: allowing one backslash before a quote: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-041",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 8/16. Targeted undo in the new code: adding a left boundary to names, flags and Bearer: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-042",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 2/2. Targeted undo in the new code: dropping the flag trigger, and separately keeping the lines after the trigger line: each fails. Passes with source restored."
+        },
+        {
+          "id": "FU-043",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 9/9. Targeted undo in the new code: separately removing the curl trigger, marking only the next non-dashed array element, dropping pwd inside names, requiring = after cookie: each fails. Passes with source restored."
+        },
+        {
+          "id": "FU-044",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 4/4. Targeted undo in the new code: requiring a name= first cookie pair: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-045",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 4/4. Targeted undo in the new code: removing the prose trigger: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-046",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 3/4. Targeted undo in the new code: keeping the lines after the trigger line: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-047",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Inputs written in clear on the old code: 1/2. Targeted undo in the new code: stopping the cut at a pipe: fails. Passes with source restored."
+        },
+        {
+          "id": "FU-048",
+          "task": "T015",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'the rest of that field is replaced' on docs/action-traces-and-cleanup.md prints 1. The named input of that sentence and the cookie-line input of the finding were probed: the rest of the field is replaced. tests/docs-consistency.test.mjs R5-T1 and redaction-example tests pass."
+        },
+        {
+          "id": "X-D-3",
+          "task": "T015",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. (3 of 4 X-D-3 tests, R2-T1, R4-T1; 'encoded to any depth' also passes there, as the record says in the V6a row.) Targeted undo: no userinfo cut move (X-D-3 userinfo, R2-T1, R4-T1 fail); only the first :// examined (R2-T1, R4-T1 fail); record fields blanked in a header-shaped entry (fails); no long backslash run in SPACE (depth test fails). Remaining limit true: unnamed shapes are written in clear (probed). Acceptance command rerun: 87 of 87, exit 0 (an earlier run at load about 100 had one growth-test failure on the 'curl ' unit)."
+        },
+        {
+          "id": "CO-20",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "With the whole pre-lane redactor (ea85f38) in place of scripts/lib/trace-log.mjs, the named test fails on an assertion. Putting back the old field-name regex in isSecretName: both CO-20 tests fail. Passes restored."
+        },
+        {
+          "id": "CO-30",
+          "task": "T015",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the JSON round trip before redact: all 9 R6 tests fail, including the named one. Passes restored."
+        },
+        {
+          "id": "CO-1 (T015 part)",
+          "task": "T015",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Old test held a fixed 5000 ms limit; none remains. Unbounding the rest-of-name repetition makes the growth test fail ('token-' 301 -> 4680 ms). Unmodified test passed 4 of 4 alone at load about 140, after one failure inside the three-file run."
+        },
+        {
+          "id": "signal: punctuation-only values",
+          "task": "T015",
+          "outcome": "signal",
+          "verdict": "proven",
+          "how": "Fails on the old redactor, and when a punctuation-only tail counts as no value. Passes restored."
+        },
+        {
+          "id": "signal: name-boundary inputs",
+          "task": "T015",
+          "outcome": "signal",
+          "verdict": "proven",
+          "how": "Fails on the old redactor, and when the lower-case name boundary is removed (tokenizer input is redacted). Passes restored."
+        },
+        {
+          "id": "FU-106",
+          "task": "T029",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the pre-lane scripts/lib/hook-shim.mjs: the FU-106 test fails on the normalized shim. Separately put the skip-advice line back in scripts/hooks/pre-commit: fails on the committed shim. Passes restored; scripts/hooks/test/hook-shim.test.mjs 5 of 5."
+        },
+        {
+          "id": "FU-108",
+          "task": "T029",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Put back node --check \"$f\" in .lefthook.yml: test (m) fails with 'node: bad option: -dash.mjs'. Passes restored; scripts/hooks/test/pre-commit.test.mjs 14 of 14."
+        },
+        {
+          "id": "signal: LEFTHOOK assertion",
+          "task": "T029",
+          "outcome": "signal",
+          "verdict": "proven",
+          "how": "Test (a) matches the shell comparison of LEFTHOOK with 0 and fails when that test is removed from the shim; the shim holds no literal 'LEFTHOOK=0' text."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "The 'make fmt-check lint regen-check check test' clause of both signals was not run, as the brief directs.",
+        "The CO-1 growth test failed once on the 'curl ' unit (9.7 -> 181.8 ms) in a three-file run at load about 100, then passed 4 of 4 alone and in a second three-file run.",
+        "For several FU items the new redactor closes an input by more than one mechanism, so removing one mechanism alone can leave the test passing; each has at least one targeted undo, and the whole-source revert, under which it fails."
+      ]
+    },
+    {
+      "verifier": "V2",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "FU-001",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the not-dispatched retry cursor write in csm-orchestrate/lib/index.mjs; tests/orchestrate-rr-core-resume.test.mjs FU-001 failed with durable-terminal-child; passes intact."
+        },
+        {
+          "id": "FU-002",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Test only. Made the gate in csm-orchestrate/lib/index.mjs admit a capability with attestation required; tests/orchestrate-g1-core-resume.test.mjs FU-002 failed; passes intact."
+        },
+        {
+          "id": "FU-003",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Changed stale-writer back to unhandled-exception in csm-orchestrate/lib/index.mjs; tests/orchestrate-rr-core-resume.test.mjs FU-003 failed on unhandled-exception; passes intact."
+        },
+        {
+          "id": "FU-004",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed earlierRun from the progress revision in csm-orchestrate/lib/index.mjs; tests/orchestrate-g1-core-resume.test.mjs FU-004 failed; passes intact."
+        },
+        {
+          "id": "X3-G202-2",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored Date.parse checks in csm-orchestrate/lib/index.mjs; tests/orchestrate-g1-core-resume.test.mjs X3-G202-2 had 5 failures (invalid-receipt TypeError throws); passes intact."
+        },
+        {
+          "id": "CO-13",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid each site in csm-orchestrate/lib/index.mjs separately (crash record, debug stack, marker cut, blocker message and code, two reconciliation events); each made a CO-13 test in tests/orchestrate-rr-core-resume.test.mjs fail with the value present; all pass intact."
+        },
+        {
+          "id": "CO-18",
+          "task": "T004",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid each site in csm-orchestrate/lib/index.mjs separately (redactFailure, telemetry loss, dynamic proposal, ambiguous review, both review artifact sites); each made the matching CO-18 test fail; all pass intact."
+        },
+        {
+          "id": "FU-005",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the under-lease re-check in scripts/run-orchestrator.mjs, bypass and approach paths separately; the matching FU-005 test in tests/orchestrate-agent-session-driver.test.mjs failed each time; passes intact."
+        },
+        {
+          "id": "FU-006",
+          "task": "T005",
+          "outcome": "opt-in",
+          "verdict": "proven",
+          "how": "Made --require-verified keep the default outcome set, then disabled the plan-run refusal, in scripts/run-orchestrator.mjs; each FU-006 test in tests/orchestrate-rr-driver-cli.test.mjs failed; passes intact. The sentence in docs/action-traces-and-cleanup.md matches the code."
+        },
+        {
+          "id": "FU-009",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the failure-message printing on the approach and plan paths, and the consoleLine mapping, in scripts/run-orchestrator.mjs; FU-009 tests in tests/orchestrate-rr-driver-cli.test.mjs failed; pass intact."
+        },
+        {
+          "id": "FU-109",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the password colon, token flag and api_key colon patterns from csm-orchestrate/lib/recovery.mjs one at a time; the matching FU-109 form test in tests/orchestrate-g1-runtime-decision.test.mjs failed; passes intact. Documentation consistency tests FU-109, R3-1 and G104 pass. The long prose lines of docs/dynamic-worker-runtime.md named by the finding are wrapped."
+        },
+        {
+          "id": "CO-4",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the retry, the warning and the render chain in scripts/run-orchestrator.mjs separately; the CO-4 tests in tests/orchestrate-rr-driver-cli.test.mjs failed each time; pass intact."
+        },
+        {
+          "id": "CO-9",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the api_key equals pattern and the credential flag pattern from csm-orchestrate/lib/recovery.mjs; CO-9 tests in tests/orchestrate-g1-runtime-decision.test.mjs failed. Removed consoleLine from the crash line in scripts/run-orchestrator.mjs; the crash line test in tests/orchestrate-rr-driver-cli.test.mjs failed. All pass intact."
+        },
+        {
+          "id": "CO-22",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored tests/orchestrate-rr-driver-cli.test.mjs to its state before 49eca9f: FU-009 and CO-9 crash line tests failed on current code; current tests pass. Removing the driver redaction and cut also fails the current FU-009 test."
+        },
+        {
+          "id": "CO-25",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed redactLine from consoleLine in scripts/run-orchestrator.mjs; the test \"CO-9: the driver's own console line...\" in tests/orchestrate-rr-driver-cli.test.mjs failed. As the record says, the CO-25 test alone still passes with that undone and fails only when CONSOLE_RULE in csm-orchestrate/lib/recovery.mjs is also emptied."
+        },
+        {
+          "id": "CO-27",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the first-rule replays in csm-orchestrate/lib/recovery.mjs (and separately returned the string rule to one pass); \"CO-27: nothing the old rule hid is written by the present one\" in tests/orchestrate-g1-runtime-decision.test.mjs failed; passes intact."
+        },
+        {
+          "id": "CO-27b",
+          "task": "T005",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Removed the later replays in csm-orchestrate/lib/recovery.mjs; \"CO-27b: nothing the old rule hid from the console or the wire is written\" in tests/orchestrate-g1-runtime-decision.test.mjs failed; passes intact. Remaining limit reproduced: a probe of 600,000 seeded strings, prefix plus run loop text printed on the console line, compared with 49eca9f, showed 17 cases with a value the older code hid."
+        },
+        {
+          "id": "CO-29",
+          "task": "T005",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed consoleLine from the --use-jev line, the reason line and the final error line in scripts/run-orchestrator.mjs separately; the matching CO-29 test in tests/orchestrate-rr-driver-cli.test.mjs failed; passes intact."
+        },
+        {
+          "id": "FU-007",
+          "task": "T006",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the non-string status line in lib/orchestration-store/index.mjs; FU-007 failed on all three store backends in tests/orchestration-store/atomic-ops.test.mjs; passes intact."
+        },
+        {
+          "id": "FU-008",
+          "task": "T006",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the cancelled failure code in csm-orchestrate/lib/csm-autoresearch-adapter.mjs; FU-008 in tests/orchestrate-autoresearch-adapter.test.mjs failed; passes intact."
+        },
+        {
+          "id": "CO-1",
+          "task": "T006",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Inspection: the only time limits in tests/orchestrate-autoresearch-adapter.test.mjs are 30000 ms; the timeout test uses a synthetic timed_out result. All 8 tests pass. The wider CO-1 remainder is in other tasks and was not checked here."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "The make lane command in each acceptance signal was not run, as the brief directs; only single test files were run.",
+        "The CO-25 named test on its own does not detect removal of the CO-25 change since 6a81545 (redundant layer); the item acceptance names the CO-9 console line test, which does detect it. The record states this."
+      ]
+    },
+    {
+      "verifier": "V3",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "F-12",
+          "task": "T018",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "git diff --exit-code ea85f38 on csm-scan/schemas/csm-norms.schema.json exits 0. The coverage and no-claim-records sentence in csm-scan/SKILL.md matches enrich.mjs (findingCoverage, scanCoverage) and pipeline/disclosure.mjs."
+        },
+        {
+          "id": "FU-050",
+          "task": "T018",
+          "outcome": "already fixed",
+          "verdict": "proven",
+          "how": "csm-scan/test/rr-g1-privacy-secrets.test.mjs test 'FU-050 ...' passes."
+        },
+        {
+          "id": "FU-051",
+          "task": "T018",
+          "outcome": "already fixed",
+          "verdict": "proven",
+          "how": "csm-scan/test/rr-g1-pipeline-paths.test.mjs test 'FU-051 ...' passes."
+        },
+        {
+          "id": "FU-064",
+          "task": "T018",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "In csm-scan/lib/scan/shared/privacy.mjs, removed in turn the header span, the lower-case name span and the _PWD alternative; the two 'FU-064 ... are redacted' tests in csm-scan/test/rr-g1-privacy-secrets.test.mjs failed with the fake value kept, and passed after restore. The third FU-064 test (linear growth) is a guard and was run only as a passing test against one later change."
+        },
+        {
+          "id": "FU-066",
+          "task": "T018",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep count of IGNORE_RULES_UNREAD in csm-scan/SKILL.md is 1. Probe scans with an oversized .gitignore below, above and at the scan root and an outward .gitignore symlink each recorded the reason; in the below case all 17 dimensions carried it with an incomplete search space."
+        },
+        {
+          "id": "FU-067",
+          "task": "T018",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Removing the image-suffix lookahead from EMAIL made both G2-01 tests in csm-scan/test/rr-g1-pipeline-paths.test.mjs fail; restored, they pass. Probe scan: a root-level @scope directory was omitted (omittedCount 1, UNREPRESENTABLE_PATH) while logo@2x.png was analysed; csm-scan/SKILL.md states the omission."
+        },
+        {
+          "id": "FU-068",
+          "task": "T018",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep count of 'public browser keys' is 1; a probe scan of a fake browser-configuration key of the Google shape reported the Google API Key family."
+        },
+        {
+          "id": "FU-069",
+          "task": "T018",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep count of 'see --password below' is 1; csm-scan/test/rr-g1-privacy-secrets.test.mjs test 'FU-069 ...' passes and the documentation example tests in tests/docs-consistency.test.mjs pass."
+        },
+        {
+          "id": "G2-01",
+          "task": "T018",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "EMAIL reverted to no lookahead: both G2-01 tests failed (retina path omitted). Removing only the end anchor of the image extension: failed on the further-domain case. Restored: pass. The test asserts other sensitive paths are still omitted."
+        },
+        {
+          "id": "X-F-2",
+          "task": "T018",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "In csm-scan/lib/scan/shared/privacy.mjs, undone one at a time: backslash continuation, closing quote or backtick, list-text span, array element handling, array check in assertArtifactRedacted. The matching 'X-F-2 ...' test in csm-scan/test/rr-g1-privacy-secrets.test.mjs failed each time and passed after restore. X3-ORCH-2 in tests/docs-consistency.test.mjs passes and asserts the new forms as gone; the listed clear forms are covered by the documentation example test."
+        },
+        {
+          "id": "X3-G205-2",
+          "task": "T018",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undone one at a time: added client names, continuation step, escaped-quote value, port-mapping exception. The matching 'X3-G205-2 ...' test in csm-scan/test/rr-g1-privacy-secrets.test.mjs failed each time and passed after restore."
+        },
+        {
+          "id": "CO-14",
+          "task": "T018",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the second (retina-like address) pass in redactOnce: the CO-14 test in csm-scan/test/rr-g1-pipeline-paths.test.mjs failed with the address kept; restored: pass."
+        },
+        {
+          "id": "CO-28",
+          "task": "T018",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Reverted each of the three patterns (token name, URL query, lower-case unquoted value) in turn: 'CO-28 redaction time grows in step' failed each time (about 30 times for four times the input); restored: pass. A timing probe of the shapes listed in the source comment agreed with the stated remaining growth."
+        },
+        {
+          "id": "FU-049",
+          "task": "T019",
+          "outcome": "already fixed",
+          "verdict": "proven",
+          "how": "csm-scan/test/rr-g1-pipeline-facts.test.mjs test 'FU-049 ...' passes."
+        },
+        {
+          "id": "FU-065",
+          "task": "T019",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Moved the Detection coverage print back before disclosure in pipeline/run.mjs: the FU-065 test failed on differing numbers; restored: pass."
+        },
+        {
+          "id": "FU-072",
+          "task": "T019",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep count of 'relative to the projected lists' is 1; parsers.mjs projectComponents caps components at 4096 and sets componentCount to the true total."
+        },
+        {
+          "id": "FU-073",
+          "task": "T019",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the unverified sentence from the git prose list in render/registry.mjs: 'both non-git sentences ...' in csm-scan/test/render-git.test.mjs failed; restored: pass."
+        },
+        {
+          "id": "X3-G205-1",
+          "task": "T019",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the final '.' from the rg:json argv: the real-runner test in rr-shared-command.test.mjs failed (ABORT_ERR, timeout) and T208 in expansion-command-core.test.mjs failed; restored: both pass."
+        },
+        {
+          "id": "CO-32",
+          "task": "T019",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Reverted the PATH filtering and the empty-PATH guard in shared/command.mjs: the named test in csm-scan/test/command-path.test.mjs failed (a repository file named rg ran); restored: all 7 tests in the file pass. The stated limit (absolute entry leading into the repository) is in csm-scan/SKILL.md."
+        },
+        {
+          "id": "CO-10",
+          "task": "T022",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "unquoted() made a no-op: the CO-10 test in csm-scan/test/rr-deploy-extractor.test.mjs failed (name kept its quotes); restored: pass."
+        },
+        {
+          "id": "CO-12",
+          "task": "T022",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Continuation indentation trimmed again: the CO-12 test in csm-scan/test/rr-deploy-extractor.test.mjs failed (wrong images); restored: pass."
+        },
+        {
+          "id": "FU-054",
+          "task": "T022",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old line-by-line or regex search in the Dockerfile path, the HCL path, and both: 'FU-054 unterminated heredocs are linear' failed each time on time growth; restored: pass."
+        },
+        {
+          "id": "FU-055",
+          "task": "T022",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid the namespace check in declaresTarget, and separately the stubTarget fallback: 'FU-055 a reference never binds across stated namespaces' failed each time with a cross-namespace edge; restored: pass."
+        },
+        {
+          "id": "FU-079",
+          "task": "T026",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed in turn the backtick alternative, YAML list pattern, login-less netrc pattern and empty-concatenation pattern in upload.mjs: the 'FU-079 ... are refused' test failed naming those shapes; restored: the whole of csm-upload/tests/upload.test.mjs passes (64 of 64), including near misses and linearity cases. upload.mjs was run only by that test file, with stubbed git and gh."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "The lane-level make commands in the task acceptance signals were not run, as the brief directs.",
+        "The clone was restored; git status --porcelain is empty."
+      ]
+    },
+    {
+      "verifier": "V4",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "X-XREQ1-1",
+          "task": "T020",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Undid in turn the envelope routing in csm-plan/lib/input-resolver.mjs and the scan->plan edge in lib/consumer-adapters/index.mjs; the named test in tests/consumer-replay-matrix.test.mjs failed (rejected, not resolved) and passed restored. Acceptance command files pass. Limit checked by probe: the default resolver rejects a written NORMS.json with ambiguous-legacy-digest."
+        },
+        {
+          "id": "FU-053",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid the command() pattern, the subcommand pattern and the attribute blanker together and singly in deep/api/extractor.mjs; each FU-053 test in csm-scan/test/rr-api-extractor.test.mjs failed on its growth or behaviour assertion and passed restored. The lost match for an attribute string holding '#[' is stated under the record's limits."
+        },
+        {
+          "id": "FU-059",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid the heredoc skip and, separately, the backtick info-string rule; csm-scan/test/rr-ops-workflows.test.mjs FU-059 test failed both times (hasUser true; 1 heading not 3) and passed restored."
+        },
+        {
+          "id": "FU-060",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid the await import() bindings and, separately, the spaced quoted key; FU-060 test in csm-scan/test/rr-api-extractor.test.mjs failed both times and passed restored."
+        },
+        {
+          "id": "FU-062",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old BUSL signature and removed the name check in documentation.mjs; FU-062 test failed (Apache-2.0) and passed restored."
+        },
+        {
+          "id": "FV-FV09-1",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Replaced isInsideSpan with spans.some; 'FV09 span lookup alone is not linear' failed on growth and passed restored."
+        },
+        {
+          "id": "FV-FV11-1",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Set isMultiStage from baseImages.length again; FV11 test in csm-scan/test/rr-ops-workflows.test.mjs failed and passed restored."
+        },
+        {
+          "id": "X3-G206-1",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the '[^']*' quoted key in operations.mjs; the named test failed (two false pins) and passed restored."
+        },
+        {
+          "id": "X3-G206-2",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Disabled the multi-line quoted-scalar skip; the named test failed (false pin) and passed restored. Extra probe of flow-mapping, quoted-key, anchored and commented forms gave no false pin."
+        },
+        {
+          "id": "CO-11",
+          "task": "T021",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored spread into push; CO-11 test failed with RangeError (stack overflow) and passed restored."
+        },
+        {
+          "id": "FU-074",
+          "task": "T025",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Undid the prose rule and, separately, the bracket separator in csm-browse/lib/security.mjs; the first FU-074 test failed with a leaked fake value both times and passed restored. Limit checked: short or digit-free prose values stay in clear."
+        },
+        {
+          "id": "FU-075",
+          "task": "T025",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the try/catch in collectors.mjs; FU-075 test failed with the thrown error and passed restored."
+        },
+        {
+          "id": "FU-076",
+          "task": "T025",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present in csm-browse/SKILL.md; NAVIGATION_START_GRACE_MS is 1000 in lib/cdp.mjs and the watch logic matches the sentence; navigation.test.mjs 5 of 5. Checked against code, not a real browser."
+        },
+        {
+          "id": "FU-077",
+          "task": "T025",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the escaped/encoded and quoted replacements, together and as two halves; FU-077 test failed with leaked fake values each time and passed restored."
+        },
+        {
+          "id": "FU-078",
+          "task": "T025",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Disabled the errors branch in sweep.mjs; both FU-078 cases failed (reported as swept) and passed restored."
+        },
+        {
+          "id": "X-H-2",
+          "task": "T025",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Restored the absolute-only condition in cookies.mjs; the static/relative/sticky test failed and passed restored. Limit checked by probe: a buttons-only popup in a marked fixed shell is still clicked in all four positions."
+        },
+        {
+          "id": "CO-1",
+          "task": "T025",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Recorder test waits 30000 ms by default (read at waitForFile); 'startRecorder launches the stubbed ffmpeg' passes. Not undone: the change is a test-only timeout."
+        },
+        {
+          "id": "CO-5",
+          "task": "T025",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed redactNestedPairs from the late chain; CO-5 test failed with a leaked fake value and passed restored."
+        },
+        {
+          "id": "CO-7",
+          "task": "T025",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed redactWrappedPairs; CO-7 quoted-key test failed and passed restored."
+        },
+        {
+          "id": "CO-26",
+          "task": "T025",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Undid the old-rules floor, the settle step, and both; the named CO-26 tests failed with written fake values and the file's CO-26 tests passed restored (22). The floor alone or settle alone leaves some named tests passing; with both undone all three named tests fail. Two stated remaining forms (basic password=, token: password:) and the postgres URL password were confirmed in clear by probe; other figures under Redaction and Cost were not re-measured."
+        },
+        {
+          "id": "CO-33",
+          "task": "T025",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Put back the 9045165 predecessors of sameValue, joinValues and withoutUnsettled; the deep-text test failed (no events.jsonl written), the cost test failed (5497 ms) and the deep withoutUnsettled test failed (stack overflow); all passed restored. Removing only the joinParsed fallback also fails the deep-text test. Probe: JSON text to depth 50000 did not throw or show the fake value."
+        },
+        {
+          "id": "X3-G201-1",
+          "task": "T028",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the artifactId rule from BINDING_CONTRACT; the named test failed and passed restored. The rule matches the code, and csm-orchestrate/SKILL.md and docs/dynamic-worker-runtime.md state it."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "Whole make targets in the task acceptance signals were not run (excluded by the brief); only the named and acceptance test files were run.",
+        "CO-33: the listed test 'CO-26 settled JSON texts with different keys are the marker' passes with the 9045165 change undone. It pins behaviour that the change did not alter; the other three listed tests fail.",
+        "T025 collectors, consent clicks, sweep and navigation were checked on mocks only, not a real browser or Docker."
+      ]
+    },
+    {
+      "verifier": "V5",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "CO-3",
+          "task": "T001",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Undid in .github/workflows/macos-portability.yml, one at a time: mask step deleted; moved below checkout; each of the 8 mask commands dropped; the step's if: dropped. node --test --test-name-pattern=CO-3 tests/ci-gates-policy.test.mjs failed with an assertion each time and passed restored. Stated limit (runner and machine name still show in 'Set up job') matches the workflow header comment; the live log was not checked (no network)."
+        },
+        {
+          "id": "FU-105",
+          "task": "T001",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Replaced AGENTS.md, then docs/worktree-hygiene.md, with its b887628 content: the D-13b test failed naming that file each time; passed restored."
+        },
+        {
+          "id": "X4-ORCH-1",
+          "task": "T001",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed shapeViolations from runnerViolations (and also restored the old line split): X3-ORCH-3 failed on 'flow-style job'; passed restored. Flow-style, odd-indent and escaped-key cases are in the refused table; the CO-23 workflow file test and the whole file pass (7/7)."
+        },
+        {
+          "id": "CO-23",
+          "task": "T001",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Made UNUSUAL_CHARACTER match nothing in tests/ci-gates-policy.test.mjs: CO-23 test failed (missing exception U+0085); same in tests/workflow-trigger-policy.test.mjs: X3-ORCH-3 failed on U+0085; both pass restored. The 'no workflow file holds' test passes with the check off, as the record says."
+        },
+        {
+          "id": "CO-2",
+          "task": "T002",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the stuck-holder short-circuit 'if (current?.identity === stuck.holder) throw error;' in lib/durable-json/index.mjs: the C-14 test failed with attempts per append 4,4,4,4,4,4,4,4; passed restored."
+        },
+        {
+          "id": "FU-019",
+          "task": "T002",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'None of them affects exclusion' prints 1; docs-consistency test passes (44/44). Sentence matches publishOwner, reclaimStaleLock and release code; a probe (planted claim, release, abandoned, foreign reclaim ticket and a dead reclaimer's ticket for the stale lock, then acquire and release) removed only the dead reclaimer's ticket."
+        },
+        {
+          "id": "FU-020",
+          "task": "T002",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "(a) inspectLock back to null on any lstat error: both 'lstat failure ... not treated as a vanished lock' tests failed (missing rejection). (b) removed the .catch on each of the two inspectLock calls in waitForLock, separately: 'failed identity read while waiting' failed with EIO instead of durable-locked. All pass restored."
+        },
+        {
+          "id": "FU-021",
+          "task": "T002",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'one small record per stuck path' prints 1. Comment matches waitForLock: the entry is deleted right after acquireLock succeeds, before the append runs, and set only when a wait hits the deadline."
+        },
+        {
+          "id": "FU-022",
+          "task": "T002",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "openContained back to checking reads only: the three forced-Linux swap tests failed (missing rejection; lock file in victim directory has content); 3/3 pass restored. The comment's limits (empty file possible, rename/link path-based) agree with the code."
+        },
+        {
+          "id": "FU-010",
+          "task": "T007",
+          "outcome": "partly fixed",
+          "verdict": "gap",
+          "how": "Pre-lane env-scrub.mjs, old pass list, no benign exclusion, anchored password start and a single quadratic password regex each make a FU-010 test fail; restored all pass. The stated limit (password of up to five digits then /, ?, # is kept) is true by probe. But anchoring URL_USERINFO again (userinfo without a password after leading text) leaves every test that references scrubChildEnv passing."
+        },
+        {
+          "id": "FU-011",
+          "task": "T007",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed killGroup from finish() and restored the old drain-timer kill in thin-worker-adapter.mjs: FU-011 test failed ('the worker and its child are dead'); passed restored."
+        },
+        {
+          "id": "FU-012",
+          "task": "T007",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Made waitForSessionOutput in scripts/lib/agent-session-executor.mjs treat a non-zero exit as failure even with complete output: FU-012 test failed (failed instead of completed); passed restored. The runtime document sentence ('accepted even when the agent CLI then exits non-zero') agrees with waitForSessionOutput."
+        },
+        {
+          "id": "FU-014",
+          "task": "T007",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Moved the new-attempt reset in worker-state.mjs advance() back below the heartbeat/progress return: FU-014 test failed ('failed' !== 'queued'); passed restored."
+        },
+        {
+          "id": "FU-013",
+          "task": "T008",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Put back '!== undefined' in createVerifiedSandboxRuntime: FU-013 test failed (null refused); passed restored. Runtime document sentence on null publishOutput matches the code."
+        },
+        {
+          "id": "FU-018",
+          "task": "T008",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the statusCode 101 refusal in createHttpForward: FU-018 test failed (missing rejection); passed restored."
+        },
+        {
+          "id": "B-17",
+          "task": "T008",
+          "outcome": "opt-in",
+          "verdict": "proven",
+          "how": "Publisher returning no refs, exclusive:false, no output cleanup, no childRunId shape check, and a stub publisher each made the matching B-17 test fail; all pass restored. Without a publisher the run ends no-artifacts (characterisation test passes), so there is no default publisher. Runtime document bullet and the driver's header Usage block name the publisher."
+        },
+        {
+          "id": "CO-31",
+          "task": "T008",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Reverse-applied the egress-network.mjs part of fed5e57: the three tests (ulogd wait, never starts, reader exits) failed; pass restored (3 Docker tests in the file skipped here). Fake Docker only; the CI runs in the record were not checked (no network). The remaining window after return is stated in the function comment and in the record's limits."
+        },
+        {
+          "id": "J-06 (related limit)",
+          "task": "T009",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old fallback order (report.required ?? report.isolation ?? declared) in skill-executor-preflight.mjs: the J-06 (related limit) test failed on the bare weaker report; passed restored. Runtime document sentence matches the code."
+        },
+        {
+          "id": "FU-015",
+          "task": "T009",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "In docker-worker-provider.mjs: control removed, control always true, '=' form only, seccomp only, and anchored URL_USERINFO_RE each made a FU-015 test fail; pass restored. Real containers not used (inspect fixtures)."
+        },
+        {
+          "id": "CO-6",
+          "task": "T009",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Required a non-empty user name again in URL_USERINFO_RE: both CO-6 tests failed; passed restored. Whole attestation test file 16/16."
+        }
+      ],
+      "gaps": [
+        {
+          "id": "FU-010",
+          "detail": "The unanchoring of URL_USERINFO in csm-orchestrate/lib/env-scrub.mjs has no regression test. With the pattern anchored to the start of the value again, all five test files that reference scrubChildEnv pass (including 'FU-010: URL userinfo is scrubbed anywhere in a value' and docs-consistency), while a probe shows '--registry=https://opaque-value@h.example/' under a neutral name is then passed to the child. The test's only case for this is named TOKEN_AFTER_TEXT, which the name pattern drops by itself (PASSWORD_AFTER_TEXT likewise). The code is correct at a1f7f62; the proof is what is missing. A neutral key name in the test would close it."
+        }
+      ],
+      "notes": [
+        "Item CO-31: record label 'fixed' while the record's own limits say a drop in the first moments after provisionDropLogging returns can still be missed; disclosed, so not counted as a gap.",
+        "Item B-17: the printed usage line of scripts/run-orchestrator.mjs does not name createSandboxOutputPublisher; the header Usage comment does."
+      ]
+    },
+    {
+      "verifier": "V6",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "FU-093",
+          "task": "T010",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the unreadablePlan veto in csm-build/lib/state.mjs; node --test --test-name-pattern=FU-093: tests/enforcement-rr-build-guards.test.mjs failed (Missing expected exception for an array plan); restored, passed."
+        },
+        {
+          "id": "FU-094",
+          "task": "T010",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "In csm-review/lib/loop-closure.mjs undid the whole change and then each of its three parts alone (readability guard, findings=malformed reason, finding?.id); tests/enforcement-rr-review-closure.test.mjs FU-094 failed every time (code 0 instead of 2, true instead of false, missing reason, TypeError on null); restored, passed."
+        },
+        {
+          "id": "FU-096",
+          "task": "T010",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old --plan message in csm-build/lib/loop-guard.mjs; tests/enforcement-rr-build-guards.test.mjs FU-096 failed on the CLI stderr text; restored, passed."
+        },
+        {
+          "id": "CO-17",
+          "task": "T010",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Made the evidence path in tests/enforcement-acceptance.test.mjs default to the tracked acceptance.json; tests/enforcement-acceptance-cleanup.test.mjs CO-17 failed (tracked file bytes differ), both alone and in the whole file; restored, passed; git status clean afterwards."
+        },
+        {
+          "id": "FU-092",
+          "task": "T011",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "In csm-plan/lib/plan.mjs, one at a time: removed the completion rule, the receipt tasksDigest comparison, the digest field, the absent-digest allowance, the spikeCandidate exclusion, the cutoff, and the writer's early open-work check. Each made a test in tests/enforcement-rr-plan-guards.test.mjs fail on behaviour (the last one E-05b); all passed restored. Whole file 19/19."
+        },
+        {
+          "id": "FU-097",
+          "task": "T012",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the Number.isFinite fallback in scripts/opencode-plugin/csm-continue-core.mjs; csm-continue-core.test.mjs FU-097 failed (continue for a string count); restored, passed."
+        },
+        {
+          "id": "FU-099",
+          "task": "T012",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the unknown-revision return in csm-continue-core.mjs; csm-continue-cli.test.mjs FU-099 failed; restored, passed."
+        },
+        {
+          "id": "FU-101",
+          "task": "T012",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Changed the failure labels after revision is computed back to VERDICT_SCHEMA in scripts/verify-completion.mjs; tests/verify-completion.test.mjs FU-101 failed (/1 instead of /2); restored, passed. The disclosed limit (no plan: a /2 verdict is labelled /1) reproduced by a direct call."
+        },
+        {
+          "id": "FU-102",
+          "task": "T012",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored 'for (const task of plan.tasks ?? [])' in scripts/check-plan-signals.mjs; tests/check-suite.test.mjs FU-102 failed (TypeError: 5 is not iterable, the reported fault); restored, passed."
+        },
+        {
+          "id": "CO-15",
+          "task": "T012",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the unconditional 'task ${iss.taskId}' text in scripts/check-suite.mjs; check-suite.test.mjs CO-15 failed ('task undefined'); restored, passed."
+        },
+        {
+          "id": "CO-16",
+          "task": "T012",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored 'spent.continues + 1' in scripts/opencode-plugin/csm-continue.js; csm-continue-cli.test.mjs CO-16 failed (stored count null); restored, passed."
+        },
+        {
+          "id": "FU-026",
+          "task": "T013",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c of the acceptance phrase in docs/worktree-hygiene.md gives 1. Read against restoreReconcileStash, and ran the real merge --reconcile in a scratch repository with a git wrapper that edits the stashed file just before 'stash apply': a staged late edit was lost by the conflict reset (as the sentence says); an unstaged one was detected and left untouched (matches 'not always noticed')."
+        },
+        {
+          "id": "FU-027",
+          "task": "T013",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Compared with \"main\" again instead of base in scripts/wt-session.mjs; both FU-027 tests in tests/wt-session.test.mjs failed (missed refusal; false S6 refusal); restored, passed."
+        },
+        {
+          "id": "FU-028",
+          "task": "T013",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Removed keepIgnored: true from sweepStaleResources; tests/wt-session-cleanup.test.mjs FU-028 failed (ignored file gone); restored, passed. Stated limit reproduced: a merged lane with no ignored files, with a running process in it, was removed by the next create."
+        },
+        {
+          "id": "FU-029",
+          "task": "T013",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid separately the missing-value refusal, the exit code for an unknown --remove-kept path, and the move of the namedKept.delete line; the FU-029 tests failed each time; restored, passed."
+        },
+        {
+          "id": "FV-FV01-1",
+          "task": "T013",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old 'main checkout' conditions in cleanup and removeWorktree, and in removeWorktree alone; the FV-FV01-1 test failed both times on the reason text; restored, passed."
+        },
+        {
+          "id": "FU-030",
+          "task": "T014",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "The acceptance grep prints 2; node scripts/regen.mjs --check exits 0. Read both comments against lib/durable-json isTrustedSystemSymlink, canonicalOutputRoot, listSources and check-suite mappedSources: they hold for a git checkout."
+        },
+        {
+          "id": "FU-031",
+          "task": "T014",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Made gitEnv() in tests/regen.test.mjs keep the GIT_* variables; node --test --test-name-pattern=FU-031: failed (decoy index changed); restored, passed. Whole file 4/4."
+        },
+        {
+          "id": "FU-032",
+          "task": "T014",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep prints one line; node --test tests/integration/pack-hermetic.test.mjs passed. run() sets timeout 300000 per child and the J-11 test runs two nested suites, as the comment says. The 167 s figure is a past measurement and was not reproduced."
+        },
+        {
+          "id": "FU-033",
+          "task": "T014",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Mutated procStartTime in scripts/lib/temp-registry.mjs three ways (index 18, split without skipping the command name, indexOf instead of lastIndexOf); tests/temp-registry.test.mjs FU-033 failed each time; restored, passed. processStart calls it on Linux (read, not run on Linux)."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "Every named test passed unchanged first. tests/check-suite.test.mjs was run only for FU-102 and CO-15: a whole-file run exceeded 900 s on the shared machine.",
+        "Outside the items: the comment above restoreReconcileStash in scripts/wt-session.mjs ('nothing is touched' if files changed again; a conflicting apply 'started from clean stashed paths') is false for an edit staged between the check and the apply, as the probe shows. The execution record already lists this as not corrected.",
+        "FU-030 caveat, not counted as a gap: without a .git directory check-suite mappedSources walks the files, so the two source sets differ there; the plan says this difference is intended.",
+        "Clone left clean."
+      ]
+    },
+    {
+      "verifier": "V7",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "FU-023",
+          "task": "T016",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old target selection in lib/rollout/rollback.mjs (replaced version, else last registered known-good). node --test --test-name-pattern=FU-023 tests/rollout/rollback.test.mjs: the most-recently-active test failed on the wrong version id; restored: 2/2 pass. tests/rollout/*.test.mjs 61/61."
+        },
+        {
+          "id": "FU-025",
+          "task": "T016",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'not a hostile producer' lib/publication/index.mjs = 1; tests/publication-protocol.test.mjs passes. Probe: a csm-anything/1 object naming a .md file is accepted, without the schema it is rejected; the sentence matches the code."
+        },
+        {
+          "id": "FU-091",
+          "task": "T016",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'never emit artifact.verified' = 1; tests/research-json-contract.test.mjs passes. Envelope event types come only from journalEventType, which returns run.completed, run.failed or run.started; no other producer of the three artifact events in the library."
+        },
+        {
+          "id": "CO-19",
+          "task": "T016",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Replaced the missing-methods check with a fence-only check. The CO-19 test failed (missing expected exception); restored: pass. Listed methods equal the versionRegistry calls in rollback.mjs."
+        },
+        {
+          "id": "FU-085",
+          "task": "T017",
+          "outcome": "opt-in",
+          "verdict": "proven",
+          "how": "Disabled the hashContent branch in population/index.mjs: FU-085 test failed (missing expected rejection); restored: pass. SKILL.md sentence present and matches promote()."
+        },
+        {
+          "id": "FU-086",
+          "task": "T017",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the malformed-changedBytes line in optimizer/index.mjs: FU-086 test failed on trial statuses; restored: pass."
+        },
+        {
+          "id": "FU-087",
+          "task": "T017",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Checked only the raw form again: FU-087 test failed for a/../../policy; restored: pass."
+        },
+        {
+          "id": "CO-8",
+          "task": "T017",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the parent-of check: CO-8 test failed (missing expected exception for 'policy'); restored: pass."
+        },
+        {
+          "id": "FU-088",
+          "task": "T017",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'glued to a word' = 1; llm-adapter test passes and its I-32 case holds both mark lists (all 32 ASCII punctuation marks: 10 left, 22 redacted), which matches the comment."
+        },
+        {
+          "id": "FU-089",
+          "task": "T017",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Undid each part: spent seeded with 0 (time-budget and thrown-trial tests failed), removed the non-numeric incumbent throw (redacted-incumbent test failed), dropped spentMs from the threw record (thrown-trial test failed); all pass restored. Temporary probe confirmed both stated limits: a slow baseline does not use the budget, and a trial cut off after its validation record is evaluated again."
+        },
+        {
+          "id": "FU-080",
+          "task": "T027",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Always added the sibling candidate in synthesize.mjs: FU-080 test failed; restored: pass (covers with and without __init__.py)."
+        },
+        {
+          "id": "FU-081",
+          "task": "T027",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'names only a system directory' = 1. Probed every listed root and every printable ASCII mark before a bare /home: unchanged set is exactly letters, digits, redaction marker and / _ . - ) ] + @ %; bare aliases readable, alias/x redacted."
+        },
+        {
+          "id": "FU-082",
+          "task": "T027",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the EMAIL_RE lookbehind (linearity test failed: 100000 letters took 5.7 s) and separately the adjacent-address try (adjacent test failed, text left); both pass restored."
+        },
+        {
+          "id": "FU-083",
+          "task": "T027",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c 'including some escaped newlines and regex source' = 1. Probe: two-backslash x backslash y, escaped-newline and regex-source shapes are redacted as stated."
+        },
+        {
+          "id": "X-Ib-1",
+          "task": "T027",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Removed the UNC_VARIANT_RE replacement: X-Ib-1 forms test failed with a UNC path in clear; restored: all pass, including the linearity test. Probed every example in the comment's left-in-clear list: each is left wholly or in part; the glued-path sentence is present."
+        },
+        {
+          "id": "CO-24",
+          "task": "T027",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Retried every line start in redactAssignments: CO-24 blank-line test failed (ratio 15.8 for 4x input); restored: pass."
+        },
+        {
+          "id": "FU-104",
+          "task": "T030",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Stopped reading the declared schema of non-top-level files: the FU-104 test failed; restored: pass. Staged a temporary patch-*.mjs (removed after): 'D-20c: no codemod is committed' failed. Both test files 16/16; validate-corpus-v2 exits 0 (104 records). Duplicate-key file is passed over, as the header says."
+        },
+        {
+          "id": "FV-FV12-1",
+          "task": "T032",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the scoreOutput branch in trusted-local.mjs: both FV-FV12-1 tests failed; restored: pass."
+        },
+        {
+          "id": "I-19",
+          "task": "T032",
+          "outcome": "opt-in",
+          "verdict": "proven",
+          "how": "Removed the metricsSource label (two label tests failed) and, one at a time, the requireScorer throw in generated, in trusted-local and the docker forwarding (requireScorer test failed each time); all pass restored. SKILL.md statements match; a labelled response passes validateResponse."
+        },
+        {
+          "id": "FU-084",
+          "task": "T032",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed docker-provider.test.mjs from the required generated-sandbox gate: FU-084 test failed; restored: pass. Real Docker run and the cited CI run not checked (not permitted)."
+        },
+        {
+          "id": "FU-090",
+          "task": "T032",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "runtime.test.mjs holds no 'timeoutMs: 1000'. Removed the abort listener: the limits test failed (timed_out instead of blocked); restored: pass."
+        },
+        {
+          "id": "CO-1",
+          "task": "T032",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "Descendant not writing its pid: detached-pipe test failed on the pid assertion. Hard deadline removed: failed, returned after 60 s. Group kill replaced by child kill: cleanup test failed. Marker 4000 ms, wait 4500 ms, shadow sleep 250 ms present. The four acceptance files 32/32; the recorder test named in the row passes. The named trace-log linear-time test failed once in my run while the load average was above 150, then passed three times run alone (their fixes belong to other tasks)."
+        },
+        {
+          "id": "FU-085 (document part)",
+          "task": "T032",
+          "outcome": "opt-in",
+          "verdict": "proven",
+          "how": "SKILL.md sentence present and agrees with promote() (see FU-085 under T017)."
+        },
+        {
+          "id": "FU-089 (document part)",
+          "task": "T032",
+          "outcome": "partly fixed",
+          "verdict": "proven",
+          "how": "SKILL.md sentences present; checked against optimizer/index.mjs and the probe under FU-089."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "The make targets in each acceptance signal were not run, as the brief says; named test files were run singly.",
+        "CO-34's comment part in csm-ddd/lib/ddd/redact.mjs (listed under T033) was seen to agree with the probe results under X-Ib-1.",
+        "tests/docs-consistency.test.mjs passed together with the providers and gate-wiring files (66/66).",
+        "Temporary probes and two staged temporary files were removed; the clone is clean.",
+        "Load-sensitive: 'redaction time grows linearly on long hostile strings' (tests/trace-log.test.mjs, named in the CO-1 row, fix owned by T015) failed once at a load average above 150 and passed 3 of 3 reruns alone at a similar load."
+      ]
+    },
+    {
+      "verifier": "V8",
+      "commit": "a1f7f62",
+      "complete": true,
+      "items": [
+        {
+          "id": "FU-056",
+          "task": "T023",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid separately the config indentation pattern, the security.mjs bandit pattern, the gitleaks array extraction, and in architecture.mjs splitPythonLine, splitNames, stripComment, the non-multiline import patterns and the shell pattern; 'FU-056 blank runs and unclosed quotes are linear' failed each time (child killed or growth ratio over 10) and passed restored. Probe: 200k blank lines, spaces, newline runs and quote escapes over 12 languages in the conventions, architecture, config and security scans finished in under 2 s."
+        },
+        {
+          "id": "FU-063",
+          "task": "T023",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the word 'sampled' in conventions.mjs; the FU-063 test failed on the returned string, passed restored."
+        },
+        {
+          "id": "FU-071",
+          "task": "T023",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Resolved crate:: against the declared crate root again in architecture.mjs: the FU-071 test failed; removed the isModule(bin) guard: the library-module test failed; both passed restored."
+        },
+        {
+          "id": "FU-052",
+          "task": "T024",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed the vendorAdd return, and separately disabled the continuation-column branch in data/extractor.mjs; 'FU-052 ALTER TABLE ADD forms' failed each time, passed restored. Probe reproduced all eight runs of the stated limit in the record."
+        },
+        {
+          "id": "FU-057",
+          "task": "T024",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep prints the comment line. Probe: m?() , m?<T>() and m?() with a body each count one ternary; a?: counts none."
+        },
+        {
+          "id": "FU-058",
+          "task": "T024",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep prints the comment line. Probe: docs/notice.md, docs/copyright.md and LICENSE.pl are not classified as licences; notice.md at the root is."
+        },
+        {
+          "id": "FU-061",
+          "task": "T024",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep prints the comment line. Probe: <any>{ f: () => ... } after a label or after a > comparison reports no callback; after = it reports one."
+        },
+        {
+          "id": "FU-070",
+          "task": "T024",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Undid separately the block-scalar lifting, the backslash-newline removal and the heredoc cut in practices/model.mjs; the FU-070 test failed each time, passed restored."
+        },
+        {
+          "id": "X-G2a-2",
+          "task": "T024",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the old namedHeader in tokenizer.mjs; 'X-G2a-2 generator functions keep their names' failed, passed restored."
+        },
+        {
+          "id": "X-Ba-1",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. Read against agent-session-executor.mjs: the watchdog only signals the child's process group, so the sentence holds."
+        },
+        {
+          "id": "FU-016",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present. Probe: two ledger instances appending to one file; the next createEgressLedger refused with 'existing egress chain failed verification'."
+        },
+        {
+          "id": "FU-017",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present (wrapped over two lines). Code: forwardTimeoutMs has no default and the listener records only after the forward settles, times out or is aborted; no row is written before."
+        },
+        {
+          "id": "FU-006",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; the two FU-006 tests in orchestrate-rr-driver-cli.test.mjs pass."
+        },
+        {
+          "id": "FU-109",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present in the three documents; docs-consistency.test.mjs (44 pass) runs every listed example, including FU-109; consoleLine matches the flattening and 500-character statement."
+        },
+        {
+          "id": "FU-010",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence compared with env-scrub.mjs line by line: the three drop conditions and BENIGN_ENV_NAMES match; examples run by R3-1."
+        },
+        {
+          "id": "FU-011",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; thin-worker-adapter finish() kills the process group on every outcome."
+        },
+        {
+          "id": "FU-012",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; test 'FU-012: a complete child output followed by exit code 5 is completed' passes."
+        },
+        {
+          "id": "FU-013",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; runtime refuses a non-null non-function publishOutput with verified-sandbox-config and maps null or absent to none (code)."
+        },
+        {
+          "id": "B-17",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present in the runtime document and the driver header. Probe: a second publish for the same child run was refused with EEXIST and the first output was unchanged."
+        },
+        {
+          "id": "J-06 (related limit)",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence compared with skill-executor-preflight.mjs: required is taken from the report only when set, else the declared tier."
+        },
+        {
+          "id": "FU-015",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence compared with docker-worker-provider.mjs UNCONFINED_RE applied to HostConfig.SecurityOpt only. No live Docker."
+        },
+        {
+          "id": "FU-028",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; FU-028 test passes. Probe in a throwaway repository: nuke removed a merged lane holding an ignored file."
+        },
+        {
+          "id": "FU-029",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; both FU-029 tests pass."
+        },
+        {
+          "id": "X-D-3",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; R3-1 symbol and example tests and G104 pass."
+        },
+        {
+          "id": "FU-048",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present; the written-output tests (R5-T1, R3-1) pass."
+        },
+        {
+          "id": "X3-G201-1",
+          "task": "T033",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence matches translateEvidence in csm-browse-adapter.mjs; the adapter test passes."
+        },
+        {
+          "id": "CO-34",
+          "task": "T033",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored the five non-test files of e0bca79 to its parent: 'CO-27c: the redaction examples hold for drawn values' and 'R3-1: every symbol a redaction passage names exists' failed, passed restored. Passing [] for environment secrets in the run loop failed the added run-loop test."
+        },
+        {
+          "id": "E-04, E-19",
+          "task": "T034",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. No journal hash chain (no previous-digest field in csm-plan or csm-build libraries or schemas); receipts are digests computed by the caller."
+        },
+        {
+          "id": "FU-095",
+          "task": "T034",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. Probe: a /2 state with events after COMPLETE and a broken chain validates when dated 2026-09-01 and is refused with chain, terminal and transition errors when dated 2026-10-02."
+        },
+        {
+          "id": "FU-098",
+          "task": "T034",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. Probe of evaluateCompletionEvidence: a receipt for one of two quoted commands is accepted; one half of a chained command is refused, the whole chain accepted."
+        },
+        {
+          "id": "FU-100",
+          "task": "T034",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. Probe: subshell, variable program, unlisted program beside a listed one, quoted-space assignment, quoted name and stuck punctuation refused; ./, scripts/, bin/, .sh, .bash and '! NAME=1 grep' accepted."
+        },
+        {
+          "id": "FU-103",
+          "task": "T034",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. Probe: validateBddPackage refuses an uncovered criterion; code adds an error for a scenario without a test design, and resolveBddInput in csm-build rejects on those errors."
+        },
+        {
+          "id": "FU-092",
+          "task": "T034",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "Sentence present. completionErrors in plan.mjs matches it (unreadable date is not exempt); the four FU-092 tests in enforcement-rr-plan-guards.test.mjs pass."
+        },
+        {
+          "id": "FU-107",
+          "task": "T036",
+          "outcome": "accepted and documented",
+          "verdict": "proven",
+          "how": "grep -c prints 1. Probe in a throwaway repository with lefthook 2.1.10 and the repository's unstaged-guard job: a partly staged file was not blocked, a gate job saw only the staged content, the commit held it and the unstaged line stayed in the working tree."
+        },
+        {
+          "id": "X-A-4, X-XREQ2-2",
+          "task": "T036",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Restored docs/config-inventory.md to the parent of fa1511d: 'inventory cites no line numbers' and 'every repository path cited by the inventory exists' failed (also the env-name, no-code-name and edge tests); passed restored (10 of 10). An appended citation of a missing path also failed the path test."
+        },
+        {
+          "id": "CO-21",
+          "task": "T036",
+          "outcome": "fixed",
+          "verdict": "proven",
+          "how": "Removed only the scan->plan entry from the consumer-edge passage: 'the consumer-edge passage lists exactly the registered edges' failed, passed restored."
+        }
+      ],
+      "gaps": [],
+      "notes": [
+        "FU-056: the growth assertion for the gitleaks array case has a narrow margin (large/small about 14-15 against a limit of 10). The same undo passed once in three runs in an earlier form, so that one sub-case can pass with its change undone under load; the other sub-cases fail clearly."
+      ]
+    },
+    {
+      "verifier": "W",
+      "commit": "dddcecc",
+      "complete": true,
+      "verdict": "gaps",
+      "checks": [
+        {
+          "n": 1,
+          "what": "Coverage of every plan item",
+          "result": "V1..V8 are complete and hold 174 item ids. Every item in findings, itemAcceptance and signals has a verdict there, except X3-ORCH-2 (named in T018's signal), FU-024 and FU-110. Checked here: X3-ORCH-2 passes, and fails on an assertion when the list-form password rule is removed; FU-024 passes, and fails on an assertion when the orphan rule for an unpaired output is removed. FU-110 is a CI result and was not checked. The verdict on FU-010/T007 in V5 was a gap; its repair is check 2."
+        },
+        {
+          "n": 2,
+          "what": "FU-010 repair",
+          "result": "holds: anchoring URL_USERINFO, anchoring URL_PASSWORD_START, and dropping either check or the port exemption each fail the test 'FU-010: URL userinfo is scrubbed anywhere in a value' on an assertion that names the leaked key; passes restored. The two PASS-name undos fail their test too."
+        },
+        {
+          "n": 3,
+          "what": "Lane results challenged",
+          "result": "43 further items, spread over all eight files, were reproduced by undoing the source change: FU-043 FU-045 CO-30 X-D-3 FU-108 FU-003 CO-13 CO-18 FU-109 CO-29 FU-008 CO-34 CO-32 FU-055 CO-10 FU-079 FU-062 X-XREQ1-1 FU-075 X-H-2 FU-078 FU-020 FU-015 J-06 FU-018 CO-3 FU-012 FU-011 FU-093 FU-092 FU-097 FU-028 FU-101 FU-087 FU-023 I-19 X-Ib-1 FU-104 CO-19 FU-089 FU-071 X-G2a-2 FU-070; also B-17 and the line-citation test of X-A-4. Each named test failed on an assertion when undone and passed restored. For FU-012, a first undo did not make the test fail because it touched only the branch for a missing output; the undo that rejects a non-zero exit after a complete output did. Vacuous-case hunt: the redaction tests of csm-browse and csm-scan were run assertion by assertion against ea85f38. Some single inputs pass on the old code (6 of 34 leak assertions in FU-077, 2 of 27 in CO-5), but in every test tied to a changed form other inputs fail there. The X-F-2 token-family and plain command-line tests pass wholly on the old code; they guard earlier behaviour, and the four X-F-2 tests for the new forms do fail on it. No test was found that passes for the wrong reason as FU-010 did."
+        },
+        {
+          "n": 4,
+          "what": "Regressions in changed source, ea85f38 to dddcecc",
+          "result": "None found. Changed source was read, some of it quickly. Old and new code were compared on generated input: the trace, wire, csm-ddd, csm-browse and trace-log redactors showed nothing the old code hid (at least 12,000 inputs a seed, four seeds; 6,000 a seed for the trace log); csm-scan artifact redaction, 150,000 aimed inputs, showed nothing newly and hid 1,122 more; environment scrub, 300,000 values and names, and the Docker credential check, 100,000 values, passed nothing newly. The isolation gate, 6,750 combinations, admits nothing newly and refuses 24 more, as J-06 intends. All committed plan records validate as before (27 invalid under both versions). A full csm-scan run over a copy of the old tree gave the same report apart from ids, digests and three intended changes."
+        },
+        {
+          "n": 5,
+          "what": "Tasks outside the lanes",
+          "result": "make fmt-check lint regen-check check exits 0 on dddcecc. All 33 lane tips are ancestors of HEAD. The record exists and is indexed; every test title or sentence quoted in its item tables was found in the named file; its 121 commit hashes are ancestors of HEAD; the outcomes of all items, the CO items included, equal the plan's itemOutcome. The record's account of the commits and of T039 does not match dddcecc: see the gap."
+        },
+        {
+          "n": 6,
+          "what": "Acceptance criteria, completion contract, decisions",
+          "result": "AC1 holds as far as checked: outcomes match and the sampled code changes have a test that fails without them. AC2, AC3 and the completion contract are not yet shown for dddcecc: the recorded full test run is for an earlier commit, and the CI results for this commit were not seen. D01 to D23: the outcome in the plan equals the outcomeUnderDefault for all. By undo or probe: D01 D02 D03 D04 D05 D06 D11 D12 D15 D16 D17 D18 D19 D20 D21 D22 D23. By reading code or documents: D07 D08 (enforcement-model document), D09, D10, D13 (schema unchanged), D14. D01, D11 and D12 were read and partly probed only. The docs-consistency, publication-protocol and inventory tests pass."
+        }
+      ],
+      "gaps": [
+        {
+          "id": "T040-record-out-of-date",
+          "detail": "The execution record says that no code and no test changed after 1ae91cf, and that no gap was found open in T039. Commit dddcecc then changed a test of FU-010 because verifier V5 had found that it passed without the protection it names; the record, and the correction prepared for it, mention neither."
+        }
+      ],
+      "notes": [
+        "csm-scan redactText returned text it used to replace only for inputs holding a retina image name such as a@2x.png (12,490 of 150,000 generated inputs, none without such a name). That is the G2-01 exemption; callers use this function for paths. A secret form that this function never recognised is no longer hidden by the accident of standing beside such a name.",
+        "csm-scan writes the marker twice for a quoted value such as db_password=\"...\" ([redacted][redacted]). Nothing is shown."
+      ],
+      "notChecked": [
+        "FU-110 and all CI results, CI on dddcecc included: they need the network",
+        "The full test suite on dddcecc: the brief says not to run it",
+        "The macOS job log, the self-hosted runner, real Docker, a real browser and Linux-only behaviour",
+        "The integration logs, which the record reports as lost",
+        "Items not named in checks 1 to 4: they rest on V1..V8 alone",
+        "Most 'unchanged under default' statements of the decisions, except where a probe is named",
+        "Cost and timing claims"
+      ]
+    }
+  ]
+}
