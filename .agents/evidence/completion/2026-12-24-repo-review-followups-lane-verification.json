@@ -1,7 +1,7 @@
 {
   "schema": "csm-lane-verification/1",
   "planId": "repo-review-followups",
-  "note": "Results as the verifier agents wrote them. V1 to V8 checked a1f7f62; W checked dddcecc.",
+  "note": "Results as the verifier agents wrote them. V1 to V8 checked a1f7f62; W checked dddcecc and then the corrections of the execution record that followed.",
   "results": [
     {
       "verifier": "V1",
@@ -1482,12 +1482,18 @@
           "n": 6,
           "what": "Acceptance criteria, completion contract, decisions",
           "result": "AC1 holds as far as checked: outcomes match and the sampled code changes have a test that fails without them. AC2, AC3 and the completion contract are not yet shown for dddcecc: the recorded full test run is for an earlier commit, and the CI results for this commit were not seen. D01 to D23: the outcome in the plan equals the outcomeUnderDefault for all. By undo or probe: D01 D02 D03 D04 D05 D06 D11 D12 D15 D16 D17 D18 D19 D20 D21 D22 D23. By reading code or documents: D07 D08 (enforcement-model document), D09, D10, D13 (schema unchanged), D14. D01, D11 and D12 were read and partly probed only. The docs-consistency, publication-protocol and inventory tests pass."
+        },
+        {
+          "n": 7,
+          "commit": "4590523",
+          "what": "Whether 4590523 closes T040-record-out-of-date, and whether the record agrees with itself",
+          "result": "The gap is closed: the intro, the T037 row and the T039 row now say that dddcecc changed a test file, and why. 4590523 is a direct child of dddcecc and changes only the record, one README line and the new evidence file. The evidence file holds the nine result files unchanged, W.json as it stood before this check, and no path or user name. It covers the 33 lane tasks. The statements of Round 7 agree with V1..V8, W.json and git history except one (the marker written twice). make fmt-check lint regen-check check exits 0 on 4590523. Five statements in the record are false at 4590523: see the gap. Only the running notes, not a result file, support the restart, and nothing seen here shows when the verifiers were started or that none had checked a lane before."
         }
       ],
       "gaps": [
         {
-          "id": "T040-record-out-of-date",
-          "detail": "The execution record says that no code and no test changed after 1ae91cf, and that no gap was found open in T039. Commit dddcecc then changed a test of FU-010 because verifier V5 had found that it passed without the protection it names; the record, and the correction prepared for it, mention neither."
+          "id": "T040-record-statements",
+          "detail": "Five statements in the record are false at 4590523. (1) Round 7, last list: 'It also writes the marker twice' refers to redactText, but redactText returns one whole marker or the text unchanged; the double marker was seen in redactArtifactValue. (2) The T040 row says two later commits correct the file; they are now three: 9d5ab17, a1f7f62 and 4590523. The intro likewise says one more commit corrects the record after 1302485; they are two. (3) 'Sources' says the verifier results are kept outside the repository and are not published; those of Round 7 are now in the repository. (4) 'What no verifier checked' says V12d and V13d were the one exception to verifiers running no whole make target; W ran make fmt-check lint regen-check check, and regen-check is also what compares the generated copies. (5) DEV-11 calls the round of F1 to F7 and W1 the last round; Round 7 is later."
         }
       ],
       "notes": [
@@ -1502,6 +1508,12 @@
         "Items not named in checks 1 to 4: they rest on V1..V8 alone",
         "Most 'unchanged under default' statements of the decisions, except where a probe is named",
         "Cost and timing claims"
+      ],
+      "closedGaps": [
+        {
+          "id": "T040-record-out-of-date",
+          "closedBy": "4590523"
+        }
       ]
     }
   ]
