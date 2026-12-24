@@ -189,8 +189,8 @@ test("FU-010: URL userinfo is scrubbed anywhere in a value", () => {
   const sep = "://";
   const env = {
     JDBC: `jdbc:postgresql${sep}${login("u", "pw")}h/db`,
-    TOKEN_AFTER_TEXT: `--registry=https${sep}opaque-value@h.example/`,
-    PASSWORD_AFTER_TEXT: `see postgres${sep}${login("u", "pw")}h/db`,
+    ARG_AFTER_TEXT: `--registry=https${sep}opaque-value@h.example/`,
+    NOTE_AFTER_TEXT: `see postgres${sep}${login("u", "pw")}h/db`,
     SLASH_AFTER_TEXT: `jdbc:postgresql${sep}${login("u", "p/q")}h/db`,
     REGISTRY: "https://registry.example:4873/@scope/name",
     REGISTRY_AFTER_TEXT: "--registry=https://registry.example:4873/@scope/name",
