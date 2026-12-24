@@ -1451,7 +1451,7 @@
       "verifier": "W",
       "commit": "dddcecc",
       "complete": true,
-      "verdict": "gaps",
+      "verdict": "confirmed",
       "checks": [
         {
           "n": 1,
@@ -1488,17 +1488,19 @@
           "commit": "4590523",
           "what": "Whether 4590523 closes T040-record-out-of-date, and whether the record agrees with itself",
           "result": "The gap is closed: the intro, the T037 row and the T039 row now say that dddcecc changed a test file, and why. 4590523 is a direct child of dddcecc and changes only the record, one README line and the new evidence file. The evidence file holds the nine result files unchanged, W.json as it stood before this check, and no path or user name. It covers the 33 lane tasks. The statements of Round 7 agree with V1..V8, W.json and git history except one (the marker written twice). make fmt-check lint regen-check check exits 0 on 4590523. Five statements in the record are false at 4590523: see the gap. Only the running notes, not a result file, support the restart, and nothing seen here shows when the verifiers were started or that none had checked a lane before."
-        }
-      ],
-      "gaps": [
+        },
         {
-          "id": "T040-record-statements",
-          "detail": "Five statements in the record are false at 4590523. (1) Round 7, last list: 'It also writes the marker twice' refers to redactText, but redactText returns one whole marker or the text unchanged; the double marker was seen in redactArtifactValue. (2) The T040 row says two later commits correct the file; they are now three: 9d5ab17, a1f7f62 and 4590523. The intro likewise says one more commit corrects the record after 1302485; they are two. (3) 'Sources' says the verifier results are kept outside the repository and are not published; those of Round 7 are now in the repository. (4) 'What no verifier checked' says V12d and V13d were the one exception to verifiers running no whole make target; W ran make fmt-check lint regen-check check, and regen-check is also what compares the generated copies. (5) DEV-11 calls the round of F1 to F7 and W1 the last round; Round 7 is later."
+          "n": 8,
+          "commit": "57ba061",
+          "what": "Whether 57ba061 closes T040-record-statements, and whether its changes bring in a false statement",
+          "result": "Closed. All five statements are corrected, and no changed sentence was found false. 57ba061 is a direct child of 4590523 and changes only the record and the evidence file, whose nine results equal the result files as they stood before this check. make fmt-check lint regen-check check exits 0. Only the changed text was checked, not the whole record again. This verdict does not cover CI, the full test suite on the final commit, AC2, AC3 or T041."
         }
       ],
+      "gaps": [],
       "notes": [
         "csm-scan redactText returned text it used to replace only for inputs holding a retina image name such as a@2x.png (12,490 of 150,000 generated inputs, none without such a name). That is the G2-01 exemption; callers use this function for paths. A secret form that this function never recognised is no longer hidden by the accident of standing beside such a name.",
-        "csm-scan writes the marker twice for a quoted value such as db_password=\"...\" ([redacted][redacted]). Nothing is shown."
+        "csm-scan writes the marker twice for a quoted value such as db_password=\"...\" ([redacted][redacted]). Nothing is shown.",
+        "DEV-11 in the prepared plan repairs ends with a sentence that DEV-11 in the record does not have: that the close-out had the verification made again on a1f7f62 and dddcecc because the result files were lost. Both texts are true; they are not the same."
       ],
       "notChecked": [
         "FU-110 and all CI results, CI on dddcecc included: they need the network",
@@ -1513,6 +1515,10 @@
         {
           "id": "T040-record-out-of-date",
           "closedBy": "4590523"
+        },
+        {
+          "id": "T040-record-statements",
+          "closedBy": "57ba061"
         }
       ]
     }
